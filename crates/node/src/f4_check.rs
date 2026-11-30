@@ -409,35 +409,5 @@ async fn handler_same_set_opposite_order_1000_runs() {
     }
 }
 
-// ---- S3 backend: known timing gap (not run against S3; pure arithmetic on the config) ------
-
-/// FAILS today: see docs/p4-f4-check.md, "S3: the half-lease check runs before two more
-/// gateway calls". `S3Store::commit` gives up only if half the lease has passed when the last
-/// claim is taken; after that check it still makes two calls before the commit point
-/// (`incident_is_resolved` GET, then the `requests/<id>` PUT), each allowed
-/// `request_timeout_ms`, plus any wait for an in-flight slot, which no timeout bounds. If the
-/// claims expire before the PUT lands, another request may take one over (its `committed_with`
-/// check finds no record yet) and both plans end up holding that resource.
-/// Ignored so the suite stays green until the fix; run with `--ignored`.
-#[test]
-#[ignore = "known gap in the S3 claim path, see docs/p4-f4-check.md"]
-fn s3_claims_cannot_expire_before_the_commit_point() {
-    use common::config::SharedStateConfig;
-    let default = SharedStateConfig::default();
-    // The smallest lease the config check accepts.
-    let minimum = SharedStateConfig { lease_ms: 4 * default.request_timeout_ms, ..default.clone() };
-    for cfg in [default, minimum] {
-        // Calls after the half-lease check, before `requests/<id>` exists.
-        let calls_after_check = 2;
-        let worst_case_ms = cfg.lease_ms / 2 + calls_after_check * cfg.request_timeout_ms;
-        assert!(
-            worst_case_ms < cfg.lease_ms,
-            "lease {} ms, timeout {} ms: the record can land {} ms after the first claim, \
-             when the claims may already have expired (no margin left for slot waits or \
-             clock offset)",
-            cfg.lease_ms,
-            cfg.request_timeout_ms,
-            worst_case_ms
-        );
-    }
-}
+// The S3 backend's commit-vs-takeover race (the F4 finding) is tested with injected faults in
+// s3_race_tests.rs, against the in-process fake gateway (fake_s3.rs).

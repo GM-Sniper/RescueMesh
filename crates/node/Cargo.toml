@@ -21,3 +21,6 @@ tracing-subscriber = { workspace = true, features = ["env-filter"] }  # RUST_LOG
 [dev-dependencies]
 # Tests only: a paused, fake clock, so a 10 s mute test runs in milliseconds.
 tokio = { workspace = true, features = ["test-util"] }
+# Tests only: an in-process fake of the S3 gateway (src/fake_s3.rs), so S3Store's commit path
+# can be tested, with faults injected, without SeaweedFS. Already in the lock file via tonic.
+axum = { version = "=0.8.9", default-features = false, features = ["tokio", "http1"] }

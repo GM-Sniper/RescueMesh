@@ -39,6 +39,11 @@ mod dispatch;
 // P4, Fix 4 check: multi-resource commit tests (docs/p4-f4-check.md).
 #[cfg(test)]
 mod f4_check;
+// Tests only: an in-process fake S3 gateway, and D-13's commit-vs-takeover tests on it.
+#[cfg(test)]
+mod fake_s3;
+#[cfg(test)]
+mod s3_race_tests;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
