@@ -7,5 +7,5 @@ default-run = "client"            # `cargo run -p client` runs the demo (src/mai
 [dependencies]
 common = { path = "../common" }   # generated proto code: SubmitRequest, SubmitReply, NodeClient, Node trait
 tonic.workspace = true            # gRPC: connections, sending requests, the mock server
-tokio.workspace = true            # async runtime: lets us .await network calls and run timeouts
+tokio = { workspace = true, features = ["sync", "net"] }  # async runtime; P5 Phase 2: "sync" (reply cache, locks) and "net" (peer listener)
 uuid.workspace = true             # makes a random, unique request_id for every request
