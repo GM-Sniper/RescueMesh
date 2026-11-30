@@ -107,7 +107,7 @@ The lease decided correctness. A holder's claims protected its resources only un
 - **Takeover of an expired claim.** First create the holder attempt's decision as `ABORTED`. If that succeeds, swap the claim with `If-Match` on its ETag (as before). If it gets 412 and the record says `COMMITTED`, the resource is held: leave it, and write `requests/<holder>` from the record if it is missing. Before any of this, a taker checks `requests/<holder>`: an answer is final, so a claim of any *other* attempt of that request, or one its plan does not use, is free.
 - **Time.** The lease only decides *when* another request may try to abort the holder. The half-lease guard is **removed**: a slow attempt is safe, because if it was aborted meanwhile, its `COMMITTED` create fails. A claim of an earlier attempt of the *same* request may be settled at once, so a client retry after a crash still does not wait for the lease.
 - **Lookup and retry** are unchanged: `requests/<request_id>` has the same key and still holds the plan (plus an `attempt_id` field that older readers ignore). `retry_and_lookup_return_the_stored_plan_as_before` checks this, and checks that a retry starts no attempt.
-- **ETags.** SeaweedFS ETags are content hashes, so `If-Match` is only safe if no two writes of a key have identical bytes. A claim body carries a fresh `attempt_id` and an expiry time, and decision records are only ever created, never swapped. Note: the fake gateway uses counter ETags, so it would not catch an ABA on identical bytes.
+- **ETags.** SeaweedFS ETags are content hashes, so `If-Match` is only safe if no two writes of a key have identical bytes. A claim body carries a fresh `attempt_id` and an expiry time, and decision records are only ever created, never swapped. The fake gateway now uses content-hash ETags like SeaweedFS (see section 6), so it would catch an ABA on identical bytes.
 
 ### Crash after `COMMITTED`, before `requests/<request_id>`
 The attempt is committed, because the decision record is durable and holds the incident and plan. The answer is written by whoever meets it first, always create-if-absent, so it is written at most once:
@@ -134,9 +134,42 @@ All run against the fake gateway, with no Docker, 1,000 runs each, and the same 
 | `retry_and_lookup_return_the_stored_plan_as_before` | retry on another node with a different plan | stored plan returned; no new attempt or claim |
 | `sweeper_collects_decisions_of_answered_requests_only` | an aborted attempt, then its request answered | only the `ABORTED` record of the unanswered request stays; after it is answered, `decisions/` is empty |
 
-Full suite: `cargo test --workspace` is green (node: 185 passed, 13 ignored; the ignored ones are the existing live-gateway tests). The 13 live tests were updated to the new `claim()` signature but **not run**, because Docker is in use. The D-13 tests take about 2 minutes in debug.
+Full suite: `cargo test --workspace` is green (node: 186 passed, 15 ignored; the ignored ones are the live-gateway tests, run in section 6). The D-13 tests take about 1 minute in debug.
 
 Test-infrastructure note: the first 1,000-run attempt ran Windows out of local ports (about 13,800 sockets in TIME_WAIT), because every store opened fresh connections. Stores in tests now share one HTTP client per fake gateway (`S3Store::connect_with`).
+
+## 6. On SeaweedFS 4.56 (live)
+
+Cluster: `deploy/seaweedfs-docker` (3 containers, SeaweedFS 4.56, the lab's flags).
+
+### Bug found live: 404 instead of 412
+SeaweedFS (like AWS S3) answers **404 NoSuchKey, not 412**, to `If-Match` on a key deleted since it was read. The fake answered 412 there, and `S3Store::put` only treated 412 as a lost swap. So a takeover whose expired claim was deleted just before its `If-Match` swap failed with `StateUnavailable` instead of looking again.
+- **Before the fix**, live chaos run (1,000 runs): 801 of 6,000 requests got `StateUnavailable: PUT claims/N: HTTP 404`. There were **no** double bookings and no partial commits; requests failed, nothing was booked wrongly.
+- **Fix:** `put` treats 404 on an `If-Match` PUT as `Lost` (the caller re-reads). The `If-Match` DELETE path already treated 404 as "gone". The fake now answers 404 too.
+- **Test:** `takeover_swap_on_a_claim_deleted_meanwhile_looks_again_and_commits` deletes the claim right before the taker's swap. It fails without the fix with the same `PUT claims/1: HTTP 404`.
+
+### Results
+
+| Suite | Result |
+|---|---|
+| D-13 tests on the fake, with content-hash ETags and 404s | 6 / 6 + the new test; 0 violations (chaos: 2,369 `Committed`, 3,631 `ResourceTaken`) |
+| `s3_store` live tests (`cargo test -p node s3_store -- --ignored --test-threads=1`) | **12 / 12 passed** |
+| `live_retry_and_lookup_return_the_stored_plan_as_before` | passed |
+| `live_racing_requests_with_instant_lease_expiry_never_double_book_1000_runs` | **passed**: 6,000 requests, **0 violations** (no double booking, no partial commit, every `Committed` found its own plan); 2,390 `Committed`, 3,565 `ResourceTaken`, 45 `StateUnavailable`, all of them gateway timeouts |
+
+- `commit_race_exactly_one_committed_100_times` also failed on `main`: it committed **empty** plans, which are queued as `Pending` since 7fdb9b1. It now gives each node its own resource, and also checks that every loser gets the winner's plan.
+- The four D-13 tests that stall one PUT at the gateway (`hold_puts`) only run on the fake: live SeaweedFS cannot stall a single write.
+- **Gateway timeouts.** With a 1 ms lease, every claim is taken over constantly. Under that load SeaweedFS occasionally takes more than the 2.5 s request timeout to answer one request (8 of 1,800 requests in a 300-run diagnosis). The answer is `StateUnavailable`, which is the designed behaviour (the client retries), so the live chaos test counts and prints timeouts separately and fails only on a safety violation or any other error.
+
+### How to run
+
+```bash
+docker compose -f deploy/seaweedfs-docker/docker-compose.yml up -d     # SeaweedFS 4.56
+RESCUEMESH_S3=http://127.0.0.1:8333 cargo test -p node s3_store -- --ignored --test-threads=1
+RESCUEMESH_S3=http://127.0.0.1:8333 cargo test -p node s3_race_tests::live -- --ignored --test-threads=1 --nocapture
+cargo test -p node s3_race_tests          # the fake-gateway D-13 tests (no Docker)
+```
+The live chaos test takes about 20 minutes (`D13_LIVE_RUNS=300` for a shorter run). Each live test empties and deletes its bucket at the end and fails if it cannot: SeaweedFS gives every bucket its own volumes, and about 12 leftover buckets fill the Docker cluster (then every PUT answers HTTP 500). After a test that panicked midway, `sh scripts/wipe-test-buckets.sh` deletes leftover test buckets (only `t-*`, `rm-dir-test-*`, `d13-live-*`).
 
 ## 4. Side observation
 
