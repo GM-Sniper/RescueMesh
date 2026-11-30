@@ -575,6 +575,23 @@ impl S3Store {
         Ok(keys)
     }
 
+    /// Tests: deletes every object, then the bucket, so live test runs do not use up the
+    /// cluster (SeaweedFS gives every bucket its own volumes, and 4.56 refuses to delete a
+    /// non-empty bucket). An error means the bucket is still there.
+    #[cfg(test)]
+    pub(crate) async fn drop_bucket(&self) -> Result<(), StateUnavailable> {
+        let keys = self.list_keys("").await?;
+        for r in join_all(keys.iter().map(|k| self.delete_any(k))).await {
+            r?;
+        }
+        let resp = self.http.delete(&self.base).send().await.map_err(transport)?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(unavailable(format!("DELETE bucket {}: HTTP {}", self.base, resp.status())))
+        }
+    }
+
     /// Unconditional DELETE; absent is fine.
     async fn delete_any(&self, key: &str) -> Result<(), StateUnavailable> {
         let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
@@ -1406,19 +1423,24 @@ mod tests {
         format!("t-{tag}-{}", now_ms())
     }
 
-    /// Deletes the test's bucket (SeaweedFS allows deleting a non-empty one by default),
-    /// so the gateway's volumes are not used up by old test buckets.
+    /// Empties and deletes the test's bucket, so old test buckets do not use up the gateway's
+    /// volumes (SeaweedFS 4.56 refuses to delete a non-empty bucket). Fails the test if it can't.
     async fn drop_bucket(s: &S3Store) {
-        let _ = s.http.delete(&s.base).send().await;
+        s.drop_bucket().await.expect("empty and delete the test bucket");
     }
 
     /// Three stores on one bucket = three nodes sharing the DFS.
     async fn three(tag: &str, lease_ms: u64) -> Vec<Arc<S3Store>> {
+        three_with(tag, lease_ms, 5).await
+    }
+
+    /// `three` with resources 1..=n.
+    async fn three_with(tag: &str, lease_ms: u64, n: u64) -> Vec<Arc<S3Store>> {
         let c = cfg(&fresh_bucket(tag), lease_ms);
         let mut v = Vec::new();
         for _ in 0..3 {
             v.push(Arc::new(
-                S3Store::connect(&c, resources(5))
+                S3Store::connect(&c, resources(n))
                     .await
                     .expect("is the gateway running?"),
             ));
@@ -1540,7 +1562,9 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn commit_race_exactly_one_committed_100_times() {
-        let n = three("race", 10_000).await;
+        // Every plan holds a resource of its own: an empty plan is queued (`Pending`) since
+        // 7fdb9b1, and resources stay held after a round (its incident is never resolved).
+        let n = three_with("race", 10_000, 300).await;
         for round in 0..100 {
             let id = format!("race-{round}");
             // Different plans per node: the losers must get the winner's plan, not their own.
@@ -1549,7 +1573,10 @@ mod tests {
                     let s = n[i].clone();
                     let id = id.clone();
                     tokio::spawn(
-                        async move { s.commit(&id, incident(round), plan(round, &[])).await },
+                        async move {
+                            let mine = round * 3 + i as u64 + 1;
+                            s.commit(&id, incident(round), plan(round, &[mine])).await
+                        },
                     )
                 })
                 .collect();
@@ -1567,6 +1594,12 @@ mod tests {
                 o,
                 CommitOutcome::Committed | CommitOutcome::AlreadyCommitted(_)
             )));
+            let stored = n[0].lookup_request(&id).await.unwrap().expect("the winner's plan is stored");
+            for o in &outcomes {
+                if let CommitOutcome::AlreadyCommitted(p) = o {
+                    assert_eq!(p, &stored, "round {round}: a loser gets the winner's plan");
+                }
+            }
         }
         drop_bucket(&n[0]).await;
     }

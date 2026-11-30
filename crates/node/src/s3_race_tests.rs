@@ -472,3 +472,186 @@ async fn sweeper_collects_decisions_of_answered_requests_only() {
     assert!(violations(&fake, "gc").is_empty());
     assert_eq!(sa.lookup_request("a").await.unwrap(), Some(plan(1, &[1])));
 }
+
+/// The two D-13 checks that need no held write, against a live gateway (SeaweedFS 4.56 in
+/// Docker: deploy/seaweedfs-docker). The other four stall one PUT at the gateway, which only
+/// the fake can do.
+///   RESCUEMESH_S3=http://127.0.0.1:8333 cargo test -p node s3_race_tests::live -- --ignored --test-threads=1
+/// Each test uses one bucket (SeaweedFS gives every bucket its own volumes, so a bucket per run
+/// would use up the cluster); each chaos run has its own resource ids instead. A test empties
+/// and deletes its bucket at the end, and fails if it cannot.
+mod live {
+    use super::*;
+
+    fn endpoint() -> String {
+        std::env::var("RESCUEMESH_S3").unwrap_or_else(|_| "http://127.0.0.1:8333".into())
+    }
+
+    fn bucket(tag: &str) -> String {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        format!("d13-live-{tag}-{ms}")
+    }
+
+    /// One client for every store of a test, so the runs reuse connections.
+    fn client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(2_500))
+            .pool_max_idle_per_host(128)
+            .build()
+            .unwrap()
+    }
+
+    async fn store(
+        http: &reqwest::Client,
+        bucket: &str,
+        lease_ms: u64,
+        ids: std::ops::RangeInclusive<u64>,
+    ) -> Arc<S3Store> {
+        let cfg = SharedStateConfig {
+            backend: StateBackend::S3,
+            endpoint: endpoint(),
+            bucket: bucket.into(),
+            lease_ms,
+            request_timeout_ms: 2_500,
+        };
+        Arc::new(
+            S3Store::connect_with(&cfg, ids.map(ambulance).collect(), http.clone())
+                .await
+                .expect("is the gateway running?"),
+        )
+    }
+
+    async fn claim(http: &reqwest::Client, bucket: &str, id: u64) -> Option<Claim> {
+        let resp = http
+            .get(format!("{}/{bucket}/claims/{id}", endpoint()))
+            .send()
+            .await
+            .unwrap();
+        match resp.status().as_u16() {
+            404 => None,
+            200 => Some(serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap()),
+            s => panic!("GET claims/{id}: HTTP {s}"),
+        }
+    }
+
+    /// Number of objects under `prefix` (ListObjectsV2; the tests stay under 1000 keys).
+    async fn count(http: &reqwest::Client, bucket: &str, prefix: &str) -> usize {
+        let body = http
+            .get(format!("{}/{bucket}?list-type=2&prefix={prefix}", endpoint()))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        body.matches("<Key>").count()
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_retry_and_lookup_return_the_stored_plan_as_before() {
+        let (http, b) = (client(), bucket("retry"));
+        let (s1, s2) = (store(&http, &b, 10_000, 1..=3).await, store(&http, &b, 10_000, 1..=3).await);
+        let p = plan(1, &[1, 2]);
+        assert_eq!(s1.commit("r1", incident(1), p.clone()).await, CommitOutcome::Committed);
+        let decisions = count(&http, &b, "decisions/").await;
+        assert_eq!(
+            s2.commit("r1", incident(1), plan(1, &[3])).await,
+            CommitOutcome::AlreadyCommitted(p.clone())
+        );
+        assert_eq!(s2.lookup_request("r1").await.unwrap(), Some(p));
+        assert_eq!(count(&http, &b, "decisions/").await, decisions, "a retry starts no attempt");
+        assert!(claim(&http, &b, 3).await.is_none(), "nor claims anything");
+        s1.drop_bucket().await.expect("empty and delete the test bucket");
+    }
+
+    /// `racing_requests_with_instant_lease_expiry_never_double_book_1000_runs` on SeaweedFS:
+    /// 6 requests on 3 nodes per run over 5 resources, 1 ms lease, the same checks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore]
+    async fn live_racing_requests_with_instant_lease_expiry_never_double_book_1000_runs() {
+        let (http, b) = (client(), bucket("chaos"));
+        let mut last = None;
+        let mut bad = Vec::new();
+        let mut outcomes: HashMap<String, usize> = HashMap::new();
+        let mut seed: u64 = 0x5eed;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        for run in 0..RUNS as u64 {
+            let base = run * 5;
+            let mut nodes = Vec::new();
+            for _ in 0..3 {
+                nodes.push(store(&http, &b, 1, base + 1..=base + 5).await);
+            }
+            last = Some(nodes[0].clone());
+            let mut tasks = Vec::new();
+            for r in 0..6u64 {
+                let size = 1 + next(3);
+                let mut ids: Vec<u64> = Vec::new();
+                while (ids.len() as u64) < size {
+                    let id = base + 1 + next(5);
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                let inc = run * 10 + r;
+                let p = plan(inc, &ids);
+                let node = nodes[next(3) as usize].clone();
+                let rid = format!("r{run}-{r}");
+                tasks.push(tokio::spawn(async move {
+                    let mut last = CommitOutcome::Pending;
+                    for _ in 0..5 {
+                        last = node.commit(&rid, incident(inc), p.clone()).await;
+                        if !matches!(last, CommitOutcome::ResourceTaken { .. }) {
+                            break;
+                        }
+                    }
+                    (rid, p, last)
+                }));
+            }
+            let mut owner: HashMap<u64, u64> = HashMap::new();
+            for t in tasks {
+                let (rid, p, outcome) = t.await.unwrap();
+                *outcomes.entry(kind(&outcome)).or_default() += 1;
+                let stored = nodes[0].lookup_request(&rid).await.unwrap();
+                match &outcome {
+                    CommitOutcome::Committed if stored.as_ref() != Some(&p) => {
+                        bad.push(format!("run {run}: {rid} Committed but stored {stored:?}"))
+                    }
+                    CommitOutcome::ResourceTaken { .. } if stored.is_some() => {
+                        bad.push(format!("run {run}: {rid} told ResourceTaken but has an answer"))
+                    }
+                    CommitOutcome::StateUnavailable(e) => bad.push(format!("run {run}: {rid}: {e}")),
+                    _ => {}
+                }
+                // The fake's `violations`, from the stored plans of this run's requests.
+                for a in stored.iter().flat_map(|s| s.assignments.iter()) {
+                    if let Some(other) = owner.insert(a.resource_id, a.incident_id) {
+                        bad.push(format!(
+                            "run {run}: R{} is in two committed plans: {other} and {}",
+                            a.resource_id, a.incident_id
+                        ));
+                    }
+                    match claim(&http, &b, a.resource_id).await {
+                        Some(c) if c.assignment.incident_id == a.incident_id => {}
+                        c => bad.push(format!(
+                            "run {run}: partial commit: incident {} holds R{} but the claim is {c:?}",
+                            a.incident_id, a.resource_id
+                        )),
+                    }
+                }
+            }
+        }
+        println!("outcomes: {outcomes:?}; violations: {}", bad.len());
+        last.unwrap().drop_bucket().await.expect("empty and delete the test bucket");
+        assert!(bad.is_empty(), "{} violations in {RUNS} runs, first: {:?}", bad.len(), bad.first());
+    }
+}
