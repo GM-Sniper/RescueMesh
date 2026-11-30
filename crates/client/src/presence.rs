@@ -33,11 +33,11 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::NodeId;
+use common::{ClientId, NodeId};
 use common::config::{ClientIdentity, DirectoryConfig};
 use common::conversions::zone_to_pb;
 use common::domain::Zone;
@@ -46,7 +46,7 @@ use tokio::task::JoinSet;
 use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
 
-use crate::peer::FaultSwitch;
+use crate::peer::{EndpointResolver, FaultSwitch};
 
 /// A Register that at least one node accepted.
 #[derive(Debug, Clone)]
@@ -62,7 +62,17 @@ pub struct Registered {
     pub notes: Vec<pb::Note>,
 }
 
-/// Why a Register did not go through.
+/// A Query answered by the fastest node.
+#[derive(Debug, Clone)]
+pub struct Found {
+    /// Live entries, non-suspects first, then by client_id (the node's fixed order).
+    pub registrations: Vec<pb::Registration>,
+    pub answered_by: NodeId,
+    /// From sending to the first answer: the client-side discovery query latency (a metric).
+    pub took: Duration,
+}
+
+/// Why a directory call did not go through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PresenceError {
     /// The client is disconnected (fault injection): nothing was sent.
@@ -102,6 +112,16 @@ trait DirectoryCall: Clone + Send + Sync + 'static {
         self,
         client: DirectoryClient<Channel>,
     ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send;
+}
+
+impl DirectoryCall for pb::QueryRequest {
+    type Reply = pb::QueryReply;
+    fn send(
+        self,
+        mut client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
+        async move { client.query(self).await }
+    }
 }
 
 impl DirectoryCall for pb::AckNotesRequest {
@@ -226,6 +246,45 @@ impl Presence {
     /// The epoch of the latest Register (0 = never registered).
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// Query (read-only: who is online, optionally in one zone, with one capability, or one
+    /// client). Sent to all three nodes at once; the first answer is used and the other calls
+    /// are dropped. A read changes nothing, so no election, request_id or resends are needed,
+    /// and a muted node never costs the timeout. The price is 3x cloud load per query (open
+    /// question 2.5 for the professor). Nodes may differ slightly (one may be behind), which is
+    /// fine: the directory is a hint, the owner's own answer is the truth.
+    pub async fn query(&self, request: pb::QueryRequest) -> Result<Found, PresenceError> {
+        if self.faults.is_disconnected() {
+            return Err(PresenceError::Disconnected);
+        }
+        let started = Instant::now();
+        let mut calls = JoinSet::new();
+        for (id, client) in &self.nodes {
+            calls.spawn(call(*id, client.clone(), request.clone(), self.cfg));
+        }
+        let mut last_error = String::from("no nodes configured");
+        while let Some(joined) = calls.join_next().await {
+            let Ok((id, answer)) = joined else { continue }; // a call task panicked
+            match answer {
+                Answer::Ok(reply) => {
+                    // Returning drops `calls`, which cancels the slower ones.
+                    return Ok(Found { registrations: reply.registrations, answered_by: id, took: started.elapsed() });
+                }
+                Answer::Retry(why) => last_error = format!("node {id}: {why}"),
+                // Invalid on one node is invalid on all: no point waiting for the others.
+                Answer::Invalid(why) => return Err(PresenceError::Invalid(why)),
+            }
+        }
+        Err(PresenceError::NoNode(last_error))
+    }
+
+    /// The endpoint ("host:port") of `client_id` from the directory. None if it is not
+    /// registered (or expired), if no node answered, or if this client is disconnected.
+    /// Never panics.
+    pub async fn endpoint_of(&self, client_id: ClientId) -> Option<String> {
+        let found = self.query(pb::QueryRequest { client_id, ..Default::default() }).await.ok()?;
+        found.registrations.into_iter().find(|r| r.client_id == client_id).map(|r| r.endpoint)
     }
 
     /// Registers with a NEW epoch (start, reconnect, zone or offer change) on all nodes.
@@ -487,6 +546,32 @@ impl Presence {
     }
 }
 
+/// The peer side's `EndpointResolver` (P5's subscriptions: "where do I push to client X?"),
+/// answered from the directory. The `PeerNode` needs a resolver when it starts, and the
+/// `Presence` needs the node's fault switch, so this is made first, empty, and given the
+/// `Presence` afterwards with `set`. Until then (and on any failure) it answers None, which the
+/// push counts as a failed push; it never panics.
+#[derive(Default)]
+pub struct DirectoryResolver(OnceLock<Arc<Presence>>);
+
+impl DirectoryResolver {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Connects the resolver to the directory. Only the first call counts.
+    pub fn set(&self, presence: Arc<Presence>) {
+        let _ = self.0.set(presence);
+    }
+}
+
+#[tonic::async_trait]
+impl EndpointResolver for DirectoryResolver {
+    async fn endpoint_of(&self, client_id: u32) -> Option<String> {
+        self.0.get()?.endpoint_of(client_id).await
+    }
+}
+
 /// One send to one node, limited to `call_timeout`.
 async fn call<C: DirectoryCall>(
     id: NodeId,
@@ -534,6 +619,9 @@ mod tests {
         notes: Mutex<Vec<pb::Note>>,
         registers: Mutex<Vec<pb::RegisterRequest>>,
         acks: Mutex<Vec<pb::AckNotesRequest>>,
+        /// What a Query returns (filtered by client_id), and how many Queries came in.
+        listing: Mutex<Vec<pb::Registration>>,
+        queries: Mutex<usize>,
     }
 
     impl FakeState {
@@ -545,7 +633,22 @@ mod tests {
                 notes: Mutex::new(Vec::new()),
                 registers: Mutex::new(Vec::new()),
                 acks: Mutex::new(Vec::new()),
+                listing: Mutex::new(Vec::new()),
+                queries: Mutex::new(0),
             }
+        }
+
+        /// This node lists these clients, each at "10.0.0.<last 2 digits>:6000".
+        fn listing(self, ids: &[u32]) -> Self {
+            *self.listing.lock().unwrap() = ids
+                .iter()
+                .map(|&id| pb::Registration { client_id: id, endpoint: format!("10.0.0.{}:6000", id % 100), ..Default::default() })
+                .collect();
+            self
+        }
+
+        fn queries(&self) -> usize {
+            *self.queries.lock().unwrap()
         }
 
         fn with_notes(self, ids: &[&str]) -> Self {
@@ -597,8 +700,29 @@ mod tests {
             }
             Ok(Response::new(pb::AckNotesReply {}))
         }
-        async fn query(&self, _: Request<pb::QueryRequest>) -> Result<Response<pb::QueryReply>, Status> {
-            Err(Status::unimplemented("fake"))
+        async fn query(&self, r: Request<pb::QueryRequest>) -> Result<Response<pb::QueryReply>, Status> {
+            let q = r.into_inner();
+            let n = {
+                let mut count = self.0.queries.lock().unwrap();
+                *count += 1;
+                *count
+            };
+            match self.0.mode {
+                Mode::SilentFirst(k) if n <= k => tokio::time::sleep(Duration::from_secs(5)).await,
+                Mode::Slow(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+                Mode::Invalid => return Err(Status::invalid_argument("bad zone")),
+                _ => {}
+            }
+            let registrations = self
+                .0
+                .listing
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| q.client_id == 0 || r.client_id == q.client_id)
+                .cloned()
+                .collect();
+            Ok(Response::new(pb::QueryReply { registrations }))
         }
         async fn report_suspect(
             &self,
@@ -932,5 +1056,62 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(rec.handled(), vec!["n1"]);
         assert!(nodes[0].acked().is_empty());
+    }
+
+    // ---- Query ----
+
+    fn with_listing(mode: Mode, ids: &[u32]) -> Arc<FakeState> {
+        Arc::new(FakeState::new(mode).listing(ids))
+    }
+
+    #[tokio::test]
+    async fn a_query_goes_to_all_three_and_the_fastest_answer_is_used() {
+        let nodes = vec![with_listing(Mode::Slow(150), &[10_001]), with_listing(Mode::Ok, &[10_001, 10_002]), with_listing(Mode::Slow(150), &[10_001])];
+        let (p, nodes, _) = start(nodes, Arc::new(StandInNoteHandler)).await;
+        let found = p.query(pb::QueryRequest::default()).await.unwrap();
+        assert_eq!(found.answered_by, 2, "the fast node");
+        assert_eq!(found.registrations.len(), 2, "its answer");
+        assert!(found.took < Duration::from_millis(150), "did not wait for the slow ones: {:?}", found.took);
+        assert!(nodes.iter().all(|f| f.queries() == 1), "sent to every node once");
+    }
+
+    #[tokio::test]
+    async fn a_silent_node_costs_a_query_nothing() {
+        let nodes = vec![with_listing(Mode::SilentFirst(100), &[]), with_listing(Mode::Ok, &[10_001])];
+        let (p, _, _) = start(nodes, Arc::new(StandInNoteHandler)).await;
+        let found = p.query(pb::QueryRequest::default()).await.unwrap();
+        assert_eq!(found.answered_by, 2);
+        assert!(found.took < Duration::from_millis(150), "no timeout paid: {:?}", found.took);
+    }
+
+    #[tokio::test]
+    async fn a_query_with_no_node_answering_fails_after_one_timeout() {
+        let (p, _, _) = presence(&[Mode::SilentFirst(100), Mode::SilentFirst(100)]).await;
+        let started = Instant::now();
+        assert!(matches!(p.query(pb::QueryRequest::default()).await, Err(PresenceError::NoNode(_))));
+        assert!(started.elapsed() < Duration::from_millis(400), "one 200 ms timeout, in parallel");
+    }
+
+    #[tokio::test]
+    async fn an_invalid_query_and_a_disconnected_client() {
+        let (p, nodes, faults) = presence(&[Mode::Invalid]).await;
+        assert!(matches!(p.query(pb::QueryRequest::default()).await, Err(PresenceError::Invalid(_))));
+        faults.disconnect();
+        assert_eq!(p.query(pb::QueryRequest::default()).await.unwrap_err(), PresenceError::Disconnected);
+        assert_eq!(nodes[0].queries(), 1, "nothing sent while disconnected");
+    }
+
+    #[tokio::test]
+    async fn the_resolver_finds_endpoints_from_the_directory_and_never_panics() {
+        let nodes = vec![with_listing(Mode::Ok, &[10_001, 10_042])];
+        let (p, _, faults) = start(nodes, Arc::new(StandInNoteHandler)).await;
+        let resolver = DirectoryResolver::new();
+        assert_eq!(resolver.endpoint_of(10_042).await, None, "not connected to the directory yet");
+        resolver.set(p.clone());
+        assert_eq!(resolver.endpoint_of(10_042).await.as_deref(), Some("10.0.0.42:6000"));
+        assert_eq!(resolver.endpoint_of(10_077).await, None, "not registered");
+        assert_eq!(resolver.endpoint_of(5).await, None, "not a client id (a real node refuses it as invalid): None");
+        faults.disconnect();
+        assert_eq!(resolver.endpoint_of(10_042).await, None, "disconnected");
     }
 }
