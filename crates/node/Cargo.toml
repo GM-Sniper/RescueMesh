@@ -16,8 +16,12 @@ reqwest.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 futures-util.workspace = true
+uuid.workspace = true  # P4, Phase 2: a fresh write_id in every directory record (s3_directory.rs)
 tracing-subscriber = { workspace = true, features = ["env-filter"] }  # RUST_LOG=debug shows more
 
 [dev-dependencies]
 # Tests only: a paused, fake clock, so a 10 s mute test runs in milliseconds.
 tokio = { workspace = true, features = ["test-util"] }
+# Tests only: an in-process fake of the S3 gateway (src/fake_s3.rs), so the S3 directory store
+# runs without SeaweedFS. Already in the lock file via tonic.
+axum = { version = "=0.8.9", default-features = false, features = ["tokio", "http1"] }

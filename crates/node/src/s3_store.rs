@@ -112,7 +112,7 @@ pub fn classify_claim(claim: &Claim, request_id: &str, now_ms: u64) -> ClaimView
 }
 
 /// Result of a conditional PUT.
-enum Put {
+pub(crate) enum Put {
     /// Written; the new ETag (needed to release or confirm only our own version later).
     Done(String),
     /// The condition failed (412): someone else got there first.
@@ -232,7 +232,7 @@ impl S3Store {
     }
 
     /// GET a JSON object. `Ok(None)` = 404. Returns the ETag too.
-    async fn get<T: DeserializeOwned>(
+    pub(crate) async fn get<T: DeserializeOwned>(
         &self,
         key: &str,
     ) -> Result<Option<(T, String)>, StateUnavailable> {
@@ -256,7 +256,7 @@ impl S3Store {
         }
     }
 
-    async fn put<T: Serialize>(
+    pub(crate) async fn put<T: Serialize>(
         &self,
         key: &str,
         body: &T,
@@ -286,7 +286,18 @@ impl S3Store {
 
     /// Like `delete_if_match`, but says whether the object is gone (`true`: deleted, or not
     /// there) or changed under us (`false`: 412, someone wrote a newer version first).
-    async fn try_delete_if_match(&self, key: &str, etag: &str) -> Result<bool, StateUnavailable> {
+    /// P4, Phase 2: unconditional DELETE; absent is fine.
+    pub(crate) async fn delete_any(&self, key: &str) -> Result<(), StateUnavailable> {
+        let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
+        let resp = self.http.delete(self.url(key)).send().await.map_err(transport)?;
+        match resp.status() {
+            StatusCode::NOT_FOUND => Ok(()),
+            s if s.is_success() => Ok(()),
+            s => Err(unavailable(format!("DELETE {key}: HTTP {s}"))),
+        }
+    }
+
+    pub(crate) async fn try_delete_if_match(&self, key: &str, etag: &str) -> Result<bool, StateUnavailable> {
         let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
         let resp = self
             .http
@@ -386,6 +397,39 @@ impl S3Store {
     /// `commit` (its claim is create-if-absent, so a taken resource returns `ResourceTaken`
     /// and the node plans again), and a claim a resolve misses this way is freed by the
     /// commit's own resolved check or by the sweeper.
+    /// P4, Phase 2: every key under `prefix` (ListObjectsV2, following continuation tokens).
+    /// The directory store (`s3_directory.rs`) lists `directory/` and `notes/<client>/` with it.
+    pub(crate) async fn list_keys(&self, prefix: &str) -> Result<Vec<String>, StateUnavailable> {
+        let mut keys = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let mut url = format!(
+                "{}?list-type=2&prefix={}&max-keys=1000",
+                self.base,
+                percent_encode(prefix)
+            );
+            if let Some(t) = &token {
+                url.push_str("&continuation-token=");
+                url.push_str(&percent_encode(t));
+            }
+            let body = {
+                let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
+                let resp = self.http.get(&url).send().await.map_err(transport)?;
+                if !resp.status().is_success() {
+                    return Err(unavailable(format!("LIST {prefix}: HTTP {}", resp.status())));
+                }
+                resp.text().await.map_err(transport)?
+            };
+            keys.extend(xml_values(&body, "Key"));
+            let truncated = xml_values(&body, "IsTruncated").first().is_some_and(|v| v == "true");
+            match xml_values(&body, "NextContinuationToken").into_iter().next() {
+                Some(t) if truncated => token = Some(t),
+                _ => break,
+            }
+        }
+        Ok(keys)
+    }
+
     async fn claimed_resource_ids(&self) -> Result<Vec<ResourceId>, StateUnavailable> {
         let mut ids = Vec::new();
         let mut token: Option<String> = None;
@@ -826,7 +870,7 @@ impl SharedState for S3Store {
     }
 }
 
-enum Cond<'a> {
+pub(crate) enum Cond<'a> {
     IfAbsent,
     IfMatch(&'a str),
 }
