@@ -149,6 +149,15 @@ pub struct DirectoryConfig {
     pub note_lifetime_ms: u64,
     /// Most notes kept per recipient; past this the oldest is dropped. Contract default: 20.
     pub notes_per_client: usize,
+    /// Client side: how long one directory call to one node may take before that node counts as
+    /// silent for this try. Contract contact timeout: 1 s.
+    pub call_timeout_ms: u64,
+    /// Client side: after a call that changes the directory succeeded on at least one node, how
+    /// many more times it is resent, in the background, to each node that did not answer.
+    /// 0 = never.
+    pub background_retries: u32,
+    /// Client side: the wait between those background resends.
+    pub retry_gap_ms: u64,
 }
 
 impl Default for DirectoryConfig {
@@ -157,6 +166,9 @@ impl Default for DirectoryConfig {
             registration_lease_ms: 30 * 60 * 1_000,
             note_lifetime_ms: 120_000,
             notes_per_client: 20,
+            call_timeout_ms: 1_000,
+            background_retries: 5,
+            retry_gap_ms: 2_000,
         }
     }
 }
@@ -169,7 +181,18 @@ impl DirectoryConfig {
         if self.notes_per_client == 0 {
             bail!("directory.notes_per_client must be at least 1");
         }
+        if self.call_timeout_ms == 0 || self.retry_gap_ms == 0 {
+            bail!("directory: call_timeout_ms and retry_gap_ms must be greater than 0");
+        }
         Ok(())
+    }
+
+    pub fn call_timeout(&self) -> Duration {
+        Duration::from_millis(self.call_timeout_ms)
+    }
+
+    pub fn retry_gap(&self) -> Duration {
+        Duration::from_millis(self.retry_gap_ms)
     }
 }
 
@@ -529,6 +552,9 @@ mod tests {
         assert_eq!(cfg.directory.registration_lease_ms, 1_800_000);
         assert_eq!(cfg.directory.note_lifetime_ms, 120_000);
         assert_eq!(cfg.directory.notes_per_client, 20);
+        assert_eq!(cfg.directory.call_timeout(), Duration::from_secs(1));
+        assert_eq!(cfg.directory.background_retries, 5);
+        assert_eq!(cfg.directory.retry_gap(), Duration::from_secs(2));
         let some = format!("{THREE_NODES}\n[directory]\nregistration_lease_ms = 30000\n");
         let cfg = ClusterConfig::parse(&some).unwrap();
         assert_eq!(cfg.directory.registration_lease_ms, 30_000);
@@ -537,6 +563,8 @@ mod tests {
             "registration_lease_ms = 0",
             "note_lifetime_ms = 0",
             "notes_per_client = 0",
+            "call_timeout_ms = 0",
+            "retry_gap_ms = 0",
             "note_lifetime = 5",
         ] {
             let text = format!("{THREE_NODES}\n[directory]\n{bad}\n");

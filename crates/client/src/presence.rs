@@ -1,0 +1,435 @@
+//! Presence (P1, Phase 2): the client's side of the Discovery/Presence directory.
+//!
+//! `register` announces this client to the directory on all three cloud nodes at once, with one
+//! request_id and one epoch. Each node keeps its own table (no node-to-node traffic), so the
+//! client keeps the three copies in step by sending every change to all of them.
+//!
+//! Done rule (meeting list 4.5): the call is done as soon as ONE node answers OK, so a muted or
+//! dead node never holds a client up. Every node that stayed silent (or answered "unavailable")
+//! is sent the very same request again in the background, a few times, so it catches up shortly.
+//! Resending is safe: a node that already has it only moves the expiry.
+//!
+//! Epoch: a new one (the client's clock in unix ms, always higher than the last) on start, on
+//! reconnect and when the zone or offers change; it replaces the old entry and clears a suspect
+//! label. Retries reuse the same epoch and request_id.
+//!
+//! Notes come from the first OK reply. A note that node did not have stays on the others and
+//! arrives with a later Register (notes are kept until acked).
+//!
+//! Timing is the `[directory]` table of the cluster config: call_timeout_ms, background_retries,
+//! retry_gap_ms.
+
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use common::NodeId;
+use common::config::{ClientIdentity, DirectoryConfig};
+use common::conversions::zone_to_pb;
+use common::pb::{self, directory_client::DirectoryClient};
+use tokio::task::JoinSet;
+use tonic::transport::{Channel, Endpoint};
+use uuid::Uuid;
+
+use crate::peer::FaultSwitch;
+
+/// A Register that at least one node accepted.
+#[derive(Debug, Clone)]
+pub struct Registered {
+    pub request_id: String,
+    pub epoch: u64,
+    /// The node whose OK came first.
+    pub answered_by: NodeId,
+    /// How long that node will keep the entry without a refresh.
+    pub expires_in_ms: u64,
+    /// Notes waiting for this client, from that node's reply (oldest first).
+    pub notes: Vec<pb::Note>,
+}
+
+/// Why a Register did not go through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PresenceError {
+    /// The client is disconnected (fault injection): nothing was sent.
+    Disconnected,
+    /// A node refused the request as invalid; retrying the same request cannot help.
+    Invalid(String),
+    /// No node answered OK in time. The silent ones keep being retried in the background.
+    NoNode(String),
+}
+
+impl std::fmt::Display for PresenceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PresenceError::Disconnected => write!(f, "client is disconnected"),
+            PresenceError::Invalid(why) => write!(f, "refused: {why}"),
+            PresenceError::NoNode(why) => write!(f, "no node answered: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for PresenceError {}
+
+/// One node's answer to one Register send.
+enum Answer {
+    Ok(pb::RegisterReply),
+    /// Silent, unavailable or unreachable: worth sending again.
+    Retry(String),
+    /// Refused as invalid: not worth sending again.
+    Invalid(String),
+}
+
+pub struct Presence {
+    identity: ClientIdentity,
+    nodes: Vec<(NodeId, DirectoryClient<Channel>)>,
+    cfg: DirectoryConfig,
+    faults: Arc<FaultSwitch>,
+    /// What this client offers, published with every Register.
+    offers: Mutex<Vec<pb::Offer>>,
+    /// The epoch of the latest Register. Background retries of an older one stop once it moves.
+    epoch: AtomicU64,
+}
+
+impl Presence {
+    /// Connections to every node (lazy: a node that is down is just a failed call later).
+    /// Call it inside the tokio runtime.
+    pub fn new(
+        identity: ClientIdentity,
+        nodes: &[(NodeId, &str)],
+        cfg: DirectoryConfig,
+        faults: Arc<FaultSwitch>,
+    ) -> Result<Arc<Self>, tonic::transport::Error> {
+        let mut clients = Vec::new();
+        for &(id, addr) in nodes {
+            let endpoint = Endpoint::from_shared(format!("http://{addr}"))?
+                .connect_timeout(cfg.call_timeout());
+            clients.push((id, DirectoryClient::new(endpoint.connect_lazy())));
+        }
+        Ok(Arc::new(Presence {
+            identity,
+            nodes: clients,
+            cfg,
+            faults,
+            offers: Mutex::new(Vec::new()),
+            epoch: AtomicU64::new(0),
+        }))
+    }
+
+    /// Replaces what this client offers. Takes effect with the next `register`.
+    pub fn set_offers(&self, offers: Vec<pb::Offer>) {
+        *self.offers.lock().unwrap() = offers;
+    }
+
+    /// The epoch of the latest Register (0 = never registered).
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// Registers with a NEW epoch (start, reconnect, zone or offer change) on all nodes.
+    /// Returns at the first OK; see the module comment for the rest.
+    pub async fn register(self: &Arc<Self>) -> Result<Registered, PresenceError> {
+        if self.faults.is_disconnected() {
+            return Err(PresenceError::Disconnected);
+        }
+        let request = self.request(self.next_epoch());
+        self.send(request).await
+    }
+
+    /// Sends `request` to every node at once and returns at the first OK. Nodes that have not
+    /// answered OK by then are followed up in the background.
+    async fn send(self: &Arc<Self>, request: pb::RegisterRequest) -> Result<Registered, PresenceError> {
+        let mut calls = JoinSet::new();
+        for (id, client) in &self.nodes {
+            calls.spawn(call(*id, client.clone(), request.clone(), self.cfg));
+        }
+        let mut retry: Vec<NodeId> = Vec::new();
+        let mut last_error = String::from("no nodes configured");
+        while let Some(joined) = calls.join_next().await {
+            let Ok((id, answer)) = joined else { continue }; // a call task panicked
+            match answer {
+                Answer::Ok(reply) => {
+                    // Done. The calls still running finish in the background.
+                    let this = self.clone();
+                    let req = request.clone();
+                    tokio::spawn(async move { this.follow_up(calls, retry, req).await });
+                    return Ok(Registered {
+                        request_id: request.request_id,
+                        epoch: request.epoch,
+                        answered_by: id,
+                        expires_in_ms: reply.expires_in_ms,
+                        notes: reply.notes,
+                    });
+                }
+                Answer::Retry(why) => {
+                    retry.push(id);
+                    last_error = format!("node {id}: {why}");
+                }
+                Answer::Invalid(why) => return Err(PresenceError::Invalid(why)),
+            }
+        }
+        // Nobody said OK. Keep trying the silent ones in the background anyway.
+        let this = self.clone();
+        let req = request.clone();
+        tokio::spawn(async move { this.follow_up(JoinSet::new(), retry, req).await });
+        Err(PresenceError::NoNode(last_error))
+    }
+
+    /// Background: waits for the calls still running, then resends `request` to every node that
+    /// did not answer OK, up to `background_retries` times each, `retry_gap` apart. Stops early
+    /// for a node once it answers, and for everyone once a newer Register replaced this one or
+    /// the client is disconnected (it registers again on reconnect).
+    async fn follow_up(
+        self: Arc<Self>,
+        mut running: JoinSet<(NodeId, Answer)>,
+        mut retry: Vec<NodeId>,
+        request: pb::RegisterRequest,
+    ) {
+        while let Some(joined) = running.join_next().await {
+            if let Ok((id, Answer::Retry(_))) = joined {
+                retry.push(id);
+            }
+        }
+        for _ in 0..self.cfg.background_retries {
+            if retry.is_empty() {
+                return;
+            }
+            tokio::time::sleep(self.cfg.retry_gap()).await;
+            if self.epoch() != request.epoch || self.faults.is_disconnected() {
+                return; // replaced by a newer Register, or offline: nothing to catch up on
+            }
+            let mut calls = JoinSet::new();
+            for (id, client) in self.nodes.iter().filter(|(id, _)| retry.contains(id)) {
+                calls.spawn(call(*id, client.clone(), request.clone(), self.cfg));
+            }
+            retry.clear();
+            while let Some(joined) = calls.join_next().await {
+                if let Ok((id, Answer::Retry(_))) = joined {
+                    retry.push(id);
+                }
+            }
+        }
+    }
+
+    /// A Register for `epoch` with a fresh request_id, from the identity and current offers.
+    fn request(&self, epoch: u64) -> pb::RegisterRequest {
+        pb::RegisterRequest {
+            request_id: Uuid::new_v4().to_string(),
+            client_id: self.identity.client_id,
+            role: self.identity.role.clone(),
+            zone: Some(zone_to_pb(self.identity.zone)),
+            endpoint: self.identity.listen_addr.clone(),
+            offers: self.offers.lock().unwrap().clone(),
+            epoch,
+        }
+    }
+
+    /// The client's clock in unix ms, but always higher than the last epoch used (two Registers
+    /// in the same millisecond, or a clock that stepped back).
+    fn next_epoch(&self) -> u64 {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let mut last = self.epoch.load(Ordering::SeqCst);
+        loop {
+            let next = now.max(last + 1);
+            match self.epoch.compare_exchange(last, next, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return next,
+                Err(seen) => last = seen, // another Register took one at the same time
+            }
+        }
+    }
+}
+
+/// One Register send to one node, limited to `call_timeout`.
+async fn call(
+    id: NodeId,
+    mut client: DirectoryClient<Channel>,
+    request: pb::RegisterRequest,
+    cfg: DirectoryConfig,
+) -> (NodeId, Answer) {
+    let answer = match tokio::time::timeout(cfg.call_timeout(), client.register(request)).await {
+        Err(_) => Answer::Retry("no reply in time".into()),
+        Ok(Ok(reply)) => Answer::Ok(reply.into_inner()),
+        Ok(Err(status)) if status.code() == tonic::Code::InvalidArgument => {
+            Answer::Invalid(status.message().to_string())
+        }
+        Ok(Err(status)) => Answer::Retry(format!("{:?}: {}", status.code(), status.message())),
+    };
+    (id, answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use common::domain::Zone;
+    use common::pb::directory_server::{Directory, DirectoryServer};
+    use tonic::{Request, Response, Status};
+
+    use super::*;
+
+    /// How a fake node answers Register.
+    #[derive(Clone, Copy)]
+    enum Mode {
+        Ok,
+        /// Silent for the first `n` calls (sleeps past the client's timeout), then OK.
+        SilentFirst(usize),
+        Invalid,
+    }
+
+    /// A stand-in Directory node that records every Register it receives.
+    struct FakeNode {
+        mode: Mode,
+        seen: Arc<Mutex<Vec<pb::RegisterRequest>>>,
+    }
+
+    #[tonic::async_trait]
+    impl Directory for FakeNode {
+        async fn register(&self, r: Request<pb::RegisterRequest>) -> Result<Response<pb::RegisterReply>, Status> {
+            let n = {
+                let mut seen = self.seen.lock().unwrap();
+                seen.push(r.into_inner());
+                seen.len()
+            };
+            match self.mode {
+                Mode::SilentFirst(k) if n <= k => tokio::time::sleep(Duration::from_secs(5)).await,
+                Mode::Invalid => return Err(Status::invalid_argument("bad zone")),
+                _ => {}
+            }
+            let note = pb::Note { note_id: "n1".into(), ..Default::default() };
+            Ok(Response::new(pb::RegisterReply { expires_in_ms: 1_800_000, notes: vec![note] }))
+        }
+        async fn query(&self, _: Request<pb::QueryRequest>) -> Result<Response<pb::QueryReply>, Status> {
+            Err(Status::unimplemented("fake"))
+        }
+        async fn report_suspect(
+            &self,
+            _: Request<pb::ReportSuspectRequest>,
+        ) -> Result<Response<pb::ReportSuspectReply>, Status> {
+            Err(Status::unimplemented("fake"))
+        }
+        async fn leave_note(&self, _: Request<pb::LeaveNoteRequest>) -> Result<Response<pb::LeaveNoteReply>, Status> {
+            Err(Status::unimplemented("fake"))
+        }
+        async fn ack_notes(&self, _: Request<pb::AckNotesRequest>) -> Result<Response<pb::AckNotesReply>, Status> {
+            Err(Status::unimplemented("fake"))
+        }
+    }
+
+    /// Starts a fake node on a free port; returns its address and what it received.
+    async fn fake_node(mode: Mode) -> (String, Arc<Mutex<Vec<pb::RegisterRequest>>>) {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let addr = format!("127.0.0.1:{port}");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let node = FakeNode { mode, seen: seen.clone() };
+        tokio::spawn(tonic::transport::Server::builder().add_service(DirectoryServer::new(node)).serve(addr.parse().unwrap()));
+        tokio::time::sleep(Duration::from_millis(50)).await; // let it start listening
+        (addr, seen)
+    }
+
+    /// Short timings so the tests run fast.
+    fn fast() -> DirectoryConfig {
+        DirectoryConfig { call_timeout_ms: 200, background_retries: 3, retry_gap_ms: 100, ..Default::default() }
+    }
+
+    fn identity() -> ClientIdentity {
+        ClientIdentity::new(10_001, "hospital", Zone::new(2, 3), "127.0.0.1:60001").unwrap()
+    }
+
+    async fn presence(modes: &[Mode]) -> (Arc<Presence>, Vec<Arc<Mutex<Vec<pb::RegisterRequest>>>>, Arc<FaultSwitch>) {
+        let mut addrs = Vec::new();
+        let mut seen = Vec::new();
+        for &m in modes {
+            let (a, s) = fake_node(m).await;
+            addrs.push(a);
+            seen.push(s);
+        }
+        let nodes: Vec<(NodeId, &str)> = addrs.iter().enumerate().map(|(i, a)| (i as NodeId + 1, a.as_str())).collect();
+        let faults = Arc::new(FaultSwitch::new());
+        (Presence::new(identity(), &nodes, fast(), faults.clone()).unwrap(), seen, faults)
+    }
+
+    fn count(seen: &Arc<Mutex<Vec<pb::RegisterRequest>>>) -> usize {
+        seen.lock().unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn register_reaches_all_three_with_one_request_id_and_epoch() {
+        let (p, seen, _) = presence(&[Mode::Ok, Mode::Ok, Mode::Ok]).await;
+        let done = p.register().await.unwrap();
+        assert_eq!(done.expires_in_ms, 1_800_000);
+        assert_eq!(done.notes.len(), 1);
+        tokio::time::sleep(Duration::from_millis(100)).await; // the other two finish in the background
+        for s in &seen {
+            let got = s.lock().unwrap();
+            assert_eq!(got.len(), 1, "each node got it exactly once");
+            assert_eq!(got[0].request_id, done.request_id);
+            assert_eq!(got[0].epoch, done.epoch);
+            assert_eq!((got[0].client_id, got[0].zone), (10_001, Some(pb::Zone { x: 2, y: 3 })));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_silent_node_does_not_hold_the_client_and_is_caught_up_in_the_background() {
+        let (p, seen, _) = presence(&[Mode::Ok, Mode::SilentFirst(1), Mode::Ok]).await;
+        let started = std::time::Instant::now();
+        let done = p.register().await.unwrap();
+        assert!(started.elapsed() < Duration::from_millis(200), "returned at the first OK");
+        assert_ne!(done.answered_by, 2);
+        // Node 2: silent the first time (200 ms timeout), resent 100 ms later, OK.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let got = seen[1].lock().unwrap();
+        assert_eq!(got.len(), 2, "one resend, then it answered");
+        assert_eq!(got[1].request_id, done.request_id, "the very same request");
+        assert_eq!(got[1].epoch, done.epoch);
+        drop(got);
+        assert_eq!((count(&seen[0]), count(&seen[2])), (1, 1), "the others are not resent");
+    }
+
+    #[tokio::test]
+    async fn no_node_answering_is_an_error_and_background_retries_are_bounded() {
+        let (p, seen, _) = presence(&[Mode::SilentFirst(100), Mode::SilentFirst(100)]).await;
+        assert!(matches!(p.register().await, Err(PresenceError::NoNode(_))));
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        // 1 send + 3 background retries each, then it stops.
+        assert_eq!((count(&seen[0]), count(&seen[1])), (4, 4));
+    }
+
+    #[tokio::test]
+    async fn every_register_gets_a_higher_epoch_and_stops_the_old_retries() {
+        let (p, seen, _) = presence(&[Mode::Ok, Mode::SilentFirst(100)]).await;
+        let first = p.register().await.unwrap();
+        let second = p.register().await.unwrap();
+        assert!(second.epoch > first.epoch);
+        assert_ne!(second.request_id, first.request_id);
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let got = seen[1].lock().unwrap();
+        assert!(got.iter().all(|r| r.epoch == first.epoch || r.epoch == second.epoch));
+        // The first Register's retries stop once the second one replaced it.
+        let old = got.iter().filter(|r| r.epoch == first.epoch).count();
+        assert!(old <= 2, "old retries stopped early, got {old}");
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_client_sends_nothing() {
+        let (p, seen, faults) = presence(&[Mode::Ok]).await;
+        faults.disconnect();
+        assert_eq!(p.register().await.unwrap_err(), PresenceError::Disconnected);
+        assert_eq!(count(&seen[0]), 0);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_register_is_not_retried() {
+        let (p, seen, _) = presence(&[Mode::Invalid]).await;
+        assert!(matches!(p.register().await, Err(PresenceError::Invalid(_))));
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(count(&seen[0]), 1);
+    }
+
+    #[tokio::test]
+    async fn offers_go_out_with_the_next_register() {
+        let (p, seen, _) = presence(&[Mode::Ok]).await;
+        let offer = pb::Offer { resource_id: 7, owner: 10_001, quantity: 1, ..Default::default() };
+        p.set_offers(vec![offer.clone()]);
+        p.register().await.unwrap();
+        assert_eq!(seen[0].lock().unwrap()[0].offers, vec![offer]);
+    }
+}
