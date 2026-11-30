@@ -1,0 +1,43 @@
+# RescueMesh shared state: the lab's 3-PC SeaweedFS layout on ONE machine, for development,
+# demos without the lab, and storage tests. Same flags as scripts/lab-seaweedfs.sh (see pc.sh).
+# Version PINNED to the one scripts/lab-seaweedfs.sh pins; change both together.
+#
+#   docker compose -f deploy/seaweedfs-docker/docker-compose.yml up -d
+#   docker compose -f deploy/seaweedfs-docker/docker-compose.yml down -v   # stop and wipe
+#
+# README.md next to this file: ports, version check, power-cut and network-cut simulation.
+name: rescuemesh-seaweed
+
+x-pc: &pc
+  image: chrislusf/seaweedfs:${SEAWEEDFS_VERSION:-4.56}
+  entrypoint: ["/bin/sh", "/pc.sh"]
+  networks: [lab]
+  stop_grace_period: 2s
+
+services:
+  pc1:
+    <<: *pc
+    hostname: pc1
+    command: ["pc1", "pc1,pc2,pc3"]
+    ports: ["8331:8333", "8881:8888", "9331:9333"]
+    volumes: ["./pc.sh:/pc.sh:ro", "pc1:/data"]
+  pc2:
+    <<: *pc
+    hostname: pc2
+    command: ["pc2", "pc1,pc2,pc3"]
+    ports: ["8332:8333", "8882:8888", "9332:9333"]
+    volumes: ["./pc.sh:/pc.sh:ro", "pc2:/data"]
+  pc3:
+    <<: *pc
+    hostname: pc3
+    command: ["pc3", "pc1,pc2,pc3"]
+    ports: ["8333:8333", "8883:8888", "9333:9333"]
+    volumes: ["./pc.sh:/pc.sh:ro", "pc3:/data"]
+
+networks:
+  lab: {}
+
+volumes:
+  pc1: {}
+  pc2: {}
+  pc3: {}

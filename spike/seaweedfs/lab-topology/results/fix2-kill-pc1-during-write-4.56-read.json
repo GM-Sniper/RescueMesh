@@ -1,0 +1,85 @@
+{
+ "manifest": "results/fix2-kill-pc1-during-write-4.56-manifest.json",
+ "gateways": [
+  "http://pc2:8333",
+  "http://pc3:8333"
+ ],
+ "rounds": [
+  {
+   "summary": {
+    "round": 0,
+    "started": "18:53:18",
+    "objects_read": 1409,
+    "writes_not_acked_skipped": 591,
+    "seconds": 1.9,
+    "unreadable_per_gateway": {
+     "http://pc2:8333": 0,
+     "http://pc3:8333": 0
+    },
+    "unreadable_through_every_live_gateway": 0,
+    "unreadable_through_some_live_gateway": 0,
+    "status_counts": {
+     "200": 2818
+    }
+   },
+   "failures": []
+  },
+  {
+   "summary": {
+    "round": 1,
+    "started": "18:53:40",
+    "objects_read": 1409,
+    "writes_not_acked_skipped": 591,
+    "seconds": 1.7,
+    "unreadable_per_gateway": {
+     "http://pc2:8333": 0,
+     "http://pc3:8333": 0
+    },
+    "unreadable_through_every_live_gateway": 0,
+    "unreadable_through_some_live_gateway": 0,
+    "status_counts": {
+     "200": 2818
+    }
+   },
+   "failures": []
+  },
+  {
+   "summary": {
+    "round": 2,
+    "started": "18:54:01",
+    "objects_read": 1409,
+    "writes_not_acked_skipped": 591,
+    "seconds": 1.8,
+    "unreadable_per_gateway": {
+     "http://pc2:8333": 0,
+     "http://pc3:8333": 0
+    },
+    "unreadable_through_every_live_gateway": 0,
+    "unreadable_through_some_live_gateway": 0,
+    "status_counts": {
+     "200": 2818
+    }
+   },
+   "failures": []
+  },
+  {
+   "summary": {
+    "round": 3,
+    "started": "18:54:23",
+    "objects_read": 1409,
+    "writes_not_acked_skipped": 591,
+    "seconds": 1.6,
+    "unreadable_per_gateway": {
+     "http://pc2:8333": 0,
+     "http://pc3:8333": 0
+    },
+    "unreadable_through_every_live_gateway": 0,
+    "unreadable_through_some_live_gateway": 0,
+    "status_counts": {
+     "200": 2818
+    }
+   },
+   "failures": []
+  }
+ ]
+}

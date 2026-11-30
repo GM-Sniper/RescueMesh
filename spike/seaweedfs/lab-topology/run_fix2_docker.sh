@@ -17,7 +17,7 @@ COUNT="${COUNT:-2000}"; ROUNDS="${ROUNDS:-4}"; INTERVAL="${INTERVAL:-20}"
 SETTLE="${SETTLE:-10}"; RATE="${RATE:-0}"; DURING_WRITE_S="${DURING_WRITE_S:-}"
 P=rescuemesh-p4
 NET="${P}_lab"
-TAG="fix2-$PASS-$PC${DURING_WRITE_S:+-during-write}"
+TAG="fix2-$PASS-$PC${DURING_WRITE_S:+-during-write}${SEAWEEDFS_VERSION:+-$SEAWEEDFS_VERSION}"
 LOG="results/$TAG.log"
 mkdir -p results
 exec > >(tee "$LOG") 2>&1
@@ -39,15 +39,35 @@ done
 sleep 10   # filers find each other, lock ring settles
 echo "masters: $(curl -s http://127.0.0.1:19331/cluster/status)"
 
+# Clock of the probe container (the same clock its read timestamps use), or empty without a probe.
+pnow() { docker exec fix2-probe python -c 'import time; print("%.3f" % time.time())' 2>/dev/null || true; }
+
 down() {
   echo "== $(date +%T) take $PC down ($PASS)"
   date -u +"outage_start_utc=%Y-%m-%dT%H:%M:%S.%3NZ"
+  local t0; t0=$(pnow)
   if [ "$PASS" = kill ]; then
     docker kill --signal KILL "$P-$PC-1"
   else
     docker network disconnect -f "$NET" "$P-$PC-1"
   fi
+  if [ -n "$t0" ]; then
+    echo "{\"pc\": \"$PC\", \"pass\": \"$PASS\", \"down\": [$t0, $(pnow)]}" > "results/$TAG-events.json"
+  fi
+  return 0
 }
+
+# Read-stall meter (mid-write passes): 50 probe objects read through every gateway every 0.25 s,
+# from before the outage until well after it.
+PROBE_S="${PROBE_S:-150}"
+if [ -n "$DURING_WRITE_S" ]; then
+  docker rm -f fix2-probe >/dev/null 2>&1 || true
+  docker compose run -d --name fix2-probe tools python fix2_repro.py probe \
+    --gateways "$(csv http:// 8333 $ALL)" --duration "$PROBE_S" --timeout 2 --workers 32 \
+    --out "results/$TAG-probe.json" >/dev/null
+  until docker logs fix2-probe 2>&1 | grep -q "^probe:"; do sleep 1; done
+  docker logs fix2-probe 2>&1 | grep "^probe:"
+fi
 
 echo "== $(date +%T) write $COUNT objects (rate ${RATE}/s, 0 = max; settle ${SETTLE} s)"
 if [ -n "$DURING_WRITE_S" ]; then ( sleep "$DURING_WRITE_S"; down ) & KILLER=$!; fi
@@ -56,7 +76,7 @@ if [ -n "$DURING_WRITE_S" ]; then ( sleep "$DURING_WRITE_S"; down ) & KILLER=$!;
 if [ -n "$DURING_WRITE_S" ]; then META_FILERS="$(csv http:// 8888 $LIVE)"; else META_FILERS="$(csv http:// 8888 $ALL)"; fi
 tools write --gateways "$(csv http:// 8333 $ALL)" --filers "$META_FILERS" \
   --masters "$(csv http:// 9333 $ALL)" --count "$COUNT" --rate "$RATE" --settle "$SETTLE" \
-  --out "results/$TAG-manifest.json"
+  ${DURING_WRITE_S:+--skip-dead} --out "results/$TAG-manifest.json"
 # `wait $KILLER`, not a bare `wait`: that would also wait for the tee above, which never ends.
 if [ -n "$DURING_WRITE_S" ]; then wait "$KILLER"; else down; fi
 docker ps -a --filter "name=$P-$PC-1" --format '{{.Names}} {{.Status}}'
@@ -69,6 +89,13 @@ echo "== $(date +%T) diagnose the objects the last round could not read"
 tools diagnose --filers "$(csv http:// 8888 $LIVE)" --masters "$(csv http:// 9333 $LIVE)" \
   --live-hosts "$(echo $LIVE | tr ' ' ',')" --manifest "results/$TAG-manifest.json" \
   --read "results/$TAG-read.json" --out "results/$TAG-diagnosis.json"
+
+if [ -n "$DURING_WRITE_S" ]; then
+  echo "== $(date +%T) read stall (probe)"
+  docker wait fix2-probe >/dev/null; docker rm fix2-probe >/dev/null
+  tools stall --probe "results/$TAG-probe.json" --events "results/$TAG-events.json" \
+    --live "$(csv http:// 8333 $LIVE)" --out "results/$TAG-stall.json"
+fi
 
 echo "== $(date +%T) survivors' state"
 for p in $LIVE; do

@@ -1,10 +1,25 @@
 # P4 storage investigation: SeaweedFS conditional writes and one PC down
 
-Branch `p4/storage-investigation`, Nov 30 2026. No production code was changed. Everything here
+Branch `p4/storage-investigation`, Nov 30 2026. No Rust code was changed. The evening update changes
+the lab tooling: `scripts/lab-seaweedfs.sh` now pins the SeaweedFS version. Everything here
 ran on one Windows 11 laptop (Docker Desktop 28.3, 16 CPUs) against a Docker copy of the lab layout.
 The commands to rerun it in the lab on Wednesday are in [Rerun in the lab](#rerun-in-the-lab).
 
-**Results in one paragraph.** We run SeaweedFS **4.48** (commit `530be3e37`).
+> **The upgrade to SeaweedFS 4.56 is NECESSARY, not optional.** 4.48 lets two writers both win
+> a conditional write during a lock-ring change, i.e. when a PC dies or rejoins (bug #12857, fixed
+> in 4.55). Our commit path, D-13 decision records and directory all rely on these writes.
+> Before/after evidence in [Section 6](#6-race-test-across-failures-448-vs-456): on 4.48,
+> 10 power cuts with 3-way races running gave **273 double-winner trials** (both writers told
+> "you created it"); on 4.56, the same test gave **0**.
+> `scripts/lab-seaweedfs.sh` now pins 4.56 and refuses any other version.
+
+**Update (Nov 30, evening): what changed since the first version of this report.**
+- **Version choice**: 4.56, the newest release (Section 1, "Which version to run").
+- **Race across failures, 4.48 vs 4.56**: Section 6.
+- **Mid-write power cut on 4.56, with a measured read and write stall**: Section 7.
+- **Rerun commands**: Section 5. The pinned lab setup is in `scripts/lab-seaweedfs.sh`, `deploy/seaweedfs-docker/` and `docs/lab-bringup.md`.
+
+**Results of the first round, on 4.48** (commit `530be3e37`):
 - **Conditional PUTs are routed to one owner filer.** In 4.48, an S3 PUT with `If-None-Match: *` or a single `If-Match: <etag>` goes to one owner filer chosen by a lock ring that the master hands out. That filer checks the condition under its own per-path lock, against its own local metadata.
 - **Steady-state races: no double winners.** 1,000 three-way races per mode, one writer per gateway, gave **0 double successes** for create-if-absent and **0** for compare-and-swap. The 95% upper bound is 0.3% per trial, by the rule of three.
 - **Every contended race costs about 1 s.** One losing writer per trial waits about 1 s, which is SeaweedFS's lock-retry sleep, not our harness.
@@ -111,7 +126,7 @@ Found with a blobless clone of `github.com/seaweedfs/seaweedfs`, then `git log -
 | 4.55 | `3aadc0fc4`, `c91da3d1f` | Bounded owner lookups at an unreachable owner; a filer fails its health check when it is absent from the ring |
 | 4.56 | `0fb138722` | `If-None-Match` compared weakly, like the filer and volume servers |
 
-**This is the most important finding.** On 4.48, during a ring change (a filer dies, is cut off, or rejoins), two filers can both accept the same `If-None-Match: *` create. Our commit point (`requests/<id>`) and our claims (`claims/<resource>`) both rely on that check. The steady-state race test in Section 3 cannot see this bug. The failure passes in Section 4 were read tests, not concurrent-write tests. **No test here has tried a race during a ring change.** That is the next test to run (see Next steps).
+**This is the most important finding.** On 4.48, during a ring change (a filer dies, is cut off, or rejoins), two filers can both accept the same `If-None-Match: *` create. Our commit point (`requests/<id>`) and our claims (`claims/<resource>`) both rely on that check. The steady-state race test in Section 3 cannot see this bug. The failure passes in Section 4 were read tests, not concurrent-write tests. *(Evening update: Section 6 now runs exactly that race during ring changes, on 4.48 and 4.56.)*
 
 **Breaking config changes between 4.29 and 4.48** (1,328 commits). I compared every flag our lab script passes, at both tags, in `weed/command/*.go`:
 
@@ -127,6 +142,28 @@ Found with a blobless clone of `github.com/seaweedfs/seaweedfs`, then `git log -
 - **What I looked for**: commit messages in `4.29..4.48` mentioning breaking changes, removed or renamed options, changed defaults, deprecations or migrations.
 - **What I found**: no other breaking change to the master, volume, filer or s3 options we use. The Lance/Iceberg work is opt-in, and we turn its ports off.
 - **Not checked**: whether the on-disk formats are compatible across versions. **Guess:** a mixed-version cluster is not safe; upgrade all 3 PCs together and wipe.
+
+### Which version to run: 4.56
+
+The newest release is **4.56** (tagged Nov 30 2026, commit `604d39101`); 4.55 is from Nov 23. Both include #12857. I skimmed all 179 commits in `4.55..4.56` for regressions in the S3 gateway, the filer and the lock ring.
+
+**No regressions found.** No commit is a revert, and none says it fixes something 4.55 broke. The closest matches (deadlocks, leaks, a hang) are in mount, master volume growth and test code, which we do not use.
+
+**Changes in 4.56 that matter to us:**
+
+| Commit | Change | Why it matters |
+|---|---|---|
+| `5b7e2d9e9` (#13083) | "retain released lock version watermarks": lock leases keep a stable acquisition id across a primary failover | The ring/lock path after a PC dies |
+| `3d076dfcd` (#13116) | "aggregated metadata stream reads the log files of peers with their own store" | Exactly our layout: one local store per filer. Before this, a filer could miss a peer's persisted metadata log. **Guess:** related to the entries that went missing after the Nov 7 power cut |
+| `2e81c0b7c` (#13064) | A rename whose source is missing locally is routed to the write owner | More owner routing; we do not rename |
+| `0fb138722` (#13033) | `If-None-Match` compared weakly | Only ETag lists change. `*`, which we use, is unchanged |
+| `207aa69a9` (#13102) | The filer's metadata log moves to its own collection by default (`metaLog.volumeGrowthCount` 2) | **Risk:** it uses a few more volumes. Our servers have `-max=50`, so this is fine; it is also why we wipe instead of upgrading in place |
+
+**Flags**: every flag in `scripts/lab-seaweedfs.sh` exists in 4.56 (checked in `weed/command/*.go` at the tag). The Docker cluster started and ran every test below with the unchanged flags.
+
+**Choice: 4.56 over 4.55**, for #13083 and #13116, which target exactly our failure cases. The cost is that 4.56 is one day old. The failure tests in Sections 6 and 7 are the evidence it holds up. If the lab finds a problem with 4.56, fall back to 4.55: change the four pinned values in `scripts/lab-seaweedfs.sh`.
+
+**Pinned archive** (`linux_amd64.tar.gz`): MD5 `8ca21468313c7080dfd6f049f9fbba29` (matches the published `.md5`), SHA-256 `a8e88eddf8d3d11bcc1ed9da13f005a62f30d2c960d0f33e1ad1c34642223a77` (computed on Nov 30).
 
 ---
 
@@ -290,9 +327,22 @@ MA="http://$IP1:9333,http://$IP2:9333,http://$IP3:9333"
 cd spike/seaweedfs/lab-topology
 ```
 
-**0. SeaweedFS up on all 3 PCs**, exactly as in `docs/lab-bringup.md` steps 11–13 (4.48, `scripts/lab-seaweedfs.sh start`). Open TCP 8888 and 9333 to the client machine as well as 8333; the fix2 diagnosis reads filers and masters directly.
+**0. SeaweedFS 4.56 up on all 3 PCs**, exactly as in `docs/lab-bringup.md` steps 11–13. A PC still on 4.48 follows "Upgrading from 4.48" there first. Open TCP 8888 and 9333 to the client machine as well as 8333; the fix2 diagnosis reads filers and masters directly.
 
-**1. Version.** On each PC run `./weed version`. It must print `4.48 530be3e37`.
+**1. Version.** On each PC run `./scripts/lab-seaweedfs.sh version`. It must print `weed 4.56 (604d39101): OK, pinned version`. Then check the running processes from the client machine:
+`for ip in $IP1 $IP2 $IP3; do curl -s http://$ip:9333/dir/status | grep -o '"Version":"[^"]*"'; done`
+
+**1b. Race across failures** (the before/after test of Section 6; about 6 minutes). Start both races on the client machine, in two terminals:
+```bash
+python3 race_test.py --gateways "$GW" --bucket p4failcreate --mode create --duration 330 --parallel 5 --progress 0 --sample 0 --out results/race-fail-lab-create.json
+python3 race_test.py --gateways "$GW" --bucket p4failcas    --mode cas    --duration 330 --parallel 5 --progress 0 --sample 0 --out results/race-fail-lab-cas.json
+```
+- **Timeline**: after 20 s, pull one PC's plug. Plug it back in 20 s later and run `./scripts/lab-seaweedfs.sh start …` on it. Wait 40 s, then do the next PC. Do 5 cycles: PC1, PC2, PC3, PC1, PC2.
+- **Record each event** on the client machine with `date +%s.%N`, just before pulling the plug and just before running `start`.
+- **Write the times** into `results/race-fail-lab-events.json` in the format of `results/race-fail-4.48-events.json`: `{"cycle", "pc", "kill": [t, t], "start": [t, t]}`.
+- **Analyse**: `python3 analyze_failure_race.py results/race-fail-lab`.
+
+**Not comparable with Docker**: the "start" time is when SeaweedFS is started again, not when the PC is powered on, because a booting PC takes about a minute before it can run anything.
 
 **2. Race test** (about 4 minutes per run on Docker; the LAN adds about 1 ms per call):
 ```bash
@@ -327,23 +377,154 @@ This is still not one instant, unlike `docker kill`. **Never use `lab-seaweedfs.
 
 **5. Afterwards.** Plug the PC back in, run `./scripts/lab-seaweedfs.sh start <ip> <ips>` on it, then reset with `curl -X DELETE http://127.0.0.1:8333/p4race` and `curl -X DELETE http://127.0.0.1:8333/p4fix2`. **Never reuse these bucket names for the nodes' bucket.**
 
-**Docker, on any laptop** (Windows Git Bash: put `MSYS_NO_PATHCONV=1` in front of every command):
+**Docker, on any laptop** (Windows Git Bash: put `MSYS_NO_PATHCONV=1` in front of every command). `SEAWEEDFS_VERSION` picks the image; the spike compose file defaults to 4.48 so the bug can be reproduced:
 ```bash
 cd spike/seaweedfs/lab-topology
-docker compose up -d
+SEAWEEDFS_VERSION=4.56 docker compose up -d
 docker compose run --rm tools python race_test.py --gateways http://pc1:8333,http://pc2:8333,http://pc3:8333 \
     --trials 1000 --mode both --parallel 10 --out results/race-docker-1000.json
-bash run_fix2_docker.sh kill pc1          # power cut (docker kill = SIGKILL, never docker stop)
-bash run_fix2_docker.sh cut pc1           # network cut
-DURING_WRITE_S=5 RATE=200 SETTLE=0 bash run_fix2_docker.sh kill pc1   # power cut in the middle of the writes
 docker compose down -v
+# Each script below starts from a fresh cluster of the given version:
+SEAWEEDFS_VERSION=4.48 bash run_race_failures.sh     # race across 5 power cuts (Section 6), ~7 min
+SEAWEEDFS_VERSION=4.56 bash run_race_failures.sh
+SEAWEEDFS_VERSION=4.56 DURING_WRITE_S=5 RATE=200 SETTLE=0 bash run_fix2_docker.sh kill pc1   # Section 7, with stall probe
+bash run_fix2_docker.sh kill pc1          # power cut after the writes (Section 4, 4.48 by default)
+bash run_fix2_docker.sh cut pc1           # network cut
 ```
-`run_fix2_docker.sh` wipes and restarts the cluster for every pass. All raw output, every anomaly included, is in `spike/seaweedfs/lab-topology/results/`.
+`run_fix2_docker.sh` and `run_race_failures.sh` wipe and restart the cluster for every pass. All raw output, every anomaly included, is in `spike/seaweedfs/lab-topology/results/`. `RUN_TAG=run2` keeps a second run's files apart. The raw per-trial race logs are committed gzipped (`results/race-fail-*-{create,cas}.json.gz`): run `gunzip -k` on them before `analyze_failure_race.py`.
 
 ---
 
-## 6. Next steps (P4)
+## 6. Race test across failures: 4.48 vs 4.56
 
-1. **Race across a ring change.** This is the 4.55 bug. Run `race_test.py --mode create` with all 3 gateways, and kill one PC (or cut it, then reconnect it) in the middle of the run. Count doubles among the writers on the two live gateways. **Not run yet.**
-2. **Decide on the version.** Either upgrade the lab to 4.55 or later, which has #12857 and keeps all our flags, or keep 4.48 and accept the ring-change window.
-3. **The ~1 s loser penalty.** Decide whether the nodes' retry budget (`MAX_PLAN_ATTEMPTS = 3`, `request_timeout_ms = 2500`, client attempts of 2 s) should assume about 1 s per contended store write.
+**Setup.** `run_race_failures.sh` runs on a fresh cluster of the given version:
+- **The races**: the 3-way create-if-absent race and the 3-way `If-Match` race run without pause, 5 trial groups each, one writer per gateway (`race_test.py --duration`).
+- **The failures**: 20 s after the start, one PC is SIGKILLed (`docker kill`: master, volume, filer and gateway at once), left down 20 s, started again on its old data (`docker start`), and given 40 s. That is repeated 5 times, rotating pc1, pc2, pc3, pc1, pc2.
+- **The clock**: kill and restart times are read inside the race container, so they are on the same clock as the trials. Each stamp brackets the `docker` command to within 1.2–2.2 s.
+
+`analyze_failure_race.py` puts each trial into exactly one window:
+
+| Window | Trials in it |
+|---|---|
+| **kill** | The kill fell inside the trial, or the trial started up to 5 s after it |
+| **outage** | Started while the PC was down, after the kill window |
+| **rejoin** | The restart fell inside the trial, or the trial started up to 30 s after it |
+| **steady** | Everything else |
+
+Trials run much faster in the rejoin window because the restarting PC's writer fails at once (connection refused) and the other two do not hit the 1 s lock wait. That is why the rejoin counts are about 50× larger.
+
+### Results
+
+Two runs per version, 5 power cuts each, so 10 per version. Files: `results/race-fail-<version>[-run2]-{create,cas,events,windows}.json` and `.log`.
+
+**Double-winner trials** (more than one writer got 2xx):
+
+| Window | 4.48 create | 4.48 CAS | **4.56 create** | **4.56 CAS** |
+|---|---|---|---|---|
+| steady | 0 | 0 | **0** | **0** |
+| kill | 0 | 0 | **0** | **0** |
+| outage | 0 | 0 | **0** | **0** |
+| **rejoin** | **194** (193 + 1) | **79** (79 + 0) | **0** | **0** |
+| Trials in total (run 1 + run 2) | 42,378 | 30,991 | 42,325 | 32,217 |
+
+**No-winner trials** (no writer got 2xx):
+
+| Window | 4.48 create | 4.48 CAS | **4.56 create** | **4.56 CAS** |
+|---|---|---|---|---|
+| steady | 0 | 2 (all 412) | **0** | **0** |
+| kill | 41 (all errors) | 0 | **36** (all errors) | **0** |
+| outage | 0 | 0 | **1** (all errors) | **0** |
+| **rejoin** | **2,402** (all errors; 2,387 of them HTTP 500 from both live gateways) | **237** (227 false 412 + errors) | **0** | **0** |
+
+The trial counts per window and run are in the `-windows.json` files. CAS pre-writes that failed (no gateway accepted the unconditional pre-write) are not counted as trials. On 4.48: 10 in the kill windows and **5,421 in the rejoin windows**. On 4.56: 8 in the kill windows and 0 in the rejoin windows.
+
+**Steady state on 4.56** (1,000 trials per mode, no failures, `results/race-docker-1000-4.56.json`):
+- **Results**: 0 double winners, 0 no-winner trials, 0 read-back mismatches, the same as 4.48.
+- **Winning PUT**: p50 3.3 ms create and 3.1 ms CAS; p99 40 ms and 13 ms.
+- **Losing PUT**: p50 about 10 ms, p99 1,011–1,015 ms.
+- **The ~1 s loser penalty is unchanged**: slowest writer per trial p50 1,006 ms, harness overhead under 1 ms.
+
+### What the 4.48 double winners were
+
+**Every double winner on 4.48 came 10–20 s after a PC was powered back on:**
+- **Run 1**: all 193 create doubles and all 79 CAS doubles came in cycle 5, 10–15 s after pc2 restarted.
+- **Run 2**: the single create double came in cycle 3, 15–20 s after pc3 restarted.
+
+**What they looked like.** In every one of them:
+- the restarting PC's gateway refused the connection (it was not up yet);
+- the gateways of the two other PCs **both answered 200 in 3–5 ms** to `If-None-Match: *` (or the same `If-Match` ETag) on the same key.
+
+Neither waited for the other's lock, so two filers each decided on their own. That is #12857's description: two filers whose rings disagree each apply the conditional write under their own path lock.
+
+**Worse in one CAS example** (`race-cas/535aae58/022645`): after the trial, pc1's gateway and pc3's gateway reported **different ETags for the same object**. The two filers kept two different versions of one object; nothing would have merged them.
+
+**What this would do to RescueMesh:**
+- **`requests/<id>`**: two nodes would both get `Committed` for one request with different plans, so the client could see two plans.
+- **`claims/<resource>`**: one resource would be held by two incidents.
+- **Directory and D-13 records**: the same holds for any create-if-absent record.
+
+**On 4.56** there were none in 10 cycles. The 4.48 rejoin windows also had thousands of **HTTP 500** answers from both live gateways while a PC was restarting, and none on 4.56.
+
+**How strong the evidence is.** The bug struck in 2 of 10 cycles on 4.48 and 0 of 10 on 4.56. By cycles alone that is not statistically significant: the trials inside one burst are not independent, and Fisher's exact test on 2/10 vs 0/10 gives p ≈ 0.47. The case for 4.56 is that plus:
+- SeaweedFS's own description of the bug and its fix (#12857, Section 1);
+- 4.56 having **zero** anomalies of any kind in its rejoin windows (no doubles, no 500s, no false 412s), across 72,000 trials;
+- 4.48 having all three.
+
+The lab rerun (Section 5, step 1b) adds more cycles on real machines.
+
+### No-winner trials
+
+- **kill window** (both versions): trials caught by the power cut itself. Every writer either timed out (10 s) or could not connect. This is expected: it is the moment the PC dies.
+- **rejoin window, 4.48 only**:
+  - create: 2,387 trials where both live gateways answered **HTTP 500** while the third PC was restarting (run 1: 1,092, all in cycle 3 with pc3 restarting; run 2: 1,295);
+  - CAS: 227 trials where both live gateways answered **412 although the ETag was current** (false 412s), plus errors.
+
+  None of this happens on 4.56.
+- **Writes slow down during every outage**, on both versions. Only 10–47 trials finished in each 20 s outage, compared with about 5 per second when all 3 PCs are up. Section 7 shows why: after a power cut, writes hang for about 18 s.
+
+**Conclusion.** **4.48 is not safe for our commit path when a PC fails.** Twice in 10 power cuts it let two writers both win the same create-if-absent or `If-Match` write, and once it left two filers with different versions of one object. **4.56 showed no double winner, no false 412 and no 500 in the same test**, and the same steady-state behaviour as 4.48. The upgrade is necessary.
+
+---
+
+## 7. Power cut in the middle of the writes, with the stall measured
+
+The same pass as in Section 4 (pc1 SIGKILLed 5 s into 2,000 writes at 200/s), with two changes:
+- **A stall probe.** `fix2_repro.py probe` writes 50 probe objects first. Then, with one independent loop per gateway, it reads all 50 through that gateway every 0.25 s, plus one create-if-absent PUT per round, with a 2 s timeout. `fix2_repro.py stall` measures, per live gateway, the time from the kill to the first round after which every later round succeeded.
+- **The writer gives up on the dead gateway** (`--skip-dead`): after a connection error that a fresh TCP connect confirms, the remaining writes for that gateway are skipped (status −2). Timeouts on live gateways never trigger this. Without it the write phase took 170 s and delayed the reads.
+
+pc1 was the Raft master leader in both runs. Files: `results/fix2-kill-pc1-during-write-<version>-{manifest,read,diagnosis,probe,events,stall}.json`.
+
+| | **4.48** | **4.56** |
+|---|---|---|
+| Writes acknowledged / failed (timeout) / skipped (pc1 gateway after it died) | 1,420 / 51 / 529 | 1,409 / 50 / 541 |
+| Acknowledged writes unreadable afterwards (4 read rounds + diagnosis) | **0** | **0** |
+| Writes that failed but landed (metadata on the live filers) | 16 (1,436 on the filers − 1,420 acknowledged) | 0 |
+| **Read stall**: probe read rounds that failed on a live gateway after the kill | **8 rounds**, scattered **from 2.5 s to 102 s** after the kill (17 of 50 reads failed at 2.5 s; single reads at 31, 64 and 100 s) | **0 rounds**: no read failed, slowest read 1.0 s |
+| **Write stall**: create-if-absent writes through a live gateway | **All writes hung for about 18 s** (see below) | **All writes hung for about 18 s** (same) |
+
+**What the write stall looks like** (main writer, 5 s timeout, writes grouped by when they started):
+
+| Time after the kill | 4.48 | 4.56 |
+|---|---|---|
+| 0–4 s | the first writes OK in under 10 ms, then 16 time out | the same |
+| 4–14 s | every write times out (2 batches of 16) | the same |
+| 14–18 s | 16 writes succeed, but take **4.8 s** each | 16 succeed, taking **3.6 s** each |
+| after ~18–20 s | every write OK, p50 9 ms, max 46–58 ms | the same |
+
+The probe's own writes (2 s timeout) agree: every probe write on both live gateways failed from 0.5 s to about 17 s after the kill, on both versions.
+
+**Interpretation:**
+- **Reads: 4.56 fixes the read stall.** 4.48 gives intermittent read failures for over a minute and a half after a power cut; 4.56 gives none.
+- **Writes: 4.56 does not fix the write stall.** After the master leader's PC is power-cut, every write waits about 18 s on both versions.
+- **Why the writes wait (a guess):** this is the master failover. New writes need a volume assignment from the Raft leader, so they wait for a new election (`-electionTimeout=3s`) and for the volume servers to register with the new leader. `scripts/lab-seaweedfs.sh` describes this pause in its comment on `-electionTimeout`.
+- **Not tested:** whether killing a non-leader PC stalls writes as long. In the race-across-failures runs (Section 6) writes slow down sharply during every 20 s outage, on both versions; see "No-winner trials" there.
+- **Data:** no acknowledged write was lost on either version. Writes that timed out may still have landed (16 did on 4.48), which our commit path handles: same `request_id`, then `AlreadyCommitted`.
+
+---
+
+## 8. Next steps (P4)
+
+1. **Upgrade the lab to 4.56 on Wednesday**, using the checklist in `docs/lab-bringup.md`, "Upgrading from 4.48". Then run Section 5 steps 1, 1b and 3 in the lab.
+2. **The write stall after a power cut** (Section 7): after the master leader's PC dies, every write waits about 18 s, on 4.56 as on 4.48. Our `request_timeout_ms = 2500` turns each into `StateUnavailable` and a client retry, and the client's 3 × 2 s attempts cover about 6 s, which is less than that. Decide whether the client should retry for longer after a PC failure.
+3. **The ~1 s loser penalty.** Decide whether the nodes' retry budget (`MAX_PLAN_ATTEMPTS = 3`, `request_timeout_ms = 2500`, client attempts of 2 s) should assume about 1 s per contended store write. This is unchanged in 4.56; see the 1,000-trial runs.
+4. **Stale integration test.** `commit_race_exactly_one_committed_100_times` in `crates/node/src/s3_store.rs` fails on any SeaweedFS version: it commits empty plans, which have been queued (`Pending`) since `7fdb9b1` (Nov 20). The other 11 ignored S3 tests pass against 4.56. The test should commit a plan with a resource. Not changed here (no Rust changes in this branch); `docs/lab-bringup.md` lists it as the known failure.

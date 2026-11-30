@@ -1,0 +1,9597 @@
+{
+ "gateways": [
+  "http://pc1:8333",
+  "http://pc2:8333",
+  "http://pc3:8333"
+ ],
+ "objects": 50,
+ "interval_s": 0.25,
+ "timeout_s": 2.0,
+ "rounds": [
+  {
+   "t": 1796064963.856,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 16.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 144.9
+  },
+  {
+   "t": 1796064963.857,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 24.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 108.9
+  },
+  {
+   "t": 1796064963.858,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 32.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 116.0
+  },
+  {
+   "t": 1796064964.106,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 41.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 102.0
+  },
+  {
+   "t": 1796064964.109,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 31.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 101.7
+  },
+  {
+   "t": 1796064964.116,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 39.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 95.1
+  },
+  {
+   "t": 1796064964.357,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 41.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 91.0
+  },
+  {
+   "t": 1796064964.359,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 34.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 84.1
+  },
+  {
+   "t": 1796064964.366,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 34.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 83.2
+  },
+  {
+   "t": 1796064964.607,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 56.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 90.0
+  },
+  {
+   "t": 1796064964.611,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 40.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 123.9
+  },
+  {
+   "t": 1796064964.616,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 45.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 119.4
+  },
+  {
+   "t": 1796064964.857,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 42.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 85.9
+  },
+  {
+   "t": 1796064964.862,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 49.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 103.7
+  },
+  {
+   "t": 1796064964.868,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 31.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 94.6
+  },
+  {
+   "t": 1796064965.107,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 22.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 63.6
+  },
+  {
+   "t": 1796064965.113,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 41.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 96.1
+  },
+  {
+   "t": 1796064965.118,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 35.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 77.1
+  },
+  {
+   "t": 1796064965.357,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 40.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 78.0
+  },
+  {
+   "t": 1796064965.365,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 24.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 96.7
+  },
+  {
+   "t": 1796064965.383,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 26.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 84.0
+  },
+  {
+   "t": 1796064965.608,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 51.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 84.1
+  },
+  {
+   "t": 1796064965.616,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 37.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 122.7
+  },
+  {
+   "t": 1796064965.639,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 32.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 105.0
+  },
+  {
+   "t": 1796064965.858,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 40.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 83.2
+  },
+  {
+   "t": 1796064965.87,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 41.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 145.0
+  },
+  {
+   "t": 1796064965.895,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 43.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 127.8
+  },
+  {
+   "t": 1796064966.108,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 44.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 61.6
+  },
+  {
+   "t": 1796064966.122,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 28.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 92.6
+  },
+  {
+   "t": 1796064966.148,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 22.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 70.7
+  },
+  {
+   "t": 1796064966.358,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 20.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 59.3
+  },
+  {
+   "t": 1796064966.373,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 24.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 74.7
+  },
+  {
+   "t": 1796064966.407,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 63.4
+  },
+  {
+   "t": 1796064966.608,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 11.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.5
+  },
+  {
+   "t": 1796064966.623,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 56.8
+  },
+  {
+   "t": 1796064966.659,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.4
+  },
+  {
+   "t": 1796064966.859,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 26.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 56.4
+  },
+  {
+   "t": 1796064966.876,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 49.1
+  },
+  {
+   "t": 1796064966.914,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.9
+  },
+  {
+   "t": 1796064967.109,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.8
+  },
+  {
+   "t": 1796064967.133,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.3
+  },
+  {
+   "t": 1796064967.166,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.4
+  },
+  {
+   "t": 1796064967.359,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 11.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.3
+  },
+  {
+   "t": 1796064967.387,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.5
+  },
+  {
+   "t": 1796064967.416,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.1
+  },
+  {
+   "t": 1796064967.609,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 19.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 53.6
+  },
+  {
+   "t": 1796064967.638,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 64.4
+  },
+  {
+   "t": 1796064967.67,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 24.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 60.6
+  },
+  {
+   "t": 1796064967.859,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 12.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.2
+  },
+  {
+   "t": 1796064967.89,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.0
+  },
+  {
+   "t": 1796064967.921,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.7
+  },
+  {
+   "t": 1796064968.11,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 32.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 65.3
+  },
+  {
+   "t": 1796064968.14,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 27.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 81.3
+  },
+  {
+   "t": 1796064968.173,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 65.1
+  },
+  {
+   "t": 1796064968.36,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 31.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 54.4
+  },
+  {
+   "t": 1796064968.392,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 25.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 52.0
+  },
+  {
+   "t": 1796064968.425,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 46.8
+  },
+  {
+   "t": 1796064968.61,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 22.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 48.1
+  },
+  {
+   "t": 1796064968.644,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 48.2
+  },
+  {
+   "t": 1796064968.677,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.8
+  },
+  {
+   "t": 1796064968.86,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 16.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.6
+  },
+  {
+   "t": 1796064968.896,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.6
+  },
+  {
+   "t": 1796064968.928,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.9
+  },
+  {
+   "t": 1796064969.11,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 26.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 54.2
+  },
+  {
+   "t": 1796064969.148,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 52.4
+  },
+  {
+   "t": 1796064969.18,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 48.1
+  },
+  {
+   "t": 1796064969.361,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 20.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 50.4
+  },
+  {
+   "t": 1796064969.398,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 51.5
+  },
+  {
+   "t": 1796064969.435,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.4
+  },
+  {
+   "t": 1796064969.611,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 17.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.2
+  },
+  {
+   "t": 1796064969.648,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.8
+  },
+  {
+   "t": 1796064969.686,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.9
+  },
+  {
+   "t": 1796064969.861,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 17.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.6
+  },
+  {
+   "t": 1796064969.901,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.0
+  },
+  {
+   "t": 1796064969.936,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.0
+  },
+  {
+   "t": 1796064970.111,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 71.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 105.2
+  },
+  {
+   "t": 1796064970.156,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 64.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 165.6
+  },
+  {
+   "t": 1796064970.19,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 49.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 149.2
+  },
+  {
+   "t": 1796064970.361,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 33.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 57.4
+  },
+  {
+   "t": 1796064970.41,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 63.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 112.9
+  },
+  {
+   "t": 1796064970.444,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 38.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 107.4
+  },
+  {
+   "t": 1796064970.611,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 23.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 64.1
+  },
+  {
+   "t": 1796064970.66,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 38.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 93.8
+  },
+  {
+   "t": 1796064970.702,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 74.1
+  },
+  {
+   "t": 1796064970.861,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 31.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 73.0
+  },
+  {
+   "t": 1796064970.914,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 26.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 59.7
+  },
+  {
+   "t": 1796064970.952,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 57.3
+  },
+  {
+   "t": 1796064971.111,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 14.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.6
+  },
+  {
+   "t": 1796064971.165,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.7
+  },
+  {
+   "t": 1796064971.202,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.7
+  },
+  {
+   "t": 1796064971.362,
+   "gw": "http://pc1:8333",
+   "ok": 50,
+   "slowest_ms": 17.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.5
+  },
+  {
+   "t": 1796064971.415,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.8
+  },
+  {
+   "t": 1796064971.452,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796064971.612,
+   "gw": "http://pc1:8333",
+   "ok": 0,
+   "slowest_ms": 12.6,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 40.5
+  },
+  {
+   "t": 1796064971.665,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.0,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2003.9
+  },
+  {
+   "t": 1796064971.703,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 21.7,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2007.2
+  },
+  {
+   "t": 1796064971.862,
+   "gw": "http://pc1:8333",
+   "ok": 0,
+   "slowest_ms": 18.1,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 54.5
+  },
+  {
+   "t": 1796064972.112,
+   "gw": "http://pc1:8333",
+   "ok": 0,
+   "slowest_ms": 5866.4,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 7911.9
+  },
+  {
+   "t": 1796064973.67,
+   "gw": "http://pc3:8333",
+   "ok": 33,
+   "slowest_ms": 2012.4,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 4034.4
+  },
+  {
+   "t": 1796064973.711,
+   "gw": "http://pc2:8333",
+   "ok": 33,
+   "slowest_ms": 2006.8,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 4036.7
+  },
+  {
+   "t": 1796064977.706,
+   "gw": "http://pc3:8333",
+   "ok": 41,
+   "slowest_ms": 2008.3,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2888.3
+  },
+  {
+   "t": 1796064977.749,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 1990.8,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2012.9
+  },
+  {
+   "t": 1796064979.763,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.4,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2002.2
+  },
+  {
+   "t": 1796064980.025,
+   "gw": "http://pc1:8333",
+   "ok": 0,
+   "slowest_ms": 8123.1,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 28150.2
+  },
+  {
+   "t": 1796064980.595,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.5,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2004.0
+  },
+  {
+   "t": 1796064981.766,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.3,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2003.5
+  },
+  {
+   "t": 1796064982.601,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.9,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2003.4
+  },
+  {
+   "t": 1796064983.77,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.2,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2004.0
+  },
+  {
+   "t": 1796064984.606,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.2,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2004.3
+  },
+  {
+   "t": 1796064985.776,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.5,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2003.7
+  },
+  {
+   "t": 1796064986.612,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2003.1
+  },
+  {
+   "t": 1796064987.78,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.7,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2003.8
+  },
+  {
+   "t": 1796064988.615,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.1,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 2004.1
+  },
+  {
+   "t": 1796064989.785,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.1
+  },
+  {
+   "t": 1796064990.035,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.7
+  },
+  {
+   "t": 1796064990.285,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796064990.536,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 51.8
+  },
+  {
+   "t": 1796064990.62,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 53.1
+  },
+  {
+   "t": 1796064990.786,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 30.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 59.2
+  },
+  {
+   "t": 1796064990.871,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796064991.036,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 25.8
+  },
+  {
+   "t": 1796064991.121,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.4
+  },
+  {
+   "t": 1796064991.286,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.0
+  },
+  {
+   "t": 1796064991.371,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.1
+  },
+  {
+   "t": 1796064991.536,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.0
+  },
+  {
+   "t": 1796064991.621,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.0
+  },
+  {
+   "t": 1796064991.786,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 34.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 75.4
+  },
+  {
+   "t": 1796064991.871,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.8
+  },
+  {
+   "t": 1796064992.036,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.5
+  },
+  {
+   "t": 1796064992.121,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.7
+  },
+  {
+   "t": 1796064992.286,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.5
+  },
+  {
+   "t": 1796064992.372,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.7
+  },
+  {
+   "t": 1796064992.536,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.4
+  },
+  {
+   "t": 1796064992.622,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796064992.787,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.5
+  },
+  {
+   "t": 1796064992.872,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.9
+  },
+  {
+   "t": 1796064993.037,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.8
+  },
+  {
+   "t": 1796064993.122,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.6
+  },
+  {
+   "t": 1796064993.287,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.1
+  },
+  {
+   "t": 1796064993.372,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.7
+  },
+  {
+   "t": 1796064993.535,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 26.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.4
+  },
+  {
+   "t": 1796064993.621,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.7
+  },
+  {
+   "t": 1796064993.785,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.7
+  },
+  {
+   "t": 1796064993.871,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.6
+  },
+  {
+   "t": 1796064994.035,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 22.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 50.3
+  },
+  {
+   "t": 1796064994.121,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.9
+  },
+  {
+   "t": 1796064994.286,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 46.6
+  },
+  {
+   "t": 1796064994.371,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.7
+  },
+  {
+   "t": 1796064994.536,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 48.4
+  },
+  {
+   "t": 1796064994.621,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 25.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 52.9
+  },
+  {
+   "t": 1796064994.786,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.8
+  },
+  {
+   "t": 1796064994.872,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796064995.036,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.7
+  },
+  {
+   "t": 1796064995.122,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.9
+  },
+  {
+   "t": 1796064995.287,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.0
+  },
+  {
+   "t": 1796064995.372,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.1
+  },
+  {
+   "t": 1796064995.537,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.3
+  },
+  {
+   "t": 1796064995.622,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.0
+  },
+  {
+   "t": 1796064995.787,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.8
+  },
+  {
+   "t": 1796064995.872,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 9.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.8
+  },
+  {
+   "t": 1796064996.037,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.8
+  },
+  {
+   "t": 1796064996.123,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.3
+  },
+  {
+   "t": 1796064996.287,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.6
+  },
+  {
+   "t": 1796064996.373,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.4
+  },
+  {
+   "t": 1796064996.538,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.4
+  },
+  {
+   "t": 1796064996.623,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.7
+  },
+  {
+   "t": 1796064996.788,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.1
+  },
+  {
+   "t": 1796064996.873,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.4
+  },
+  {
+   "t": 1796064997.038,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.1
+  },
+  {
+   "t": 1796064997.123,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.0
+  },
+  {
+   "t": 1796064997.288,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 22.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 43.9
+  },
+  {
+   "t": 1796064997.374,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.5
+  },
+  {
+   "t": 1796064997.539,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.7
+  },
+  {
+   "t": 1796064997.624,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.1
+  },
+  {
+   "t": 1796064997.789,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.8
+  },
+  {
+   "t": 1796064997.874,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.2
+  },
+  {
+   "t": 1796064998.039,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.3
+  },
+  {
+   "t": 1796064998.124,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.2
+  },
+  {
+   "t": 1796064998.289,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.5
+  },
+  {
+   "t": 1796064998.374,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.8
+  },
+  {
+   "t": 1796064998.539,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796064998.625,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.5
+  },
+  {
+   "t": 1796064998.79,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.9
+  },
+  {
+   "t": 1796064998.875,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.5
+  },
+  {
+   "t": 1796064999.04,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.7
+  },
+  {
+   "t": 1796064999.125,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.1
+  },
+  {
+   "t": 1796064999.29,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.2
+  },
+  {
+   "t": 1796064999.375,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.6
+  },
+  {
+   "t": 1796064999.54,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.9
+  },
+  {
+   "t": 1796064999.625,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.0
+  },
+  {
+   "t": 1796064999.79,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.9
+  },
+  {
+   "t": 1796064999.876,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796065000.041,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 27.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 53.4
+  },
+  {
+   "t": 1796065000.126,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.6
+  },
+  {
+   "t": 1796065000.291,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.9
+  },
+  {
+   "t": 1796065000.376,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.8
+  },
+  {
+   "t": 1796065000.541,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.1
+  },
+  {
+   "t": 1796065000.626,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 22.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.4
+  },
+  {
+   "t": 1796065000.791,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.5
+  },
+  {
+   "t": 1796065000.876,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 9.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 24.5
+  },
+  {
+   "t": 1796065001.042,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 9.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.9
+  },
+  {
+   "t": 1796065001.127,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796065001.292,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.1
+  },
+  {
+   "t": 1796065001.377,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.3
+  },
+  {
+   "t": 1796065001.542,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.1
+  },
+  {
+   "t": 1796065001.627,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 25.6
+  },
+  {
+   "t": 1796065001.792,
+   "gw": "http://pc2:8333",
+   "ok": 49,
+   "slowest_ms": 2002.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 2006.0
+  },
+  {
+   "t": 1796065001.877,
+   "gw": "http://pc3:8333",
+   "ok": 49,
+   "slowest_ms": 2003.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 2005.4
+  },
+  {
+   "t": 1796065003.8,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.2
+  },
+  {
+   "t": 1796065003.885,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.9
+  },
+  {
+   "t": 1796065004.05,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.7
+  },
+  {
+   "t": 1796065004.135,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 22.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.7
+  },
+  {
+   "t": 1796065004.301,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.6
+  },
+  {
+   "t": 1796065004.385,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.1
+  },
+  {
+   "t": 1796065004.551,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.5
+  },
+  {
+   "t": 1796065004.635,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.9
+  },
+  {
+   "t": 1796065004.801,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.1
+  },
+  {
+   "t": 1796065004.886,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.0
+  },
+  {
+   "t": 1796065005.051,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.5
+  },
+  {
+   "t": 1796065005.136,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.7
+  },
+  {
+   "t": 1796065005.301,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.0
+  },
+  {
+   "t": 1796065005.386,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.2
+  },
+  {
+   "t": 1796065005.552,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.5
+  },
+  {
+   "t": 1796065005.636,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.4
+  },
+  {
+   "t": 1796065005.802,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.9
+  },
+  {
+   "t": 1796065005.886,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.7
+  },
+  {
+   "t": 1796065006.052,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 22.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.8
+  },
+  {
+   "t": 1796065006.137,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.7
+  },
+  {
+   "t": 1796065006.302,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.6
+  },
+  {
+   "t": 1796065006.387,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.4
+  },
+  {
+   "t": 1796065006.553,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.1
+  },
+  {
+   "t": 1796065006.637,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.7
+  },
+  {
+   "t": 1796065006.803,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.8
+  },
+  {
+   "t": 1796065006.887,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796065007.053,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.2
+  },
+  {
+   "t": 1796065007.137,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.6
+  },
+  {
+   "t": 1796065007.303,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.3
+  },
+  {
+   "t": 1796065007.387,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.6
+  },
+  {
+   "t": 1796065007.554,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 28.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 49.7
+  },
+  {
+   "t": 1796065007.638,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 25.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 60.5
+  },
+  {
+   "t": 1796065007.804,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.2
+  },
+  {
+   "t": 1796065007.888,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.5
+  },
+  {
+   "t": 1796065008.054,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.8
+  },
+  {
+   "t": 1796065008.138,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.6
+  },
+  {
+   "t": 1796065008.175,
+   "gw": "http://pc1:8333",
+   "ok": 0,
+   "slowest_ms": 8140.3,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 25535.5
+  },
+  {
+   "t": 1796065008.304,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.3
+  },
+  {
+   "t": 1796065008.388,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.7
+  },
+  {
+   "t": 1796065008.555,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.9
+  },
+  {
+   "t": 1796065008.638,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.6
+  },
+  {
+   "t": 1796065008.805,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 34.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 66.3
+  },
+  {
+   "t": 1796065008.889,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.2
+  },
+  {
+   "t": 1796065009.055,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.8
+  },
+  {
+   "t": 1796065009.139,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 26.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 59.7
+  },
+  {
+   "t": 1796065009.305,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.0
+  },
+  {
+   "t": 1796065009.389,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.0
+  },
+  {
+   "t": 1796065009.555,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.7
+  },
+  {
+   "t": 1796065009.639,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.4
+  },
+  {
+   "t": 1796065009.805,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 27.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 46.3
+  },
+  {
+   "t": 1796065009.89,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.8
+  },
+  {
+   "t": 1796065010.056,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.5
+  },
+  {
+   "t": 1796065010.14,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.2
+  },
+  {
+   "t": 1796065010.306,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.3
+  },
+  {
+   "t": 1796065010.39,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.1
+  },
+  {
+   "t": 1796065010.556,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.1
+  },
+  {
+   "t": 1796065010.64,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.1
+  },
+  {
+   "t": 1796065010.807,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.3
+  },
+  {
+   "t": 1796065010.89,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.4
+  },
+  {
+   "t": 1796065011.057,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.4
+  },
+  {
+   "t": 1796065011.14,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.6
+  },
+  {
+   "t": 1796065011.307,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.5
+  },
+  {
+   "t": 1796065011.391,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.4
+  },
+  {
+   "t": 1796065011.557,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.8
+  },
+  {
+   "t": 1796065011.641,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.8
+  },
+  {
+   "t": 1796065011.807,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.2
+  },
+  {
+   "t": 1796065011.891,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.9
+  },
+  {
+   "t": 1796065012.058,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.0
+  },
+  {
+   "t": 1796065012.141,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 22.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.9
+  },
+  {
+   "t": 1796065012.308,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 30.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 55.7
+  },
+  {
+   "t": 1796065012.392,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.9
+  },
+  {
+   "t": 1796065012.558,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 51.3
+  },
+  {
+   "t": 1796065012.642,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.0
+  },
+  {
+   "t": 1796065012.809,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 26.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 43.3
+  },
+  {
+   "t": 1796065012.892,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 26.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.8
+  },
+  {
+   "t": 1796065013.059,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.8
+  },
+  {
+   "t": 1796065013.142,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 22.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 53.0
+  },
+  {
+   "t": 1796065013.309,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.5
+  },
+  {
+   "t": 1796065013.393,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.8
+  },
+  {
+   "t": 1796065013.559,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.6
+  },
+  {
+   "t": 1796065013.643,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.5
+  },
+  {
+   "t": 1796065013.809,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 9.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.2
+  },
+  {
+   "t": 1796065013.893,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.9
+  },
+  {
+   "t": 1796065014.06,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.9
+  },
+  {
+   "t": 1796065014.143,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.3
+  },
+  {
+   "t": 1796065014.31,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 46.4
+  },
+  {
+   "t": 1796065014.394,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.7
+  },
+  {
+   "t": 1796065014.56,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.3
+  },
+  {
+   "t": 1796065014.644,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.1
+  },
+  {
+   "t": 1796065014.81,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 25.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 60.2
+  },
+  {
+   "t": 1796065014.894,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 26.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 55.6
+  },
+  {
+   "t": 1796065015.061,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 28.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 58.3
+  },
+  {
+   "t": 1796065015.144,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 59.6
+  },
+  {
+   "t": 1796065015.311,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.1
+  },
+  {
+   "t": 1796065015.394,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.7
+  },
+  {
+   "t": 1796065015.562,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.6
+  },
+  {
+   "t": 1796065015.645,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.8
+  },
+  {
+   "t": 1796065015.812,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 21.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.2
+  },
+  {
+   "t": 1796065015.895,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.6
+  },
+  {
+   "t": 1796065016.062,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.3
+  },
+  {
+   "t": 1796065016.145,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.9
+  },
+  {
+   "t": 1796065016.312,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.8
+  },
+  {
+   "t": 1796065016.395,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796065016.562,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.7
+  },
+  {
+   "t": 1796065016.646,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.2
+  },
+  {
+   "t": 1796065016.813,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.7
+  },
+  {
+   "t": 1796065016.896,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 28.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 49.0
+  },
+  {
+   "t": 1796065017.063,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.8
+  },
+  {
+   "t": 1796065017.146,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.8
+  },
+  {
+   "t": 1796065017.313,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 27.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 60.8
+  },
+  {
+   "t": 1796065017.396,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.2
+  },
+  {
+   "t": 1796065017.563,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.4
+  },
+  {
+   "t": 1796065017.646,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.4
+  },
+  {
+   "t": 1796065017.813,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.2
+  },
+  {
+   "t": 1796065017.897,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.5
+  },
+  {
+   "t": 1796065018.064,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.9
+  },
+  {
+   "t": 1796065018.147,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.7
+  },
+  {
+   "t": 1796065018.314,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 21.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.0
+  },
+  {
+   "t": 1796065018.397,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.0
+  },
+  {
+   "t": 1796065018.564,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.7
+  },
+  {
+   "t": 1796065018.647,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 28.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 55.0
+  },
+  {
+   "t": 1796065018.814,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.8
+  },
+  {
+   "t": 1796065018.898,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.9
+  },
+  {
+   "t": 1796065019.064,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 23.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.9
+  },
+  {
+   "t": 1796065019.148,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.2
+  },
+  {
+   "t": 1796065019.314,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 24.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 59.2
+  },
+  {
+   "t": 1796065019.398,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.4
+  },
+  {
+   "t": 1796065019.565,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.1
+  },
+  {
+   "t": 1796065019.648,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.4
+  },
+  {
+   "t": 1796065019.815,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.9
+  },
+  {
+   "t": 1796065019.898,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.6
+  },
+  {
+   "t": 1796065020.065,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.2
+  },
+  {
+   "t": 1796065020.148,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.9
+  },
+  {
+   "t": 1796065020.315,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.9
+  },
+  {
+   "t": 1796065020.399,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.7
+  },
+  {
+   "t": 1796065020.565,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.5
+  },
+  {
+   "t": 1796065020.649,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 24.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.5
+  },
+  {
+   "t": 1796065020.815,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.1
+  },
+  {
+   "t": 1796065020.899,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.4
+  },
+  {
+   "t": 1796065021.066,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.1
+  },
+  {
+   "t": 1796065021.149,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.3
+  },
+  {
+   "t": 1796065021.316,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.1
+  },
+  {
+   "t": 1796065021.399,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.9
+  },
+  {
+   "t": 1796065021.566,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.6
+  },
+  {
+   "t": 1796065021.649,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 27.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 49.8
+  },
+  {
+   "t": 1796065021.816,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.0
+  },
+  {
+   "t": 1796065021.9,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.8
+  },
+  {
+   "t": 1796065022.067,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.0
+  },
+  {
+   "t": 1796065022.15,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.2
+  },
+  {
+   "t": 1796065022.317,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.7
+  },
+  {
+   "t": 1796065022.4,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.2
+  },
+  {
+   "t": 1796065022.567,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.8
+  },
+  {
+   "t": 1796065022.65,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.3
+  },
+  {
+   "t": 1796065022.817,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.1
+  },
+  {
+   "t": 1796065022.901,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796065023.067,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.5
+  },
+  {
+   "t": 1796065023.151,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.2
+  },
+  {
+   "t": 1796065023.318,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.4
+  },
+  {
+   "t": 1796065023.401,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.6
+  },
+  {
+   "t": 1796065023.565,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.6
+  },
+  {
+   "t": 1796065023.649,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 32.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 54.0
+  },
+  {
+   "t": 1796065023.816,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.7
+  },
+  {
+   "t": 1796065023.899,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.7
+  },
+  {
+   "t": 1796065024.066,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.9
+  },
+  {
+   "t": 1796065024.149,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.3
+  },
+  {
+   "t": 1796065024.316,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.0
+  },
+  {
+   "t": 1796065024.4,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.0
+  },
+  {
+   "t": 1796065024.566,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.0
+  },
+  {
+   "t": 1796065024.65,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.1
+  },
+  {
+   "t": 1796065024.817,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 22.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.4
+  },
+  {
+   "t": 1796065024.9,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.8
+  },
+  {
+   "t": 1796065025.067,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.9
+  },
+  {
+   "t": 1796065025.15,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.4
+  },
+  {
+   "t": 1796065025.317,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.7
+  },
+  {
+   "t": 1796065025.4,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 22.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.2
+  },
+  {
+   "t": 1796065025.567,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.2
+  },
+  {
+   "t": 1796065025.651,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.4
+  },
+  {
+   "t": 1796065025.817,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.8
+  },
+  {
+   "t": 1796065025.901,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.0
+  },
+  {
+   "t": 1796065026.067,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.8
+  },
+  {
+   "t": 1796065026.151,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.2
+  },
+  {
+   "t": 1796065026.318,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 25.6
+  },
+  {
+   "t": 1796065026.401,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796065026.568,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.5
+  },
+  {
+   "t": 1796065026.651,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.5
+  },
+  {
+   "t": 1796065026.818,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.0
+  },
+  {
+   "t": 1796065026.901,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.1
+  },
+  {
+   "t": 1796065027.068,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.6
+  },
+  {
+   "t": 1796065027.152,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 25.9
+  },
+  {
+   "t": 1796065027.318,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.4
+  },
+  {
+   "t": 1796065027.402,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.8
+  },
+  {
+   "t": 1796065027.568,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.2
+  },
+  {
+   "t": 1796065027.652,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.8
+  },
+  {
+   "t": 1796065027.819,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 27.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 55.5
+  },
+  {
+   "t": 1796065027.902,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 27.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.2
+  },
+  {
+   "t": 1796065028.069,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.0
+  },
+  {
+   "t": 1796065028.152,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.4
+  },
+  {
+   "t": 1796065028.319,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.3
+  },
+  {
+   "t": 1796065028.402,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.4
+  },
+  {
+   "t": 1796065028.569,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.3
+  },
+  {
+   "t": 1796065028.653,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.1
+  },
+  {
+   "t": 1796065028.819,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.9
+  },
+  {
+   "t": 1796065028.903,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.7
+  },
+  {
+   "t": 1796065029.069,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.8
+  },
+  {
+   "t": 1796065029.153,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.3
+  },
+  {
+   "t": 1796065029.32,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.9
+  },
+  {
+   "t": 1796065029.403,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.3
+  },
+  {
+   "t": 1796065029.57,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.0
+  },
+  {
+   "t": 1796065029.653,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.0
+  },
+  {
+   "t": 1796065029.82,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.3
+  },
+  {
+   "t": 1796065029.903,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 22.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.3
+  },
+  {
+   "t": 1796065030.07,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.6
+  },
+  {
+   "t": 1796065030.153,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796065030.32,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.7
+  },
+  {
+   "t": 1796065030.404,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.5
+  },
+  {
+   "t": 1796065030.571,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 28.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 74.3
+  },
+  {
+   "t": 1796065030.654,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 53.4
+  },
+  {
+   "t": 1796065030.821,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.4
+  },
+  {
+   "t": 1796065030.904,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.8
+  },
+  {
+   "t": 1796065031.072,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.6
+  },
+  {
+   "t": 1796065031.154,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.1
+  },
+  {
+   "t": 1796065031.322,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.3
+  },
+  {
+   "t": 1796065031.404,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.7
+  },
+  {
+   "t": 1796065031.572,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.9
+  },
+  {
+   "t": 1796065031.655,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.4
+  },
+  {
+   "t": 1796065031.823,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.3
+  },
+  {
+   "t": 1796065031.905,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.0
+  },
+  {
+   "t": 1796065032.073,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 31.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 55.3
+  },
+  {
+   "t": 1796065032.155,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 25.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 45.1
+  },
+  {
+   "t": 1796065032.323,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 54.9
+  },
+  {
+   "t": 1796065032.405,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 58.7
+  },
+  {
+   "t": 1796065032.574,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 56.1
+  },
+  {
+   "t": 1796065032.655,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.7
+  },
+  {
+   "t": 1796065032.824,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.9
+  },
+  {
+   "t": 1796065032.905,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.7
+  },
+  {
+   "t": 1796065033.074,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.3
+  },
+  {
+   "t": 1796065033.156,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.7
+  },
+  {
+   "t": 1796065033.324,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.4
+  },
+  {
+   "t": 1796065033.406,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.6
+  },
+  {
+   "t": 1796065033.574,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.3
+  },
+  {
+   "t": 1796065033.656,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.9
+  },
+  {
+   "t": 1796065033.709,
+   "gw": "http://pc1:8333",
+   "ok": 0,
+   "slowest_ms": 8136.9,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 29320.4
+  },
+  {
+   "t": 1796065033.825,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 21.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.4
+  },
+  {
+   "t": 1796065033.906,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.5
+  },
+  {
+   "t": 1796065034.075,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.0
+  },
+  {
+   "t": 1796065034.156,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.7
+  },
+  {
+   "t": 1796065034.325,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.4
+  },
+  {
+   "t": 1796065034.407,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.3
+  },
+  {
+   "t": 1796065034.575,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.7
+  },
+  {
+   "t": 1796065034.657,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.4
+  },
+  {
+   "t": 1796065034.825,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.0
+  },
+  {
+   "t": 1796065034.907,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.9
+  },
+  {
+   "t": 1796065035.076,
+   "gw": "http://pc2:8333",
+   "ok": 49,
+   "slowest_ms": 2007.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 2013.4
+  },
+  {
+   "t": 1796065035.158,
+   "gw": "http://pc3:8333",
+   "ok": 49,
+   "slowest_ms": 2005.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 2012.0
+  },
+  {
+   "t": 1796065037.09,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.8
+  },
+  {
+   "t": 1796065037.173,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.6
+  },
+  {
+   "t": 1796065037.34,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.4
+  },
+  {
+   "t": 1796065037.423,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.9
+  },
+  {
+   "t": 1796065037.591,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 27.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 59.6
+  },
+  {
+   "t": 1796065037.673,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.5
+  },
+  {
+   "t": 1796065037.841,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.0
+  },
+  {
+   "t": 1796065037.923,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.4
+  },
+  {
+   "t": 1796065038.091,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.2
+  },
+  {
+   "t": 1796065038.173,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.5
+  },
+  {
+   "t": 1796065038.341,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.4
+  },
+  {
+   "t": 1796065038.424,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.1
+  },
+  {
+   "t": 1796065038.591,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 25.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.4
+  },
+  {
+   "t": 1796065038.674,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.9
+  },
+  {
+   "t": 1796065038.842,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 26.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 58.1
+  },
+  {
+   "t": 1796065038.924,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 28.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.4
+  },
+  {
+   "t": 1796065039.092,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 27.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.5
+  },
+  {
+   "t": 1796065039.174,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796065039.342,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.5
+  },
+  {
+   "t": 1796065039.424,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.0
+  },
+  {
+   "t": 1796065039.592,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.3
+  },
+  {
+   "t": 1796065039.675,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.2
+  },
+  {
+   "t": 1796065039.842,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.2
+  },
+  {
+   "t": 1796065039.925,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.6
+  },
+  {
+   "t": 1796065040.092,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796065040.175,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.4
+  },
+  {
+   "t": 1796065040.343,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.3
+  },
+  {
+   "t": 1796065040.425,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.3
+  },
+  {
+   "t": 1796065040.593,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.4
+  },
+  {
+   "t": 1796065040.675,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.4
+  },
+  {
+   "t": 1796065040.843,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.0
+  },
+  {
+   "t": 1796065040.926,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.9
+  },
+  {
+   "t": 1796065041.093,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.5
+  },
+  {
+   "t": 1796065041.176,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.0
+  },
+  {
+   "t": 1796065041.343,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.0
+  },
+  {
+   "t": 1796065041.426,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 48.3
+  },
+  {
+   "t": 1796065041.593,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 23.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 58.3
+  },
+  {
+   "t": 1796065041.676,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.6
+  },
+  {
+   "t": 1796065041.844,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 9.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.9
+  },
+  {
+   "t": 1796065041.926,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.7
+  },
+  {
+   "t": 1796065042.094,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.6
+  },
+  {
+   "t": 1796065042.176,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.4
+  },
+  {
+   "t": 1796065042.344,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 48.9
+  },
+  {
+   "t": 1796065042.427,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 49.6
+  },
+  {
+   "t": 1796065042.594,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 29.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 56.8
+  },
+  {
+   "t": 1796065042.677,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 25.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 54.9
+  },
+  {
+   "t": 1796065042.844,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.2
+  },
+  {
+   "t": 1796065042.927,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 46.8
+  },
+  {
+   "t": 1796065043.095,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.7
+  },
+  {
+   "t": 1796065043.178,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 25.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 46.5
+  },
+  {
+   "t": 1796065043.345,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 21.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.9
+  },
+  {
+   "t": 1796065043.428,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.5
+  },
+  {
+   "t": 1796065043.595,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 52.3
+  },
+  {
+   "t": 1796065043.678,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.1
+  },
+  {
+   "t": 1796065043.845,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 27.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 59.9
+  },
+  {
+   "t": 1796065043.928,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.1
+  },
+  {
+   "t": 1796065044.096,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 9.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.5
+  },
+  {
+   "t": 1796065044.178,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.3
+  },
+  {
+   "t": 1796065044.346,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.9
+  },
+  {
+   "t": 1796065044.428,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 25.6
+  },
+  {
+   "t": 1796065044.596,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.8
+  },
+  {
+   "t": 1796065044.679,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.4
+  },
+  {
+   "t": 1796065044.846,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 21.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.7
+  },
+  {
+   "t": 1796065044.929,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.0
+  },
+  {
+   "t": 1796065045.096,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.5
+  },
+  {
+   "t": 1796065045.179,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.2
+  },
+  {
+   "t": 1796065045.347,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 27.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.7
+  },
+  {
+   "t": 1796065045.429,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 48.8
+  },
+  {
+   "t": 1796065045.597,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.7
+  },
+  {
+   "t": 1796065045.679,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796065045.847,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 26.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.5
+  },
+  {
+   "t": 1796065045.929,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.3
+  },
+  {
+   "t": 1796065046.097,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.5
+  },
+  {
+   "t": 1796065046.18,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.1
+  },
+  {
+   "t": 1796065046.347,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.6
+  },
+  {
+   "t": 1796065046.43,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.6
+  },
+  {
+   "t": 1796065046.597,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 43.3
+  },
+  {
+   "t": 1796065046.68,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 51.7
+  },
+  {
+   "t": 1796065046.848,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.2
+  },
+  {
+   "t": 1796065046.93,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.7
+  },
+  {
+   "t": 1796065047.098,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.5
+  },
+  {
+   "t": 1796065047.18,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 45.7
+  },
+  {
+   "t": 1796065047.348,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.8
+  },
+  {
+   "t": 1796065047.43,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.9
+  },
+  {
+   "t": 1796065047.598,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.7
+  },
+  {
+   "t": 1796065047.681,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.3
+  },
+  {
+   "t": 1796065047.848,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796065047.931,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.9
+  },
+  {
+   "t": 1796065048.099,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.0
+  },
+  {
+   "t": 1796065048.181,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.9
+  },
+  {
+   "t": 1796065048.349,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.9
+  },
+  {
+   "t": 1796065048.431,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.8
+  },
+  {
+   "t": 1796065048.599,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.7
+  },
+  {
+   "t": 1796065048.681,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.4
+  },
+  {
+   "t": 1796065048.849,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.5
+  },
+  {
+   "t": 1796065048.931,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 28.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.2
+  },
+  {
+   "t": 1796065049.099,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.6
+  },
+  {
+   "t": 1796065049.182,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.8
+  },
+  {
+   "t": 1796065049.35,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.2
+  },
+  {
+   "t": 1796065049.432,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.6
+  },
+  {
+   "t": 1796065049.6,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.9
+  },
+  {
+   "t": 1796065049.682,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.4
+  },
+  {
+   "t": 1796065049.85,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.7
+  },
+  {
+   "t": 1796065049.932,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.2
+  },
+  {
+   "t": 1796065050.1,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 29.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 60.8
+  },
+  {
+   "t": 1796065050.182,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 50.2
+  },
+  {
+   "t": 1796065050.351,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.8
+  },
+  {
+   "t": 1796065050.432,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 22.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.8
+  },
+  {
+   "t": 1796065050.601,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 30.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 52.7
+  },
+  {
+   "t": 1796065050.683,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 32.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 56.8
+  },
+  {
+   "t": 1796065050.851,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 28.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 64.6
+  },
+  {
+   "t": 1796065050.933,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.6
+  },
+  {
+   "t": 1796065051.101,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 32.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 58.4
+  },
+  {
+   "t": 1796065051.183,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.2
+  },
+  {
+   "t": 1796065051.352,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.9
+  },
+  {
+   "t": 1796065051.433,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.2
+  },
+  {
+   "t": 1796065051.602,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 43.4
+  },
+  {
+   "t": 1796065051.683,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.0
+  },
+  {
+   "t": 1796065051.852,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.1
+  },
+  {
+   "t": 1796065051.933,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.9
+  },
+  {
+   "t": 1796065052.102,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 21.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 51.5
+  },
+  {
+   "t": 1796065052.184,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.7
+  },
+  {
+   "t": 1796065052.353,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.3
+  },
+  {
+   "t": 1796065052.434,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 26.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 51.3
+  },
+  {
+   "t": 1796065052.603,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.8
+  },
+  {
+   "t": 1796065052.684,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.1
+  },
+  {
+   "t": 1796065052.853,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.6
+  },
+  {
+   "t": 1796065052.934,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796065053.103,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 59.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 111.8
+  },
+  {
+   "t": 1796065053.185,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 68.1
+  },
+  {
+   "t": 1796065053.353,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 24.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 50.4
+  },
+  {
+   "t": 1796065053.435,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.4
+  },
+  {
+   "t": 1796065053.602,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.1
+  },
+  {
+   "t": 1796065053.684,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.4
+  },
+  {
+   "t": 1796065053.852,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 27.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.5
+  },
+  {
+   "t": 1796065053.934,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 36.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 52.0
+  },
+  {
+   "t": 1796065054.102,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 22.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 62.4
+  },
+  {
+   "t": 1796065054.184,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.9
+  },
+  {
+   "t": 1796065054.352,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.0
+  },
+  {
+   "t": 1796065054.434,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 25.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 50.2
+  },
+  {
+   "t": 1796065054.603,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.0
+  },
+  {
+   "t": 1796065054.685,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.5
+  },
+  {
+   "t": 1796065054.853,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.9
+  },
+  {
+   "t": 1796065054.935,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.9
+  },
+  {
+   "t": 1796065055.103,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.4
+  },
+  {
+   "t": 1796065055.185,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.5
+  },
+  {
+   "t": 1796065055.353,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.3
+  },
+  {
+   "t": 1796065055.435,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.7
+  },
+  {
+   "t": 1796065055.604,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796065055.686,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796065055.854,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.4
+  },
+  {
+   "t": 1796065055.936,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.7
+  },
+  {
+   "t": 1796065056.104,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.2
+  },
+  {
+   "t": 1796065056.186,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.5
+  },
+  {
+   "t": 1796065056.354,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 22.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.2
+  },
+  {
+   "t": 1796065056.436,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.4
+  },
+  {
+   "t": 1796065056.604,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.0
+  },
+  {
+   "t": 1796065056.686,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.5
+  },
+  {
+   "t": 1796065056.855,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.9
+  },
+  {
+   "t": 1796065056.937,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.8
+  },
+  {
+   "t": 1796065057.105,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 26.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 46.6
+  },
+  {
+   "t": 1796065057.187,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.1
+  },
+  {
+   "t": 1796065057.355,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.8
+  },
+  {
+   "t": 1796065057.437,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.9
+  },
+  {
+   "t": 1796065057.605,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.8
+  },
+  {
+   "t": 1796065057.687,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.1
+  },
+  {
+   "t": 1796065057.855,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 23.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 55.4
+  },
+  {
+   "t": 1796065057.937,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 22.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.9
+  },
+  {
+   "t": 1796065058.105,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.7
+  },
+  {
+   "t": 1796065058.188,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.4
+  },
+  {
+   "t": 1796065058.356,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 9.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.6
+  },
+  {
+   "t": 1796065058.438,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.9
+  },
+  {
+   "t": 1796065058.606,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.2
+  },
+  {
+   "t": 1796065058.688,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.4
+  },
+  {
+   "t": 1796065058.856,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.5
+  },
+  {
+   "t": 1796065058.939,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.0
+  },
+  {
+   "t": 1796065059.106,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 23.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.5
+  },
+  {
+   "t": 1796065059.189,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 45.0
+  },
+  {
+   "t": 1796065059.357,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.9
+  },
+  {
+   "t": 1796065059.439,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.5
+  },
+  {
+   "t": 1796065059.607,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 22.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 56.6
+  },
+  {
+   "t": 1796065059.689,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 43.9
+  },
+  {
+   "t": 1796065059.857,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 22.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.8
+  },
+  {
+   "t": 1796065059.939,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 24.8
+  },
+  {
+   "t": 1796065060.107,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.4
+  },
+  {
+   "t": 1796065060.19,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.2
+  },
+  {
+   "t": 1796065060.358,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 32.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 67.1
+  },
+  {
+   "t": 1796065060.44,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 24.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 51.7
+  },
+  {
+   "t": 1796065060.608,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.5
+  },
+  {
+   "t": 1796065060.69,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 24.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.5
+  },
+  {
+   "t": 1796065060.858,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 25.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.8
+  },
+  {
+   "t": 1796065060.94,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.5
+  },
+  {
+   "t": 1796065061.108,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.6
+  },
+  {
+   "t": 1796065061.191,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.7
+  },
+  {
+   "t": 1796065061.359,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.9
+  },
+  {
+   "t": 1796065061.441,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.3
+  },
+  {
+   "t": 1796065061.609,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.7
+  },
+  {
+   "t": 1796065061.691,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.9
+  },
+  {
+   "t": 1796065061.859,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 23.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 45.9
+  },
+  {
+   "t": 1796065061.941,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.6
+  },
+  {
+   "t": 1796065062.109,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 43.1
+  },
+  {
+   "t": 1796065062.191,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.1
+  },
+  {
+   "t": 1796065062.36,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 22.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.6
+  },
+  {
+   "t": 1796065062.442,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.3
+  },
+  {
+   "t": 1796065062.61,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.7
+  },
+  {
+   "t": 1796065062.692,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.3
+  },
+  {
+   "t": 1796065062.86,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.6
+  },
+  {
+   "t": 1796065062.942,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796065063.028,
+   "gw": "http://pc1:8333",
+   "ok": 0,
+   "slowest_ms": 8133.2,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 27393.4
+  },
+  {
+   "t": 1796065063.11,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 25.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 49.9
+  },
+  {
+   "t": 1796065063.192,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.3
+  },
+  {
+   "t": 1796065063.36,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.7
+  },
+  {
+   "t": 1796065063.442,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796065063.611,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.9
+  },
+  {
+   "t": 1796065063.693,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.6
+  },
+  {
+   "t": 1796065063.861,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 25.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 52.7
+  },
+  {
+   "t": 1796065063.943,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.4
+  },
+  {
+   "t": 1796065064.111,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.2
+  },
+  {
+   "t": 1796065064.193,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 53.2
+  },
+  {
+   "t": 1796065064.362,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.6
+  },
+  {
+   "t": 1796065064.443,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.5
+  },
+  {
+   "t": 1796065064.612,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.6
+  },
+  {
+   "t": 1796065064.694,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 45.2
+  },
+  {
+   "t": 1796065064.862,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.9
+  },
+  {
+   "t": 1796065064.944,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.7
+  },
+  {
+   "t": 1796065065.112,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.7
+  },
+  {
+   "t": 1796065065.194,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.3
+  },
+  {
+   "t": 1796065065.362,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 24.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.2
+  },
+  {
+   "t": 1796065065.444,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.5
+  },
+  {
+   "t": 1796065065.613,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.4
+  },
+  {
+   "t": 1796065065.694,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.6
+  },
+  {
+   "t": 1796065065.863,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 43.5
+  },
+  {
+   "t": 1796065065.945,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.8
+  },
+  {
+   "t": 1796065066.113,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 23.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 53.4
+  },
+  {
+   "t": 1796065066.195,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.8
+  },
+  {
+   "t": 1796065066.363,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.4
+  },
+  {
+   "t": 1796065066.445,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.9
+  },
+  {
+   "t": 1796065066.614,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.6
+  },
+  {
+   "t": 1796065066.695,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.6
+  },
+  {
+   "t": 1796065066.864,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.6
+  },
+  {
+   "t": 1796065066.945,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.5
+  },
+  {
+   "t": 1796065067.114,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 27.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 45.6
+  },
+  {
+   "t": 1796065067.196,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.5
+  },
+  {
+   "t": 1796065067.364,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796065067.446,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.6
+  },
+  {
+   "t": 1796065067.615,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.9
+  },
+  {
+   "t": 1796065067.696,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.7
+  },
+  {
+   "t": 1796065067.865,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.2
+  },
+  {
+   "t": 1796065067.946,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.3
+  },
+  {
+   "t": 1796065068.115,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.9
+  },
+  {
+   "t": 1796065068.196,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.1
+  },
+  {
+   "t": 1796065068.365,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.1
+  },
+  {
+   "t": 1796065068.447,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.5
+  },
+  {
+   "t": 1796065068.615,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.8
+  },
+  {
+   "t": 1796065068.697,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.2
+  },
+  {
+   "t": 1796065068.865,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.2
+  },
+  {
+   "t": 1796065068.947,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.5
+  },
+  {
+   "t": 1796065069.116,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.6
+  },
+  {
+   "t": 1796065069.197,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.8
+  },
+  {
+   "t": 1796065069.366,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796065069.447,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.1
+  },
+  {
+   "t": 1796065069.616,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.2
+  },
+  {
+   "t": 1796065069.698,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.5
+  },
+  {
+   "t": 1796065069.866,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.9
+  },
+  {
+   "t": 1796065069.948,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.2
+  },
+  {
+   "t": 1796065070.117,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.6
+  },
+  {
+   "t": 1796065070.198,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.6
+  },
+  {
+   "t": 1796065070.367,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796065070.448,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.1
+  },
+  {
+   "t": 1796065070.617,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 21.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.4
+  },
+  {
+   "t": 1796065070.698,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.8
+  },
+  {
+   "t": 1796065070.867,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 1685.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 1691.3
+  },
+  {
+   "t": 1796065070.949,
+   "gw": "http://pc3:8333",
+   "ok": 49,
+   "slowest_ms": 2004.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 2011.0
+  },
+  {
+   "t": 1796065072.559,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.4
+  },
+  {
+   "t": 1796065072.81,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.0
+  },
+  {
+   "t": 1796065072.961,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.3
+  },
+  {
+   "t": 1796065073.06,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 25.4
+  },
+  {
+   "t": 1796065073.211,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.2
+  },
+  {
+   "t": 1796065073.31,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.8
+  },
+  {
+   "t": 1796065073.462,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.1
+  },
+  {
+   "t": 1796065073.56,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796065073.712,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.9
+  },
+  {
+   "t": 1796065073.81,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.5
+  },
+  {
+   "t": 1796065073.962,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.6
+  },
+  {
+   "t": 1796065074.061,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.0
+  },
+  {
+   "t": 1796065074.212,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796065074.311,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.2
+  },
+  {
+   "t": 1796065074.462,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.2
+  },
+  {
+   "t": 1796065074.561,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.4
+  },
+  {
+   "t": 1796065074.713,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 25.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 50.2
+  },
+  {
+   "t": 1796065074.811,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.1
+  },
+  {
+   "t": 1796065074.963,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.9
+  },
+  {
+   "t": 1796065075.061,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 22.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.8
+  },
+  {
+   "t": 1796065075.213,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.4
+  },
+  {
+   "t": 1796065075.311,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.2
+  },
+  {
+   "t": 1796065075.463,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.7
+  },
+  {
+   "t": 1796065075.562,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.5
+  },
+  {
+   "t": 1796065075.713,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796065075.812,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.1
+  },
+  {
+   "t": 1796065075.963,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 25.1
+  },
+  {
+   "t": 1796065076.062,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.2
+  },
+  {
+   "t": 1796065076.213,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.2
+  },
+  {
+   "t": 1796065076.312,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 46.8
+  },
+  {
+   "t": 1796065076.464,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 9.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.0
+  },
+  {
+   "t": 1796065076.562,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.0
+  },
+  {
+   "t": 1796065076.714,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.1
+  },
+  {
+   "t": 1796065076.814,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.5
+  },
+  {
+   "t": 1796065076.964,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.2
+  },
+  {
+   "t": 1796065077.064,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.5
+  },
+  {
+   "t": 1796065077.214,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.2
+  },
+  {
+   "t": 1796065077.314,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.1
+  },
+  {
+   "t": 1796065077.464,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.5
+  },
+  {
+   "t": 1796065077.565,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.7
+  },
+  {
+   "t": 1796065077.715,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.9
+  },
+  {
+   "t": 1796065077.815,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.6
+  },
+  {
+   "t": 1796065077.965,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.4
+  },
+  {
+   "t": 1796065078.065,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.4
+  },
+  {
+   "t": 1796065078.215,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.9
+  },
+  {
+   "t": 1796065078.315,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.7
+  },
+  {
+   "t": 1796065078.465,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.6
+  },
+  {
+   "t": 1796065078.565,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.8
+  },
+  {
+   "t": 1796065078.715,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.9
+  },
+  {
+   "t": 1796065078.816,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 26.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 43.6
+  },
+  {
+   "t": 1796065078.965,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 49.4
+  },
+  {
+   "t": 1796065079.066,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.4
+  },
+  {
+   "t": 1796065079.216,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.6
+  },
+  {
+   "t": 1796065079.316,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.5
+  },
+  {
+   "t": 1796065079.466,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.5
+  },
+  {
+   "t": 1796065079.566,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796065079.716,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.7
+  },
+  {
+   "t": 1796065079.817,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.8
+  },
+  {
+   "t": 1796065079.966,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.2
+  },
+  {
+   "t": 1796065080.067,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.4
+  },
+  {
+   "t": 1796065080.216,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 24.9
+  },
+  {
+   "t": 1796065080.317,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.2
+  },
+  {
+   "t": 1796065080.467,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 27.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.8
+  },
+  {
+   "t": 1796065080.567,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 22.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 51.9
+  },
+  {
+   "t": 1796065080.717,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.1
+  },
+  {
+   "t": 1796065080.817,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 34.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 60.0
+  },
+  {
+   "t": 1796065080.967,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 55.9
+  },
+  {
+   "t": 1796065081.067,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 26.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 55.8
+  },
+  {
+   "t": 1796065081.217,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.0
+  },
+  {
+   "t": 1796065081.318,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.8
+  },
+  {
+   "t": 1796065081.467,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.9
+  },
+  {
+   "t": 1796065081.568,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.4
+  },
+  {
+   "t": 1796065081.718,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.1
+  },
+  {
+   "t": 1796065081.818,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.2
+  },
+  {
+   "t": 1796065081.968,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.2
+  },
+  {
+   "t": 1796065082.068,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.8
+  },
+  {
+   "t": 1796065082.218,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.6
+  },
+  {
+   "t": 1796065082.319,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.9
+  },
+  {
+   "t": 1796065082.468,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.2
+  },
+  {
+   "t": 1796065082.569,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.9
+  },
+  {
+   "t": 1796065082.719,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.0
+  },
+  {
+   "t": 1796065082.819,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.2
+  },
+  {
+   "t": 1796065082.969,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.0
+  },
+  {
+   "t": 1796065083.069,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796065083.219,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 24.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 54.4
+  },
+  {
+   "t": 1796065083.32,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 48.0
+  },
+  {
+   "t": 1796065083.469,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.4
+  },
+  {
+   "t": 1796065083.568,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 27.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 56.5
+  },
+  {
+   "t": 1796065083.718,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 45.6
+  },
+  {
+   "t": 1796065083.818,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 23.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.7
+  },
+  {
+   "t": 1796065083.968,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.3
+  },
+  {
+   "t": 1796065084.068,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.2
+  },
+  {
+   "t": 1796065084.218,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 9.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.5
+  },
+  {
+   "t": 1796065084.319,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.0
+  },
+  {
+   "t": 1796065084.468,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.5
+  },
+  {
+   "t": 1796065084.569,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 34.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 48.7
+  },
+  {
+   "t": 1796065084.719,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 47.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 69.0
+  },
+  {
+   "t": 1796065084.819,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 29.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 52.6
+  },
+  {
+   "t": 1796065084.969,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.0
+  },
+  {
+   "t": 1796065085.069,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.7
+  },
+  {
+   "t": 1796065085.219,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.7
+  },
+  {
+   "t": 1796065085.32,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.8
+  },
+  {
+   "t": 1796065085.469,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.5
+  },
+  {
+   "t": 1796065085.57,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.3
+  },
+  {
+   "t": 1796065085.719,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.2
+  },
+  {
+   "t": 1796065085.82,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.1
+  },
+  {
+   "t": 1796065085.97,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.1
+  },
+  {
+   "t": 1796065086.07,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.0
+  },
+  {
+   "t": 1796065086.22,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.7
+  },
+  {
+   "t": 1796065086.321,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.2
+  },
+  {
+   "t": 1796065086.47,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796065086.571,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.5
+  },
+  {
+   "t": 1796065086.72,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 43.1
+  },
+  {
+   "t": 1796065086.821,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 23.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.4
+  },
+  {
+   "t": 1796065086.97,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.8
+  },
+  {
+   "t": 1796065087.071,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796065087.221,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.1
+  },
+  {
+   "t": 1796065087.321,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.4
+  },
+  {
+   "t": 1796065087.471,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.2
+  },
+  {
+   "t": 1796065087.571,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.9
+  },
+  {
+   "t": 1796065087.721,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.9
+  },
+  {
+   "t": 1796065087.822,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 27.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.2
+  },
+  {
+   "t": 1796065087.971,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.7
+  },
+  {
+   "t": 1796065088.072,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.3
+  },
+  {
+   "t": 1796065088.222,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.0
+  },
+  {
+   "t": 1796065088.322,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.6
+  },
+  {
+   "t": 1796065088.472,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.3
+  },
+  {
+   "t": 1796065088.573,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.2
+  },
+  {
+   "t": 1796065088.722,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.3
+  },
+  {
+   "t": 1796065088.823,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.7
+  },
+  {
+   "t": 1796065088.972,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.0
+  },
+  {
+   "t": 1796065089.073,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.3
+  },
+  {
+   "t": 1796065089.222,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.5
+  },
+  {
+   "t": 1796065089.323,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 24.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 50.0
+  },
+  {
+   "t": 1796065089.473,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.1
+  },
+  {
+   "t": 1796065089.573,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.8
+  },
+  {
+   "t": 1796065089.723,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.7
+  },
+  {
+   "t": 1796065089.824,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.7
+  },
+  {
+   "t": 1796065089.973,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.6
+  },
+  {
+   "t": 1796065090.074,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796065090.223,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.9
+  },
+  {
+   "t": 1796065090.324,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.2
+  },
+  {
+   "t": 1796065090.421,
+   "gw": "http://pc1:8333",
+   "ok": 0,
+   "slowest_ms": 6752.2,
+   "write_ok": false,
+   "write_status": -1,
+   "write_ms": 27398.1
+  },
+  {
+   "t": 1796065090.474,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.9
+  },
+  {
+   "t": 1796065090.574,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 39.7
+  },
+  {
+   "t": 1796065090.724,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 28.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 54.5
+  },
+  {
+   "t": 1796065090.824,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.4
+  },
+  {
+   "t": 1796065090.974,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.6
+  },
+  {
+   "t": 1796065091.074,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 10.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.7
+  },
+  {
+   "t": 1796065091.224,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.5
+  },
+  {
+   "t": 1796065091.325,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.7
+  },
+  {
+   "t": 1796065091.474,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.4
+  },
+  {
+   "t": 1796065091.575,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.2
+  },
+  {
+   "t": 1796065091.725,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.1
+  },
+  {
+   "t": 1796065091.825,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.2
+  },
+  {
+   "t": 1796065091.975,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.3
+  },
+  {
+   "t": 1796065092.075,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.4
+  },
+  {
+   "t": 1796065092.225,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.0
+  },
+  {
+   "t": 1796065092.325,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.7
+  },
+  {
+   "t": 1796065092.475,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.8
+  },
+  {
+   "t": 1796065092.576,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.4
+  },
+  {
+   "t": 1796065092.725,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.5
+  },
+  {
+   "t": 1796065092.826,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.7
+  },
+  {
+   "t": 1796065092.975,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 27.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 45.6
+  },
+  {
+   "t": 1796065093.076,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.7
+  },
+  {
+   "t": 1796065093.226,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.3
+  },
+  {
+   "t": 1796065093.326,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796065093.476,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.4
+  },
+  {
+   "t": 1796065093.576,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.8
+  },
+  {
+   "t": 1796065093.726,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.4
+  },
+  {
+   "t": 1796065093.827,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 59.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 77.3
+  },
+  {
+   "t": 1796065093.976,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 46.9
+  },
+  {
+   "t": 1796065094.077,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.5
+  },
+  {
+   "t": 1796065094.226,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796065094.327,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 9.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.5
+  },
+  {
+   "t": 1796065094.477,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.8
+  },
+  {
+   "t": 1796065094.577,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796065094.727,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.4
+  },
+  {
+   "t": 1796065094.827,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.9
+  },
+  {
+   "t": 1796065094.977,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.7
+  },
+  {
+   "t": 1796065095.078,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.6
+  },
+  {
+   "t": 1796065095.227,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.3
+  },
+  {
+   "t": 1796065095.328,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.0
+  },
+  {
+   "t": 1796065095.477,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 21.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 57.3
+  },
+  {
+   "t": 1796065095.578,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 23.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 52.3
+  },
+  {
+   "t": 1796065095.727,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.5
+  },
+  {
+   "t": 1796065095.828,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.1
+  },
+  {
+   "t": 1796065095.978,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.5
+  },
+  {
+   "t": 1796065096.078,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.3
+  },
+  {
+   "t": 1796065096.228,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.3
+  },
+  {
+   "t": 1796065096.329,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796065096.478,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.3
+  },
+  {
+   "t": 1796065096.579,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.9
+  },
+  {
+   "t": 1796065096.728,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.9
+  },
+  {
+   "t": 1796065096.829,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 9.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.0
+  },
+  {
+   "t": 1796065096.978,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.3
+  },
+  {
+   "t": 1796065097.079,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.8
+  },
+  {
+   "t": 1796065097.228,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.0
+  },
+  {
+   "t": 1796065097.329,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.4
+  },
+  {
+   "t": 1796065097.478,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.7
+  },
+  {
+   "t": 1796065097.579,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.3
+  },
+  {
+   "t": 1796065097.729,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 26.2
+  },
+  {
+   "t": 1796065097.829,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.7
+  },
+  {
+   "t": 1796065097.979,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.1
+  },
+  {
+   "t": 1796065098.08,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.3
+  },
+  {
+   "t": 1796065098.229,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.8
+  },
+  {
+   "t": 1796065098.33,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.5
+  },
+  {
+   "t": 1796065098.479,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.0
+  },
+  {
+   "t": 1796065098.58,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.5
+  },
+  {
+   "t": 1796065098.729,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.8
+  },
+  {
+   "t": 1796065098.83,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.0
+  },
+  {
+   "t": 1796065098.98,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.7
+  },
+  {
+   "t": 1796065099.08,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.3
+  },
+  {
+   "t": 1796065099.23,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.3
+  },
+  {
+   "t": 1796065099.331,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.8
+  },
+  {
+   "t": 1796065099.48,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.9
+  },
+  {
+   "t": 1796065099.581,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.9
+  },
+  {
+   "t": 1796065099.73,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.3
+  },
+  {
+   "t": 1796065099.831,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.5
+  },
+  {
+   "t": 1796065099.98,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.9
+  },
+  {
+   "t": 1796065100.081,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.9
+  },
+  {
+   "t": 1796065100.23,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.0
+  },
+  {
+   "t": 1796065100.331,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.7
+  },
+  {
+   "t": 1796065100.481,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.3
+  },
+  {
+   "t": 1796065100.581,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.5
+  },
+  {
+   "t": 1796065100.731,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 30.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 57.8
+  },
+  {
+   "t": 1796065100.832,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.6
+  },
+  {
+   "t": 1796065100.981,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.4
+  },
+  {
+   "t": 1796065101.082,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.7
+  },
+  {
+   "t": 1796065101.231,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.8
+  },
+  {
+   "t": 1796065101.332,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 48.2
+  },
+  {
+   "t": 1796065101.481,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.7
+  },
+  {
+   "t": 1796065101.582,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 23.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 34.2
+  },
+  {
+   "t": 1796065101.732,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 25.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.7
+  },
+  {
+   "t": 1796065101.832,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.7
+  },
+  {
+   "t": 1796065101.982,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 26.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 45.7
+  },
+  {
+   "t": 1796065102.083,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 30.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 53.2
+  },
+  {
+   "t": 1796065102.232,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 25.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 56.2
+  },
+  {
+   "t": 1796065102.333,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.4
+  },
+  {
+   "t": 1796065102.482,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 47.1
+  },
+  {
+   "t": 1796065102.583,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 23.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 55.2
+  },
+  {
+   "t": 1796065102.732,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.5
+  },
+  {
+   "t": 1796065102.833,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 24.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.4
+  },
+  {
+   "t": 1796065102.983,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.2
+  },
+  {
+   "t": 1796065103.083,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 14.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.3
+  },
+  {
+   "t": 1796065103.233,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.3
+  },
+  {
+   "t": 1796065103.334,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 28.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.8
+  },
+  {
+   "t": 1796065103.483,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.2
+  },
+  {
+   "t": 1796065103.584,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 51.7
+  },
+  {
+   "t": 1796065103.733,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 29.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 60.3
+  },
+  {
+   "t": 1796065103.834,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 26.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 54.7
+  },
+  {
+   "t": 1796065103.984,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.8
+  },
+  {
+   "t": 1796065104.084,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.6
+  },
+  {
+   "t": 1796065104.234,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.0
+  },
+  {
+   "t": 1796065104.335,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796065104.484,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.6
+  },
+  {
+   "t": 1796065104.585,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.2
+  },
+  {
+   "t": 1796065104.734,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 25.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 52.3
+  },
+  {
+   "t": 1796065104.835,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.4
+  },
+  {
+   "t": 1796065104.984,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.0
+  },
+  {
+   "t": 1796065105.085,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.5
+  },
+  {
+   "t": 1796065105.235,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.5
+  },
+  {
+   "t": 1796065105.336,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 24.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.8
+  },
+  {
+   "t": 1796065105.485,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 15.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.3
+  },
+  {
+   "t": 1796065105.586,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796065105.735,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 11.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.2
+  },
+  {
+   "t": 1796065105.836,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.8
+  },
+  {
+   "t": 1796065105.985,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.5
+  },
+  {
+   "t": 1796065106.086,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.5
+  },
+  {
+   "t": 1796065106.236,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.5
+  },
+  {
+   "t": 1796065106.336,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 46.5
+  },
+  {
+   "t": 1796065106.486,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.4
+  },
+  {
+   "t": 1796065106.587,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.7
+  },
+  {
+   "t": 1796065106.736,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796065106.837,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 49.6
+  },
+  {
+   "t": 1796065106.987,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 31.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 59.1
+  },
+  {
+   "t": 1796065107.087,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 30.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 50.2
+  },
+  {
+   "t": 1796065107.237,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.2
+  },
+  {
+   "t": 1796065107.337,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.7
+  },
+  {
+   "t": 1796065107.487,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 10.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.6
+  },
+  {
+   "t": 1796065107.588,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 43.2
+  },
+  {
+   "t": 1796065107.737,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 43.6
+  },
+  {
+   "t": 1796065107.838,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 21.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.3
+  },
+  {
+   "t": 1796065107.988,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.5
+  },
+  {
+   "t": 1796065108.088,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 20.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 44.5
+  },
+  {
+   "t": 1796065108.238,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.0
+  },
+  {
+   "t": 1796065108.338,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 19.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 37.4
+  },
+  {
+   "t": 1796065108.488,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 26.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 56.2
+  },
+  {
+   "t": 1796065108.588,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.3
+  },
+  {
+   "t": 1796065108.739,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.5
+  },
+  {
+   "t": 1796065108.839,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.8
+  },
+  {
+   "t": 1796065108.989,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.7
+  },
+  {
+   "t": 1796065109.089,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.4
+  },
+  {
+   "t": 1796065109.239,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 23.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.2
+  },
+  {
+   "t": 1796065109.339,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 21.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.8
+  },
+  {
+   "t": 1796065109.489,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 42.9
+  },
+  {
+   "t": 1796065109.589,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 15.8,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.8
+  },
+  {
+   "t": 1796065109.74,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 12.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.2
+  },
+  {
+   "t": 1796065109.839,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.1
+  },
+  {
+   "t": 1796065109.99,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.0
+  },
+  {
+   "t": 1796065110.09,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.2,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.9
+  },
+  {
+   "t": 1796065110.24,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 28.9
+  },
+  {
+   "t": 1796065110.34,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 12.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.7
+  },
+  {
+   "t": 1796065110.49,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.6
+  },
+  {
+   "t": 1796065110.59,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 33.0
+  },
+  {
+   "t": 1796065110.74,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 22.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 52.9
+  },
+  {
+   "t": 1796065110.84,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 25.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 60.8
+  },
+  {
+   "t": 1796065110.99,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 51.1
+  },
+  {
+   "t": 1796065111.09,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 23.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 56.0
+  },
+  {
+   "t": 1796065111.241,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.3
+  },
+  {
+   "t": 1796065111.34,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 18.5,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.4
+  },
+  {
+   "t": 1796065111.491,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 13.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.5
+  },
+  {
+   "t": 1796065111.591,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.8
+  },
+  {
+   "t": 1796065111.741,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 22.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 29.6
+  },
+  {
+   "t": 1796065111.841,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 31.5
+  },
+  {
+   "t": 1796065111.991,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 20.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 56.0
+  },
+  {
+   "t": 1796065112.091,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 28.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 57.9
+  },
+  {
+   "t": 1796065112.241,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 25.9,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 40.6
+  },
+  {
+   "t": 1796065112.341,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 17.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 46.2
+  },
+  {
+   "t": 1796065112.491,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 14.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 30.2
+  },
+  {
+   "t": 1796065112.591,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 16.4,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.9
+  },
+  {
+   "t": 1796065112.742,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 32.5
+  },
+  {
+   "t": 1796065112.842,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 13.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 38.7
+  },
+  {
+   "t": 1796065112.992,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 16.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 43.6
+  },
+  {
+   "t": 1796065113.092,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 22.1,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.8
+  },
+  {
+   "t": 1796065113.242,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 17.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 36.2
+  },
+  {
+   "t": 1796065113.342,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 11.7,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 27.8
+  },
+  {
+   "t": 1796065113.492,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 19.3,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 41.4
+  },
+  {
+   "t": 1796065113.59,
+   "gw": "http://pc2:8333",
+   "ok": 50,
+   "slowest_ms": 27.6,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 59.6
+  },
+  {
+   "t": 1796065113.74,
+   "gw": "http://pc3:8333",
+   "ok": 50,
+   "slowest_ms": 18.0,
+   "write_ok": true,
+   "write_status": 200,
+   "write_ms": 35.8
+  }
+ ]
+}

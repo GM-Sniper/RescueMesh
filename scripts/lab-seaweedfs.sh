@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 # P5, Step C: start or stop SeaweedFS on ONE lab PC. Run it on each of the 3 PCs.
 #
+#   ./scripts/lab-seaweedfs.sh download    # fetch the PINNED SeaweedFS release, verify its checksum
+#   ./scripts/lab-seaweedfs.sh version     # show the weed version and check it is the pinned one
 #   ./scripts/lab-seaweedfs.sh start <this-pc-ip> <ip1,ip2,ip3>    # also after a crash of this PC
 #   ./scripts/lab-seaweedfs.sh status
 #   ./scripts/lab-seaweedfs.sh stop
 #   ./scripts/lab-seaweedfs.sh wipe        # stop and delete all SeaweedFS data on this PC
+#
+# SeaweedFS version: PINNED to 4.56 (below). The upgrade from 4.48 is NECESSARY, not optional:
+# 4.48 lets two writers both win a conditional write during a lock-ring change, i.e. when a PC
+# dies or rejoins (bug #12857, fixed in 4.55). Our commit path, D-13 decision records and directory
+# all rely on these writes. Evidence: docs/p4-storage-investigation.md. `start` refuses any other
+# version (override only for experiments: ALLOW_OTHER_SEAWEEDFS=1).
 #
 # Starts, on this PC: a master (port 9333), a volume server (8080), a filer (8888) and the
 # S3 gateway (8333) that our nodes use (DESIGN_LOG.md, "P5: Shared-state backend").
@@ -36,7 +44,18 @@
 #   WEED_BIN     path to the weed binary            (default: ./weed)
 #   SEAWEED_DIR  where data, logs and pids go         (default: $HOME/rescuemesh-seaweed)
 #   S3_BIND      address the S3 gateway listens on    (default: 0.0.0.0)
+#   ALLOW_OTHER_SEAWEEDFS=1   let `start` run a weed binary that is not the pinned version
 set -euo pipefail
+
+# The one SeaweedFS release we run, and the checksums of its linux_amd64 archive. The MD5 is the
+# one published next to the release (linux_amd64.tar.gz.md5); the SHA-256 was computed from the
+# same download on Nov 30 2026. Change all four together, and only after the tests in
+# docs/p4-storage-investigation.md pass on the new version.
+SEAWEEDFS_VERSION=4.56
+SEAWEEDFS_COMMIT=604d39101
+SEAWEEDFS_SHA256=a8e88eddf8d3d11bcc1ed9da13f005a62f30d2c960d0f33e1ad1c34642223a77
+SEAWEEDFS_MD5=8ca21468313c7080dfd6f049f9fbba29
+SEAWEEDFS_URL="https://github.com/seaweedfs/seaweedfs/releases/download/$SEAWEEDFS_VERSION/linux_amd64.tar.gz"
 
 WEED="${WEED_BIN:-./weed}"
 DIR="${SEAWEED_DIR:-$HOME/rescuemesh-seaweed}"
@@ -47,7 +66,40 @@ SUP_TAG=rescuemesh-weed-supervisor
 # from each of the 3 nodes, and the filer and volume server keep files and sockets open too.
 ulimit -n 65536 2>/dev/null || ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
 
-usage() { sed -n '2,8p' "$0"; exit 1; }
+usage() { sed -n '2,10p' "$0"; exit 1; }
+
+# The version `weed version` reports, e.g. "4.56" (prints nothing if the binary is missing).
+weed_version() { "$WEED" version 2>/dev/null | grep -o 'version [^ ]* [0-9.]*' | awk '{print $3}' | head -n 1; }
+
+# Fails unless $WEED is the pinned release (same version and commit).
+check_version() {
+  [ -x "$WEED" ] || { echo "weed binary not found at $WEED (run: $0 download, or set WEED_BIN)"; return 1; }
+  local line; line=$("$WEED" version 2>/dev/null | grep -o 'version .*' | head -n 1)
+  if [ "$(weed_version)" = "$SEAWEEDFS_VERSION" ] && echo "$line" | grep -q "$SEAWEEDFS_COMMIT"; then
+    echo "weed $SEAWEEDFS_VERSION ($SEAWEEDFS_COMMIT): OK, pinned version"
+    return 0
+  fi
+  echo "weed at $WEED reports: ${line:-nothing}"
+  echo "pinned version is $SEAWEEDFS_VERSION ($SEAWEEDFS_COMMIT). Run: $0 download"
+  return 1
+}
+
+# Downloads the pinned release next to $WEED and checks MD5 and SHA-256 before using it.
+download() {
+  local tmp; tmp=$(mktemp -d)
+  echo "downloading $SEAWEEDFS_URL"
+  curl -fsSL -o "$tmp/linux_amd64.tar.gz" "$SEAWEEDFS_URL"
+  echo "$SEAWEEDFS_SHA256  $tmp/linux_amd64.tar.gz" | sha256sum -c - \
+    || { echo "SHA-256 MISMATCH: not using this download"; rm -rf "$tmp"; exit 1; }
+  echo "$SEAWEEDFS_MD5  $tmp/linux_amd64.tar.gz" | md5sum -c - \
+    || { echo "MD5 MISMATCH: not using this download"; rm -rf "$tmp"; exit 1; }
+  tar xzf "$tmp/linux_amd64.tar.gz" -C "$tmp" weed
+  mkdir -p "$(dirname "$WEED")"
+  mv -f "$tmp/weed" "$WEED"
+  chmod +x "$WEED"
+  rm -rf "$tmp"
+  check_version
+}
 
 # run <name> <weed args...>: start <name> under a supervisor, in the background, without AWS
 # variables. pids/<name>.pid = the supervisor, pids/<name>.weed.pid = the weed process now.
@@ -139,7 +191,10 @@ case "${1:-}" in
   start | rejoin)   # "rejoin" (after a crash of this PC) is the same as start: keep the store
     [ $# -ge 3 ] || usage
     ME="$2"; ALL="$3"
-    [ -x "$WEED" ] || { echo "weed binary not found at $WEED (set WEED_BIN)"; exit 1; }
+    if ! check_version; then
+      [ "${ALLOW_OTHER_SEAWEEDFS:-}" = 1 ] || exit 1
+      echo "ALLOW_OTHER_SEAWEEDFS=1: starting anyway (experiments only, never for lab runs)"
+    fi
     case ",$ALL," in *",$ME,"*) ;; *) echo "this PC's ip $ME is not in the list $ALL"; exit 1;; esac
     IFS=, read -r -a IPS <<<"$ALL"
     [ ${#IPS[@]} -eq 3 ] || { echo "expected 3 ips, got ${#IPS[@]}"; exit 1; }
@@ -193,6 +248,8 @@ case "${1:-}" in
       case " $tracked " in *" $p "*) ;; *) echo "WARNING: leftover SeaweedFS process $p has no pid file (Stop or Wipe clears it)";; esac
     done
     ;;
+  download) download ;;
+  version) check_version ;;
   stop) stop_all ;;
   wipe)
     stop_all

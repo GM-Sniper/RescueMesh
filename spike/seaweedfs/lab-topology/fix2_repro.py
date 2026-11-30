@@ -116,6 +116,8 @@ def cmd_write(a):
         sys.exit("create bucket: %s %s %s" % (st, data[:200], err))
     time.sleep(2)
     t0 = time.time()
+    dead = set()           # gateways that failed with a transport error: skip them from then on
+    dead_lock = threading.Lock()
 
     def put(i):
         if a.rate:
@@ -124,10 +126,24 @@ def cmd_write(a):
         body = json.dumps({"request_id": str(uuid.uuid4()), "i": i, "plan": {"incident_id": i, "assignments": [
             {"incident_id": i, "resource_id": i % 100, "score": 0.5}]}}).encode()
         gw = gws[i % len(gws)]
+        wall = time.time()
         t = time.perf_counter()
-        st, _, hdr, err = http_call("%s/%s/%s" % (gw, a.bucket, key), "PUT", body,
-                                    {"If-None-Match": "*", "Content-Type": "application/json"}, a.timeout)
+        if a.skip_dead and gw in dead:
+            st, hdr, err = -2, {}, "skipped: this gateway failed earlier"
+        else:
+            st, _, hdr, err = http_call("%s/%s/%s" % (gw, a.bucket, key), "PUT", body,
+                                        {"If-None-Match": "*", "Content-Type": "application/json"}, a.timeout)
+            # Only a gateway that cannot even be connected to is dead (its PC is off). A timeout is not
+            # enough: a live gateway can stall for a few seconds while the cluster notices the failure.
+            if st == -1 and a.skip_dead and not (err or "").startswith("timeout"):
+                u = urllib.parse.urlparse(gw)
+                try:
+                    socket.create_connection((u.hostname, u.port or 80), timeout=1.0).close()
+                except OSError:
+                    with dead_lock:
+                        dead.add(gw)
         return {"key": key, "gateway": gw, "status": st, "error": err, "put_ms": round((time.perf_counter() - t) * 1000, 2),
+                "wall_start": round(wall, 3),
                 "etag": hdr.get("etag"), "md5": hashlib.md5(body).hexdigest(), "size": len(body)}
 
     objs = pmap(put, range(a.count), a.workers)
@@ -250,6 +266,111 @@ def cmd_diagnose(a):
     save(a.out, {"summary": summary, "objects": out})
 
 
+def cmd_probe(a):
+    """Read stall meter: write --count probe objects, then read each through every gateway every
+    --interval seconds until --duration ends. One line per round: time, reads OK per gateway, slowest read."""
+    gws = split(a.gateways)
+    st, data, _, err = http_call("%s/%s" % (gws[0], a.bucket), "PUT", timeout=a.timeout)
+    if st not in (200, 409):
+        sys.exit("create bucket: %s %s %s" % (st, data[:200], err))
+    run_id = uuid.uuid4().hex[:8]
+    objs = []
+    for i in range(a.count):
+        key = "probe/%s/p-%03d" % (run_id, i)
+        body = ("probe %s %d" % (run_id, i)).encode()
+        st, _, _, err = http_call("%s/%s/%s" % (gws[i % len(gws)], a.bucket, key), "PUT", body, timeout=a.timeout)
+        if st != 200:
+            sys.exit("probe write %s: %s %s" % (key, st, err))
+        objs.append((key, hashlib.md5(body).hexdigest()))
+    time.sleep(2)
+    print("probe: %d objects written, reading every %.2f s for %.0f s" % (len(objs), a.interval, a.duration), flush=True)
+    # One independent loop per gateway, each with its own threads: a dead gateway's timeouts never
+    # slow down the rounds of the live ones. Each round reads every probe object and also does one
+    # create-if-absent PUT of a fresh key (the write path our commit uses).
+    rounds = []
+    lock = threading.Lock()
+    end = time.time() + a.duration
+
+    def loop(gw):
+        seq = 0
+        with cf.ThreadPoolExecutor(max_workers=max(1, a.workers // len(gws))) as ex:
+            while time.time() < end:
+                t_round = time.time()
+
+                def get(obj):
+                    key, md5 = obj
+                    t = time.perf_counter()
+                    st, data, _, err = http_call("%s/%s/%s" % (gw, a.bucket, key), timeout=a.timeout)
+                    return st == 200 and hashlib.md5(data).hexdigest() == md5, time.perf_counter() - t
+
+                write = ex.submit(lambda: (time.perf_counter(), http_call(
+                    "%s/%s/probe-w/%s/%s-%06d" % (gw, a.bucket, run_id, gw.split("//")[1].split(":")[0], seq),
+                    "PUT", b"w", {"If-None-Match": "*"}, a.timeout)))
+                res = list(ex.map(get, objs))
+                tw, (wst, _, _, werr) = write.result()
+                seq += 1
+                with lock:
+                    rounds.append({"t": round(t_round, 3), "gw": gw, "ok": sum(1 for k, _ in res if k),
+                                   "slowest_ms": round(max(d for _, d in res) * 1000, 1),
+                                   "write_ok": wst == 200, "write_status": wst,
+                                   "write_ms": round((time.perf_counter() - tw) * 1000, 1)})
+                time.sleep(max(0.0, t_round + a.interval - time.time()))
+
+    threads = [threading.Thread(target=loop, args=(g,)) for g in gws]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    rounds.sort(key=lambda r: r["t"])
+    save(a.out, {"gateways": gws, "objects": len(objs), "interval_s": a.interval, "timeout_s": a.timeout,
+                 "rounds": rounds})
+
+
+def cmd_stall(a):
+    """How long reads stalled: from the outage until the first probe round from which every probe
+    object is readable through every LIVE gateway in every later round."""
+    pr = json.load(open(a.probe))
+    ev = json.load(open(a.events))
+    live = split(a.live)
+    n = pr["objects"]
+    t_down = ev["down"][0]
+
+    def stall(rounds, good):
+        """(stall seconds, failed rounds, first failure s): from the outage until the round after the last bad one."""
+        after = [r for r in rounds if r["t"] >= t_down]
+        bad = [r for r in after if not good(r)]
+        if not bad:
+            return 0.0, 0, None
+        nxt = next((r["t"] for r in after if r["t"] > bad[-1]["t"]), None)
+        return (round(nxt - t_down, 2) if nxt else None), len(bad), round(bad[0]["t"] - t_down, 2)
+
+    per = {}
+    for g in live:
+        rs = [r for r in pr["rounds"] if r["gw"] == g]
+        after = [r for r in rs if r["t"] >= t_down]
+        rs_stall, rs_bad, rs_first = stall(rs, lambda r: r["ok"] == n)
+        ws_stall, ws_bad, ws_first = stall(rs, lambda r: r["write_ok"])
+        per[g] = {"rounds_before": sum(1 for r in rs if r["t"] < t_down),
+                  "rounds_before_all_ok": sum(1 for r in rs if r["t"] < t_down and r["ok"] == n and r["write_ok"]),
+                  "rounds_after": len(after),
+                  "read_stall_s": rs_stall, "read_failed_rounds": rs_bad, "read_first_failure_s": rs_first,
+                  "write_stall_s": ws_stall, "write_failed_rounds": ws_bad, "write_first_failure_s": ws_first,
+                  "slowest_read_after_ms": max((r["slowest_ms"] for r in after), default=None),
+                  "slowest_write_after_ms": max((r["write_ms"] for r in after), default=None),
+                  "write_statuses_after": {str(s): sum(1 for r in after if r["write_status"] == s)
+                                           for s in sorted({r["write_status"] for r in after})}}
+    vals = lambda k: [v[k] for v in per.values()]
+    out = {
+        "outage_at": t_down, "outage_stamp_uncertainty_s": round(ev["down"][1] - ev["down"][0], 3),
+        "probe_objects": n, "probe_interval_s": pr["interval_s"], "timeout_s": pr["timeout_s"],
+        "read_stall_s": None if None in vals("read_stall_s") else max(vals("read_stall_s")),
+        "write_stall_s": None if None in vals("write_stall_s") else max(vals("write_stall_s")),
+        "per_live_gateway": per,
+    }
+    print(json.dumps(out, indent=1), flush=True)
+    save(a.out, out)
+
+
 def save(path, obj):
     if path:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -269,23 +390,35 @@ def main():
     w.add_argument("--count", type=int, default=2000)
     w.add_argument("--settle", type=float, default=10.0, help="seconds to wait after writing, before recording metadata")
     w.add_argument("--rate", type=float, default=0, help="writes per second over all workers (0 = as fast as possible)")
+    w.add_argument("--skip-dead", action="store_true",
+                   help="after a gateway's first transport error, skip its remaining writes (status -2)")
     r = sub.add_parser("read")
     r.add_argument("--gateways", required=True, help="the LIVE gateways only")
     r.add_argument("--manifest", required=True)
     r.add_argument("--rounds", type=int, default=3)
     r.add_argument("--interval", type=float, default=20.0)
+    pr = sub.add_parser("probe")
+    pr.add_argument("--gateways", required=True)
+    pr.add_argument("--bucket", default="p4probe")
+    pr.add_argument("--count", type=int, default=50)
+    pr.add_argument("--interval", type=float, default=0.25)
+    pr.add_argument("--duration", type=float, default=120)
+    sl = sub.add_parser("stall")
+    sl.add_argument("--probe", required=True)
+    sl.add_argument("--events", required=True)
+    sl.add_argument("--live", required=True, help="the LIVE gateways")
     d = sub.add_parser("diagnose")
     d.add_argument("--filers", required=True, help="the LIVE filers only")
     d.add_argument("--masters", required=True, help="the LIVE masters only")
     d.add_argument("--live-hosts", required=True, help="host names/IPs of the live PCs, e.g. pc2,pc3")
     d.add_argument("--manifest", required=True)
     d.add_argument("--read", required=True)
-    for p in (w, r, d):
+    for p in (w, r, d, pr, sl):
         p.add_argument("--out")
         p.add_argument("--workers", type=int, default=16)
         p.add_argument("--timeout", type=float, default=5.0)
     a = ap.parse_args()
-    {"write": cmd_write, "read": cmd_read, "diagnose": cmd_diagnose}[a.cmd](a)
+    {"write": cmd_write, "read": cmd_read, "diagnose": cmd_diagnose, "probe": cmd_probe, "stall": cmd_stall}[a.cmd](a)
 
 
 if __name__ == "__main__":

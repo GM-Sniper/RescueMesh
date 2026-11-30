@@ -1,0 +1,113 @@
+== 20:55:22 fresh cluster
+ Network rescuemesh-p4_lab  Creating
+ Network rescuemesh-p4_lab  Created
+ Volume "rescuemesh-p4_pc3"  Creating
+ Volume "rescuemesh-p4_pc3"  Created
+ Volume "rescuemesh-p4_pc1"  Creating
+ Volume "rescuemesh-p4_pc1"  Created
+ Volume "rescuemesh-p4_pc2"  Creating
+ Volume "rescuemesh-p4_pc2"  Created
+ Container rescuemesh-p4-pc2-1  Creating
+ Container rescuemesh-p4-pc3-1  Creating
+ Container rescuemesh-p4-pc1-1  Creating
+ Container rescuemesh-p4-pc1-1  Created
+ Container rescuemesh-p4-pc3-1  Created
+ Container rescuemesh-p4-pc2-1  Created
+ Container rescuemesh-p4-pc1-1  Starting
+ Container rescuemesh-p4-pc3-1  Starting
+ Container rescuemesh-p4-pc2-1  Starting
+ Container rescuemesh-p4-pc1-1  Started
+ Container rescuemesh-p4-pc2-1  Started
+ Container rescuemesh-p4-pc3-1  Started
+masters: {"IsLeader":true,"Leader":"pc1:9333.19333","Peers":["pc3:9333.19333","pc2:9333.19333"]}
+probe: 50 objects written, reading every 0.25 s for 150 s
+== 20:56:05 write 2000 objects (rate 200/s, 0 = max; settle 0 s)
+== 20:56:10 take pc1 down (kill)
+outage_start_utc=2026-11-30T18:56:10.625Z
+rescuemesh-p4-pc1-1
+wrote 2000 objects in 22.8 s, statuses {-2: 529, -1: 51, 200: 1420}
+settling 0 s before recording metadata
+metadata present per filer: {'http://pc2:8888': 1436, 'http://pc3:8888': 1436}
+volumes used: {'7': ['pc2:8080'], '8': ['pc2:8080', 'pc3:8080'], '9': ['pc3:8080'], '10': ['pc2:8080', 'pc3:8080'], '11': ['pc3:8080'], '12': ['pc3:8080']}
+wrote results/fix2-kill-pc1-during-write-4.48-manifest.json
+rescuemesh-p4-pc1-1 Exited (137) 56 seconds ago
+== 20:57:08 read through the live gateways (4 rounds, 20 s apart)
+{"round": 0, "started": "18:57:10", "objects_read": 1420, "writes_not_acked_skipped": 580, "seconds": 2.1, "unreadable_per_gateway": {"http://pc2:8333": 0, "http://pc3:8333": 0}, "unreadable_through_every_live_gateway": 0, "unreadable_through_some_live_gateway": 0, "status_counts": {"200": 2840}}
+{"round": 1, "started": "18:57:32", "objects_read": 1420, "writes_not_acked_skipped": 580, "seconds": 2.0, "unreadable_per_gateway": {"http://pc2:8333": 0, "http://pc3:8333": 0}, "unreadable_through_every_live_gateway": 0, "unreadable_through_some_live_gateway": 0, "status_counts": {"200": 2840}}
+{"round": 2, "started": "18:57:54", "objects_read": 1420, "writes_not_acked_skipped": 580, "seconds": 1.7, "unreadable_per_gateway": {"http://pc2:8333": 0, "http://pc3:8333": 0}, "unreadable_through_every_live_gateway": 0, "unreadable_through_some_live_gateway": 0, "status_counts": {"200": 2840}}
+{"round": 3, "started": "18:58:15", "objects_read": 1420, "writes_not_acked_skipped": 580, "seconds": 1.5, "unreadable_per_gateway": {"http://pc2:8333": 0, "http://pc3:8333": 0}, "unreadable_through_every_live_gateway": 0, "unreadable_through_some_live_gateway": 0, "status_counts": {"200": 2840}}
+wrote results/fix2-kill-pc1-during-write-4.48-read.json
+== 20:58:18 diagnose the objects the last round could not read
+{
+ "unreadable_objects": 0,
+ "classes": {},
+ "unreadable_by_writing_gateway": {}
+}
+wrote results/fix2-kill-pc1-during-write-4.48-diagnosis.json
+== 20:58:20 read stall (probe)
+{
+ "outage_at": 1796064971.159,
+ "outage_stamp_uncertainty_s": 1.726,
+ "probe_objects": 50,
+ "probe_interval_s": 0.25,
+ "timeout_s": 2.0,
+ "read_stall_s": 101.8,
+ "write_stall_s": 19.46,
+ "per_live_gateway": {
+  "http://pc2:8333": {
+   "rounds_before": 29,
+   "rounds_before_all_ok": 29,
+   "rounds_after": 486,
+   "read_stall_s": 65.93,
+   "read_failed_rounds": 3,
+   "read_first_failure_s": 2.55,
+   "write_stall_s": 18.63,
+   "write_failed_rounds": 8,
+   "write_first_failure_s": 0.54,
+   "slowest_read_after_ms": 2007.7,
+   "slowest_write_after_ms": 4036.7,
+   "write_statuses_after": {
+    "-1": 8,
+    "200": 478
+   }
+  },
+  "http://pc3:8333": {
+   "rounds_before": 29,
+   "rounds_before_all_ok": 29,
+   "rounds_after": 482,
+   "read_stall_s": 101.8,
+   "read_failed_rounds": 5,
+   "read_first_failure_s": 2.51,
+   "write_stall_s": 19.46,
+   "write_failed_rounds": 8,
+   "write_first_failure_s": 0.51,
+   "slowest_read_after_ms": 2012.4,
+   "slowest_write_after_ms": 4034.4,
+   "write_statuses_after": {
+    "-1": 8,
+    "200": 474
+   }
+  }
+ }
+}
+wrote results/fix2-kill-pc1-during-write-4.48-stall.json
+== 20:58:43 survivors' state
+-- pc2
+/data/logs/filer.log:1
+/data/logs/master.log:0
+/data/logs/s3.log:0
+/data/logs/volume.log:0
+F1130 18:55:41.386301 filer_server.go:306 pc2:8888 bootstrap from [node_type:"filer"  address:"pc1:8888.18888"  is_add:true  created_at_ns:1796064941092884022 node_type:"filer"  address:"pc2:8888.18888"  is_add:true  created_at_ns:1796064941116883152 node_type:"filer"  address:"pc3:8888.18888"  is_add:true  created_at_ns:1796064941204976805]: traverse bfs metadata: rpc error: code = Unavailable desc = connection error: desc = "transport: Error while dialing: dial tcp 172.20.0.2:18888: connect: connection refused"
+E1130 18:55:45.171536 s3api_server.go:403 Failed to load IAM configuration: no signing key found for STS service; please provide 'signingKey' in IAM config, configure 'jwt.filer_signing.key' in security.toml, or ensure SSE-S3 is initialized
+E1130 18:56:43.799762 reader_at.go:270 fetching chunk &{FileId:5,0446474b9e OffsetInChunk:0 ViewSize:16 ViewOffset:0 ChunkSize:16 CipherKey:[] IsGzipped:false ModifiedTsNs:1796064961596591833}: context canceled
+E1130 18:57:17.089426 reader_at.go:270 fetching chunk &{FileId:2,0bc02bdf39 OffsetInChunk:0 ViewSize:17 ViewOffset:0 ChunkSize:17 CipherKey:[] IsGzipped:false ModifiedTsNs:1796064961627343202}: context canceled
+-- pc3
+/data/logs/filer.log:0
+/data/logs/master.log:0
+/data/logs/s3.log:0
+/data/logs/volume.log:0
+E1130 18:55:45.234970 s3api_server.go:403 Failed to load IAM configuration: no signing key found for STS service; please provide 'signingKey' in IAM config, configure 'jwt.filer_signing.key' in security.toml, or ensure SSE-S3 is initialized
+E1130 18:56:43.883806 reader_at.go:270 fetching chunk &{FileId:5,0446474b9e OffsetInChunk:0 ViewSize:16 ViewOffset:0 ChunkSize:16 CipherKey:[] IsGzipped:false ModifiedTsNs:1796064961596591833}: context canceled
+E1130 18:57:17.172394 reader_at.go:270 fetching chunk &{FileId:2,0bc02bdf39 OffsetInChunk:0 ViewSize:17 ViewOffset:0 ChunkSize:17 CipherKey:[] IsGzipped:false ModifiedTsNs:1796064961627343202}: context canceled
+E1130 18:57:52.960429 reader_at.go:270 fetching chunk &{FileId:6,0c794d7b48 OffsetInChunk:0 ViewSize:17 ViewOffset:0 ChunkSize:17 CipherKey:[] IsGzipped:false ModifiedTsNs:1796064961635418038}: context canceled
+done: results/fix2-kill-pc1-during-write-4.48.log
