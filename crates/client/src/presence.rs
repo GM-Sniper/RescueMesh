@@ -21,16 +21,21 @@
 //! reconnect and when the zone or offers change; it replaces the old entry and clears a suspect
 //! label. Retries reuse the same epoch and request_id.
 //!
-//! Notes come from the first OK reply. A note that node did not have stays on the others and
-//! arrives with a later Register (notes are kept until acked).
+//! Notes (the cloud mailbox for a client that was offline): every Register reply carries the
+//! notes waiting for this client. Notes first: the new ones go to the `NoteHandler` (the lease
+//! logic) before `register` returns, so the client catches up before it acts. Notes in the
+//! slower nodes' replies are handled as they arrive. Duplicates from the three nodes are handled
+//! once (`deliver`). A note is acked on all three nodes only after its handler returned (ack
+//! after processing), with the same delivery rule as Register (`multicast`).
 //!
 //! Timing is the `[directory]` table of the cluster config: call_timeout_ms, retry_gap_ms,
 //! retry_gap_max_ms.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::NodeId;
 use common::config::{ClientIdentity, DirectoryConfig};
@@ -44,7 +49,7 @@ use uuid::Uuid;
 use crate::peer::FaultSwitch;
 
 /// How often the reconnect watch checks whether the client went offline.
-const RECONNECT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+const RECONNECT_POLL: Duration = Duration::from_millis(100);
 
 /// A Register that at least one node accepted.
 #[derive(Debug, Clone)]
@@ -55,7 +60,8 @@ pub struct Registered {
     pub answered_by: NodeId,
     /// How long that node will keep the entry without a refresh.
     pub expires_in_ms: u64,
-    /// Notes waiting for this client, from that node's reply (oldest first).
+    /// The new notes from that node's reply, already handled when this is returned (oldest
+    /// first). Notes seen before are not repeated here.
     pub notes: Vec<pb::Note>,
 }
 
@@ -101,6 +107,16 @@ trait DirectoryCall: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send;
 }
 
+impl DirectoryCall for pb::AckNotesRequest {
+    type Reply = pb::AckNotesReply;
+    fn send(
+        self,
+        mut client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
+        async move { client.ack_notes(self).await }
+    }
+}
+
 impl DirectoryCall for pb::RegisterRequest {
     type Reply = pb::RegisterReply;
     fn send(
@@ -109,6 +125,35 @@ impl DirectoryCall for pb::RegisterRequest {
     ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
         async move { client.register(self).await }
     }
+}
+
+/// What a note means to this client: the lease logic (owner side: someone needs my resource;
+/// holder side: give a lease back). The middleware only delivers notes; this decides.
+///
+/// Called once per note (duplicates from the three nodes are filtered out), oldest first, and
+/// before the client goes back to normal work after a Register. The note is acked to the cloud
+/// only after `handle` returns, so a client that dies mid-way gets it again. That also means a
+/// note can, rarely, come twice (e.g. a node that missed the ack), so handling must be safe to
+/// repeat (meeting list 4.17).
+#[tonic::async_trait]
+pub trait NoteHandler: Send + Sync + 'static {
+    async fn handle(&self, note: pb::Note);
+}
+
+/// Stand-in until the lease logic plugs in: takes every note and does nothing with it.
+pub struct StandInNoteHandler;
+
+#[tonic::async_trait]
+impl NoteHandler for StandInNoteHandler {
+    async fn handle(&self, _note: pb::Note) {}
+}
+
+/// A note this client has seen, remembered for the note lifetime: by then every node has
+/// dropped it, so it cannot arrive again (bounded memory).
+struct SeenNote {
+    forget_at: Instant,
+    /// false while the handler is still on it: another copy must neither be handled nor acked.
+    handled: bool,
 }
 
 /// Whether background resends of one call should go on (e.g. "no newer Register yet").
@@ -128,6 +173,10 @@ pub struct Presence {
     offers: Mutex<Vec<pb::Offer>>,
     /// The epoch of the latest Register. Background retries of an older one stop once it moves.
     epoch: AtomicU64,
+    /// What the notes mean (the lease logic).
+    notes: Arc<dyn NoteHandler>,
+    /// note_id -> seen. See `deliver`.
+    seen_notes: Mutex<HashMap<String, SeenNote>>,
 }
 
 impl Presence {
@@ -138,6 +187,7 @@ impl Presence {
         nodes: &[(NodeId, &str)],
         cfg: DirectoryConfig,
         faults: Arc<FaultSwitch>,
+        notes: Arc<dyn NoteHandler>,
     ) -> Result<Arc<Self>, tonic::transport::Error> {
         let mut clients = Vec::new();
         for &(id, addr) in nodes {
@@ -153,6 +203,8 @@ impl Presence {
             faults,
             offers: Mutex::new(Vec::new()),
             epoch: AtomicU64::new(0),
+            notes,
+            seen_notes: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -189,22 +241,92 @@ impl Presence {
         self.send(request).await
     }
 
-    /// Sends one Register to every node; done at the first OK (see `multicast`).
+    /// Sends one Register to every node; done at the first OK (see `multicast`). Notes first:
+    /// the notes in that reply are handled before this returns, so the client catches up before
+    /// it acts. Notes in the slower nodes' replies (a note only they have) are handled as those
+    /// replies arrive.
     async fn send(self: &Arc<Self>, request: pb::RegisterRequest) -> Result<Registered, PresenceError> {
         let this = self.clone();
         let epoch = request.epoch;
         let wanted: StillWanted = Arc::new(move || this.epoch() == epoch);
-        let late: LateOk<pb::RegisterReply> = Arc::new(|_, _| {});
+        let this = self.clone();
+        let late: LateOk<pb::RegisterReply> = Arc::new(move |_, reply| {
+            if !reply.notes.is_empty() {
+                let this = this.clone();
+                tokio::spawn(async move { this.deliver(reply.notes).await });
+            }
+        });
         // If nobody answers, no background resends: `register_until_ok` resends the whole
         // request itself, so the two never send it twice.
         let (id, reply) = self.multicast(request.clone(), wanted, late, false).await?;
+        let notes = self.deliver(reply.notes).await;
         Ok(Registered {
             request_id: request.request_id,
             epoch: request.epoch,
             answered_by: id,
             expires_in_ms: reply.expires_in_ms,
-            notes: reply.notes,
+            notes,
         })
+    }
+
+    /// Notes from one Register reply: each new one goes to the handler (oldest first), then all
+    /// of them are acked to the three nodes. Returns the notes it handled.
+    ///
+    /// The three nodes hold copies of the same notes, so most notes arrive two or three times.
+    /// A note seen before is not handled again; if it was already handled, it is acked again
+    /// (the node it came from may have missed the first ack, e.g. it was muted); if its handler
+    /// is still running, it is left alone (that run acks it).
+    async fn deliver(self: &Arc<Self>, notes: Vec<pb::Note>) -> Vec<pb::Note> {
+        let now = Instant::now();
+        let mut fresh = Vec::new();
+        let mut ack_again = Vec::new();
+        {
+            let mut seen = self.seen_notes.lock().unwrap();
+            seen.retain(|_, s| s.forget_at > now);
+            for note in notes {
+                match seen.get(&note.note_id) {
+                    None => {
+                        let forget_at = now + Duration::from_millis(self.cfg.note_lifetime_ms);
+                        seen.insert(note.note_id.clone(), SeenNote { forget_at, handled: false });
+                        fresh.push(note);
+                    }
+                    Some(s) if s.handled => ack_again.push(note.note_id),
+                    Some(_) => {} // being handled right now
+                }
+            }
+        }
+        for note in &fresh {
+            self.notes.handle(note.clone()).await;
+            if let Some(s) = self.seen_notes.lock().unwrap().get_mut(&note.note_id) {
+                s.handled = true;
+            }
+        }
+        let mut done: Vec<String> = fresh.iter().map(|n| n.note_id.clone()).collect();
+        done.extend(ack_again);
+        if !done.is_empty() {
+            let this = self.clone();
+            tokio::spawn(async move { this.ack(done).await });
+        }
+        fresh
+    }
+
+    /// AckNotes for `note_ids` on all three nodes, done at the first OK. Silent nodes are resent
+    /// to until they answer, but only for the note lifetime: after that the notes are gone from
+    /// every node anyway. Nothing is sent while disconnected: the notes come back with the
+    /// Register on reconnect and are acked then.
+    async fn ack(self: Arc<Self>, note_ids: Vec<String>) {
+        if self.faults.is_disconnected() {
+            return;
+        }
+        let request = pb::AckNotesRequest {
+            request_id: Uuid::new_v4().to_string(),
+            client_id: self.identity.client_id,
+            note_ids,
+        };
+        let started = Instant::now();
+        let lifetime = Duration::from_millis(self.cfg.note_lifetime_ms);
+        let wanted: StillWanted = Arc::new(move || started.elapsed() < lifetime);
+        let _ = self.multicast(request, wanted, Arc::new(|_, _| {}), true).await;
     }
 
     /// The delivery rule for every directory call that changes state: send `request` to all
@@ -276,8 +398,8 @@ impl Presence {
     }
 
     /// Background task: every time the client comes back from a disconnect, registers again
-    /// with a new epoch (`register_until_ok`) and hands the result to `on_registered`, which is
-    /// where the notes in the reply get handled.
+    /// with a new epoch (`register_until_ok`), which handles the notes that waited, and then
+    /// calls `on_registered`: the place to resume normal work.
     pub fn spawn_reconnect_watch<F>(self: &Arc<Self>, on_registered: F) -> tokio::task::JoinHandle<()>
     where
         F: Fn(Registered) + Send + Sync + 'static,
@@ -389,8 +511,6 @@ async fn call<C: DirectoryCall>(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use common::pb::directory_server::{Directory, DirectoryServer};
     use tonic::{Request, Response, Status};
 
@@ -400,32 +520,86 @@ mod tests {
     #[derive(Clone, Copy)]
     enum Mode {
         Ok,
-        /// Silent for the first `n` calls (sleeps past the client's timeout), then OK.
+        /// Silent for the first `n` Registers (sleeps past the client's timeout), then OK.
         SilentFirst(usize),
+        /// Answers every Register after this many ms (within the client's timeout).
+        Slow(u64),
         Invalid,
     }
 
-    /// A stand-in Directory node that records every Register it receives.
-    struct FakeNode {
+    /// A stand-in Directory node: records every Register and AckNotes it receives, and keeps
+    /// notes for the client until they are acked, like a real node.
+    struct FakeState {
         mode: Mode,
-        seen: Arc<Mutex<Vec<pb::RegisterRequest>>>,
+        /// The first this many AckNotes are silent.
+        ack_silent_first: usize,
+        /// true = acks are recorded but the notes stay (a node whose ack was lost).
+        keep_acked: bool,
+        notes: Mutex<Vec<pb::Note>>,
+        registers: Mutex<Vec<pb::RegisterRequest>>,
+        acks: Mutex<Vec<pb::AckNotesRequest>>,
     }
+
+    impl FakeState {
+        fn new(mode: Mode) -> Self {
+            FakeState {
+                mode,
+                ack_silent_first: 0,
+                keep_acked: false,
+                notes: Mutex::new(Vec::new()),
+                registers: Mutex::new(Vec::new()),
+                acks: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn with_notes(self, ids: &[&str]) -> Self {
+            *self.notes.lock().unwrap() = ids.iter().map(|id| note(id)).collect();
+            self
+        }
+
+        fn registers(&self) -> usize {
+            self.registers.lock().unwrap().len()
+        }
+
+        /// Every note_id acked to this node, in order.
+        fn acked(&self) -> Vec<String> {
+            self.acks.lock().unwrap().iter().flat_map(|a| a.note_ids.clone()).collect()
+        }
+    }
+
+    struct FakeNode(Arc<FakeState>);
 
     #[tonic::async_trait]
     impl Directory for FakeNode {
         async fn register(&self, r: Request<pb::RegisterRequest>) -> Result<Response<pb::RegisterReply>, Status> {
             let n = {
-                let mut seen = self.seen.lock().unwrap();
-                seen.push(r.into_inner());
-                seen.len()
+                let mut got = self.0.registers.lock().unwrap();
+                got.push(r.into_inner());
+                got.len()
             };
-            match self.mode {
+            match self.0.mode {
                 Mode::SilentFirst(k) if n <= k => tokio::time::sleep(Duration::from_secs(5)).await,
+                Mode::Slow(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
                 Mode::Invalid => return Err(Status::invalid_argument("bad zone")),
                 _ => {}
             }
-            let note = pb::Note { note_id: "n1".into(), ..Default::default() };
-            Ok(Response::new(pb::RegisterReply { expires_in_ms: 1_800_000, notes: vec![note] }))
+            let notes = self.0.notes.lock().unwrap().clone();
+            Ok(Response::new(pb::RegisterReply { expires_in_ms: 1_800_000, notes, ..Default::default() }))
+        }
+        async fn ack_notes(&self, r: Request<pb::AckNotesRequest>) -> Result<Response<pb::AckNotesReply>, Status> {
+            let ack = r.into_inner();
+            let n = {
+                let mut got = self.0.acks.lock().unwrap();
+                got.push(ack.clone());
+                got.len()
+            };
+            if n <= self.0.ack_silent_first {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            if !self.0.keep_acked {
+                self.0.notes.lock().unwrap().retain(|note| !ack.note_ids.contains(&note.note_id));
+            }
+            Ok(Response::new(pb::AckNotesReply {}))
         }
         async fn query(&self, _: Request<pb::QueryRequest>) -> Result<Response<pb::QueryReply>, Status> {
             Err(Status::unimplemented("fake"))
@@ -439,20 +613,37 @@ mod tests {
         async fn leave_note(&self, _: Request<pb::LeaveNoteRequest>) -> Result<Response<pb::LeaveNoteReply>, Status> {
             Err(Status::unimplemented("fake"))
         }
-        async fn ack_notes(&self, _: Request<pb::AckNotesRequest>) -> Result<Response<pb::AckNotesReply>, Status> {
-            Err(Status::unimplemented("fake"))
+    }
+
+    fn note(id: &str) -> pb::Note {
+        pb::Note { note_id: id.into(), to: 10_001, from: 10_009, ..Default::default() }
+    }
+
+    /// Records the notes it handles; can take a while per note, and notes how many acks the
+    /// watched nodes had received when each note was being handled.
+    #[derive(Default)]
+    struct Recorder {
+        handled: Mutex<Vec<String>>,
+        delay: Duration,
+        watch: Vec<Arc<FakeState>>,
+        acks_while_handling: Mutex<Vec<usize>>,
+    }
+
+    impl Recorder {
+        fn handled(&self) -> Vec<String> {
+            self.handled.lock().unwrap().clone()
         }
     }
 
-    /// Starts a fake node on a free port; returns its address and what it received.
-    async fn fake_node(mode: Mode) -> (String, Arc<Mutex<Vec<pb::RegisterRequest>>>) {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let addr = format!("127.0.0.1:{port}");
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let node = FakeNode { mode, seen: seen.clone() };
-        tokio::spawn(tonic::transport::Server::builder().add_service(DirectoryServer::new(node)).serve(addr.parse().unwrap()));
-        tokio::time::sleep(Duration::from_millis(50)).await; // let it start listening
-        (addr, seen)
+    #[tonic::async_trait]
+    impl NoteHandler for Recorder {
+        async fn handle(&self, note: pb::Note) {
+            let acks = || -> usize { self.watch.iter().map(|f| f.acks.lock().unwrap().len()).sum() };
+            self.acks_while_handling.lock().unwrap().push(acks());
+            tokio::time::sleep(self.delay).await;
+            self.acks_while_handling.lock().unwrap().push(acks());
+            self.handled.lock().unwrap().push(note.note_id);
+        }
     }
 
     /// Short timings so the tests run fast.
@@ -464,32 +655,42 @@ mod tests {
         ClientIdentity::new(10_001, "hospital", Zone::new(2, 3), "127.0.0.1:60001").unwrap()
     }
 
-    async fn presence(modes: &[Mode]) -> (Arc<Presence>, Vec<Arc<Mutex<Vec<pb::RegisterRequest>>>>, Arc<FaultSwitch>) {
+    /// Starts one fake node per state on a free port, and a Presence over them.
+    async fn start(states: Vec<Arc<FakeState>>, handler: Arc<dyn NoteHandler>) -> (Arc<Presence>, Vec<Arc<FakeState>>, Arc<FaultSwitch>) {
         let mut addrs = Vec::new();
-        let mut seen = Vec::new();
-        for &m in modes {
-            let (a, s) = fake_node(m).await;
-            addrs.push(a);
-            seen.push(s);
+        for s in &states {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let addr = format!("127.0.0.1:{port}");
+            let server = tonic::transport::Server::builder().add_service(DirectoryServer::new(FakeNode(s.clone())));
+            tokio::spawn(server.serve(addr.parse().unwrap()));
+            addrs.push(addr);
         }
+        tokio::time::sleep(Duration::from_millis(50)).await; // let them start listening
         let nodes: Vec<(NodeId, &str)> = addrs.iter().enumerate().map(|(i, a)| (i as NodeId + 1, a.as_str())).collect();
         let faults = Arc::new(FaultSwitch::new());
-        (Presence::new(identity(), &nodes, fast(), faults.clone()).unwrap(), seen, faults)
+        let p = Presence::new(identity(), &nodes, fast(), faults.clone(), handler).unwrap();
+        (p, states, faults)
     }
 
-    fn count(seen: &Arc<Mutex<Vec<pb::RegisterRequest>>>) -> usize {
-        seen.lock().unwrap().len()
+    /// Fake nodes in these modes, no notes, the stand-in handler.
+    async fn presence(modes: &[Mode]) -> (Arc<Presence>, Vec<Arc<FakeState>>, Arc<FaultSwitch>) {
+        start(modes.iter().map(|&m| Arc::new(FakeState::new(m))).collect(), Arc::new(StandInNoteHandler)).await
     }
+
+    fn registers(f: &FakeState) -> Vec<pb::RegisterRequest> {
+        f.registers.lock().unwrap().clone()
+    }
+
+    // ---- Register ----
 
     #[tokio::test]
     async fn register_reaches_all_three_with_one_request_id_and_epoch() {
-        let (p, seen, _) = presence(&[Mode::Ok, Mode::Ok, Mode::Ok]).await;
+        let (p, nodes, _) = presence(&[Mode::Ok, Mode::Ok, Mode::Ok]).await;
         let done = p.register().await.unwrap();
         assert_eq!(done.expires_in_ms, 1_800_000);
-        assert_eq!(done.notes.len(), 1);
         tokio::time::sleep(Duration::from_millis(100)).await; // the other two finish in the background
-        for s in &seen {
-            let got = s.lock().unwrap();
+        for f in &nodes {
+            let got = registers(f);
             assert_eq!(got.len(), 1, "each node got it exactly once");
             assert_eq!(got[0].request_id, done.request_id);
             assert_eq!(got[0].epoch, done.epoch);
@@ -499,53 +700,52 @@ mod tests {
 
     #[tokio::test]
     async fn a_silent_node_does_not_hold_the_client_and_is_caught_up_in_the_background() {
-        let (p, seen, _) = presence(&[Mode::Ok, Mode::SilentFirst(1), Mode::Ok]).await;
-        let started = std::time::Instant::now();
+        let (p, nodes, _) = presence(&[Mode::Ok, Mode::SilentFirst(1), Mode::Ok]).await;
+        let started = Instant::now();
         let done = p.register().await.unwrap();
         assert!(started.elapsed() < Duration::from_millis(200), "returned at the first OK");
         assert_ne!(done.answered_by, 2);
-        // Node 2: silent the first time (200 ms timeout), resent 100 ms later, OK.
+        // Node 2: silent the first time (200 ms timeout), resent 50 ms later, OK.
         tokio::time::sleep(Duration::from_millis(600)).await;
-        let got = seen[1].lock().unwrap();
+        let got = registers(&nodes[1]);
         assert_eq!(got.len(), 2, "one resend, then it answered");
         assert_eq!(got[1].request_id, done.request_id, "the very same request");
         assert_eq!(got[1].epoch, done.epoch);
-        drop(got);
-        assert_eq!((count(&seen[0]), count(&seen[2])), (1, 1), "the others are not resent");
+        assert_eq!((nodes[0].registers(), nodes[2].registers()), (1, 1), "the others are not resent");
     }
 
     #[tokio::test]
     async fn a_node_silent_for_long_is_resent_to_until_it_answers_then_left_alone() {
         // Node 2 stays silent for 6 tries (a long mute), then answers.
-        let (p, seen, _) = presence(&[Mode::Ok, Mode::SilentFirst(6)]).await;
+        let (p, nodes, _) = presence(&[Mode::Ok, Mode::SilentFirst(6)]).await;
         let done = p.register().await.unwrap();
         tokio::time::sleep(Duration::from_millis(2_500)).await;
-        assert_eq!(count(&seen[1]), 7, "resent until it answered on the 7th try");
-        assert!(seen[1].lock().unwrap().iter().all(|r| r.request_id == done.request_id));
+        assert_eq!(nodes[1].registers(), 7, "resent until it answered on the 7th try");
+        assert!(registers(&nodes[1]).iter().all(|r| r.request_id == done.request_id));
         tokio::time::sleep(Duration::from_millis(500)).await;
-        assert_eq!((count(&seen[0]), count(&seen[1])), (1, 7), "then no more resends");
+        assert_eq!((nodes[0].registers(), nodes[1].registers()), (1, 7), "then no more resends");
     }
 
     #[tokio::test]
     async fn no_node_answering_is_an_error_without_background_resends() {
-        let (p, seen, _) = presence(&[Mode::SilentFirst(100), Mode::SilentFirst(100)]).await;
+        let (p, nodes, _) = presence(&[Mode::SilentFirst(100), Mode::SilentFirst(100)]).await;
         assert!(matches!(p.register().await, Err(PresenceError::NoNode(_))));
         tokio::time::sleep(Duration::from_millis(500)).await;
-        assert_eq!((count(&seen[0]), count(&seen[1])), (1, 1));
+        assert_eq!((nodes[0].registers(), nodes[1].registers()), (1, 1));
     }
 
     #[tokio::test]
     async fn register_until_ok_resends_the_same_request_until_a_node_answers() {
-        let (p, seen, _) = presence(&[Mode::SilentFirst(2)]).await;
+        let (p, nodes, _) = presence(&[Mode::SilentFirst(2)]).await;
         let done = p.register_until_ok().await.unwrap();
-        let got = seen[0].lock().unwrap();
+        let got = registers(&nodes[0]);
         assert_eq!(got.len(), 3, "two silent tries, then OK");
         assert!(got.iter().all(|r| r.request_id == done.request_id && r.epoch == done.epoch));
     }
 
     #[tokio::test]
     async fn coming_back_from_a_disconnect_registers_again_with_a_new_epoch() {
-        let (p, seen, faults) = presence(&[Mode::Ok, Mode::Ok]).await;
+        let (p, nodes, faults) = presence(&[Mode::Ok, Mode::Ok]).await;
         let first = p.register().await.unwrap();
         let handled = Arc::new(Mutex::new(Vec::new()));
         let h = handled.clone();
@@ -556,21 +756,21 @@ mod tests {
         let epochs = handled.lock().unwrap().clone();
         assert_eq!(epochs.len(), 1, "registered once after the reconnect");
         assert!(epochs[0] > first.epoch, "with a new epoch");
-        for s in &seen {
-            assert_eq!(s.lock().unwrap().last().unwrap().epoch, epochs[0], "on every node");
+        for f in &nodes {
+            assert_eq!(registers(f).last().unwrap().epoch, epochs[0], "on every node");
         }
         watch.abort();
     }
 
     #[tokio::test]
     async fn every_register_gets_a_higher_epoch_and_stops_the_old_retries() {
-        let (p, seen, _) = presence(&[Mode::Ok, Mode::SilentFirst(100)]).await;
+        let (p, nodes, _) = presence(&[Mode::Ok, Mode::SilentFirst(100)]).await;
         let first = p.register().await.unwrap();
         let second = p.register().await.unwrap();
         assert!(second.epoch > first.epoch);
         assert_ne!(second.request_id, first.request_id);
         tokio::time::sleep(Duration::from_millis(1_500)).await;
-        let got = seen[1].lock().unwrap();
+        let got = registers(&nodes[1]);
         assert!(got.iter().all(|r| r.epoch == first.epoch || r.epoch == second.epoch));
         // The first Register's retries stop once the second one replaced it.
         let old = got.iter().filter(|r| r.epoch == first.epoch).count();
@@ -579,51 +779,162 @@ mod tests {
 
     #[tokio::test]
     async fn a_disconnected_client_sends_nothing() {
-        let (p, seen, faults) = presence(&[Mode::Ok]).await;
+        let (p, nodes, faults) = presence(&[Mode::Ok]).await;
         faults.disconnect();
         assert_eq!(p.register().await.unwrap_err(), PresenceError::Disconnected);
-        assert_eq!(count(&seen[0]), 0);
+        assert_eq!(nodes[0].registers(), 0);
     }
 
     #[tokio::test]
     async fn an_invalid_register_is_not_retried() {
-        let (p, seen, _) = presence(&[Mode::Invalid]).await;
+        let (p, nodes, _) = presence(&[Mode::Invalid]).await;
         assert!(matches!(p.register().await, Err(PresenceError::Invalid(_))));
         tokio::time::sleep(Duration::from_millis(400)).await;
-        assert_eq!(count(&seen[0]), 1);
+        assert_eq!(nodes[0].registers(), 1);
     }
 
     #[tokio::test]
     async fn a_zone_move_registers_the_new_zone_with_a_new_epoch_on_every_node() {
-        let (p, seen, _) = presence(&[Mode::Ok, Mode::Ok]).await;
+        let (p, nodes, _) = presence(&[Mode::Ok, Mode::Ok]).await;
         let first = p.register().await.unwrap();
         let moved = p.move_to(Zone::new(4, 1)).await.unwrap();
         assert!(moved.epoch > first.epoch);
         assert_eq!(p.zone(), Zone::new(4, 1));
         tokio::time::sleep(Duration::from_millis(100)).await; // the slower node finishes
-        for s in &seen {
-            let last = s.lock().unwrap().last().unwrap().clone();
+        for f in &nodes {
+            let last = registers(f).last().unwrap().clone();
             assert_eq!((last.epoch, last.zone), (moved.epoch, Some(pb::Zone { x: 4, y: 1 })));
         }
     }
 
     #[tokio::test]
     async fn a_zone_move_while_disconnected_goes_out_on_the_next_register() {
-        let (p, seen, faults) = presence(&[Mode::Ok]).await;
+        let (p, nodes, faults) = presence(&[Mode::Ok]).await;
         faults.disconnect();
         assert_eq!(p.move_to(Zone::new(0, 4)).await.unwrap_err(), PresenceError::Disconnected);
-        assert_eq!(count(&seen[0]), 0);
+        assert_eq!(nodes[0].registers(), 0);
         faults.reconnect();
         p.register().await.unwrap();
-        assert_eq!(seen[0].lock().unwrap()[0].zone, Some(pb::Zone { x: 0, y: 4 }));
+        assert_eq!(registers(&nodes[0])[0].zone, Some(pb::Zone { x: 0, y: 4 }));
     }
 
     #[tokio::test]
     async fn offers_go_out_with_the_next_register() {
-        let (p, seen, _) = presence(&[Mode::Ok]).await;
+        let (p, nodes, _) = presence(&[Mode::Ok]).await;
         let offer = pb::Offer { resource_id: 7, owner: 10_001, quantity: 1, ..Default::default() };
         p.set_offers(vec![offer.clone()]);
         p.register().await.unwrap();
-        assert_eq!(seen[0].lock().unwrap()[0].offers, vec![offer]);
+        assert_eq!(registers(&nodes[0])[0].offers, vec![offer]);
+    }
+
+    // ---- Notes ----
+
+    #[tokio::test]
+    async fn notes_are_handled_once_before_register_returns_then_acked_on_every_node() {
+        // All three nodes hold the same two notes.
+        let states = (0..3).map(|_| Arc::new(FakeState::new(Mode::Ok).with_notes(&["n1", "n2"]))).collect();
+        let rec = Arc::new(Recorder::default());
+        let (p, nodes, _) = start(states, rec.clone()).await;
+        let done = p.register().await.unwrap();
+        // Notes first: handled (oldest first) by the time register returns.
+        assert_eq!(rec.handled(), vec!["n1", "n2"]);
+        let ids: Vec<&str> = done.notes.iter().map(|n| n.note_id.as_str()).collect();
+        assert_eq!(ids, vec!["n1", "n2"]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(rec.handled(), vec!["n1", "n2"], "the copies from the other two nodes are not handled again");
+        for f in &nodes {
+            assert_eq!(f.acked(), vec!["n1", "n2"], "acked once on every node");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_note_is_acked_only_after_its_handler_finished() {
+        let node = Arc::new(FakeState::new(Mode::Ok).with_notes(&["n1"]));
+        let rec = Arc::new(Recorder { delay: Duration::from_millis(100), watch: vec![node.clone()], ..Default::default() });
+        let (p, nodes, _) = start(vec![node], rec.clone()).await;
+        p.register().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Acks seen by the node when the handler started and when it finished: none.
+        assert_eq!(*rec.acks_while_handling.lock().unwrap(), vec![0, 0]);
+        assert_eq!(nodes[0].acked(), vec!["n1"], "acked after");
+    }
+
+    #[tokio::test]
+    async fn a_note_only_a_slower_node_has_still_arrives() {
+        // Node 1 answers first with no notes; node 2 (slower) is the only one with the note.
+        let states = vec![Arc::new(FakeState::new(Mode::Ok)), Arc::new(FakeState::new(Mode::Slow(100)).with_notes(&["late"]))];
+        let rec = Arc::new(Recorder::default());
+        let (p, nodes, _) = start(states, rec.clone()).await;
+        let done = p.register().await.unwrap();
+        assert!(done.notes.is_empty(), "the first reply had none");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(rec.handled(), vec!["late"], "handled when the slower reply came");
+        assert_eq!(nodes[1].acked(), vec!["late"]);
+    }
+
+    #[tokio::test]
+    async fn an_ack_reaches_a_node_that_was_silent() {
+        let mut slow_ack = FakeState::new(Mode::Ok).with_notes(&["n1"]);
+        slow_ack.ack_silent_first = 1;
+        let states = vec![Arc::new(FakeState::new(Mode::Ok).with_notes(&["n1"])), Arc::new(slow_ack)];
+        let (p, nodes, _) = start(states, Arc::new(Recorder::default())).await;
+        p.register().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let acks = nodes[1].acks.lock().unwrap().clone();
+        assert_eq!(acks.len(), 2, "silent once, resent, answered");
+        assert_eq!(acks[0].request_id, acks[1].request_id, "the very same ack");
+        assert_eq!(nodes[0].acks.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_note_delivered_again_is_acked_again_but_not_handled_again() {
+        // This node "loses" acks: it keeps handing out n1 (like a node that was muted during the ack).
+        let mut forgetful = FakeState::new(Mode::Ok).with_notes(&["n1"]);
+        forgetful.keep_acked = true;
+        let rec = Arc::new(Recorder::default());
+        let (p, nodes, _) = start(vec![Arc::new(forgetful)], rec.clone()).await;
+        p.register().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let again = p.register().await.unwrap();
+        assert!(again.notes.is_empty(), "not new");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(rec.handled(), vec!["n1"], "handled once");
+        assert_eq!(nodes[0].acked(), vec!["n1", "n1"], "acked again");
+    }
+
+    #[tokio::test]
+    async fn notes_waiting_during_a_disconnect_are_handled_before_normal_work_resumes() {
+        let states = vec![Arc::new(FakeState::new(Mode::Ok))];
+        let rec = Arc::new(Recorder::default());
+        let (p, nodes, faults) = start(states, rec.clone()).await;
+        p.register().await.unwrap();
+        let resumed = Arc::new(Mutex::new(Vec::new()));
+        let (r, rec2) = (resumed.clone(), rec.clone());
+        // "Normal work" records which notes were already handled when it resumed.
+        let watch = p.spawn_reconnect_watch(move |_| r.lock().unwrap().push(rec2.handled()));
+
+        faults.disconnect_for(Duration::from_millis(300));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        // Someone leaves a note while this client is away.
+        *nodes[0].notes.lock().unwrap() = vec![note("while-away")];
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(resumed.lock().unwrap().clone(), vec![vec!["while-away".to_string()]]);
+        assert_eq!(nodes[0].acked(), vec!["while-away"]);
+        watch.abort();
+    }
+
+    #[tokio::test]
+    async fn nothing_is_acked_while_disconnected() {
+        let states = vec![Arc::new(FakeState::new(Mode::Slow(100)).with_notes(&["n1"]))];
+        let rec = Arc::new(Recorder { delay: Duration::from_millis(200), ..Default::default() });
+        let (p, nodes, faults) = start(states, rec.clone()).await;
+        let reg = { let p = p.clone(); tokio::spawn(async move { p.register().await }) };
+        // Disconnect while the note is being handled: its ack must not go out.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        faults.disconnect();
+        reg.await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(rec.handled(), vec!["n1"]);
+        assert!(nodes[0].acked().is_empty());
     }
 }
