@@ -39,6 +39,10 @@ mod dispatch;
 // P1, Phase 2: Discovery/Presence directory: the rules and the in-memory store, its gRPC
 // service (served next to Node on the same port) and its CSV log.
 mod directory;
+// P4, Phase 2: the directory on SeaweedFS (D-10), used when [shared_state] backend = "s3".
+mod s3_directory;
+#[cfg(test)]
+mod fake_s3;
 mod directory_log;
 mod directory_service;
 
@@ -54,7 +58,7 @@ use common::pb::directory_server::DirectoryServer;
 use common::pb::node_server::NodeServer;
 use tracing_subscriber::EnvFilter;
 
-use crate::directory::{DirectoryRules, MemoryDirectoryStore};
+use crate::directory::{DirectoryRules, DirectoryStore, MemoryDirectoryStore};
 use crate::directory_log::DirectoryLog;
 use crate::directory_service::DirectoryService;
 use crate::election_log::ElectionLog;
@@ -155,6 +159,8 @@ async fn main() -> anyhow::Result<()> {
     // P5, Step C: the shared-state backend. "memory" (default) keeps P4's per-node store;
     // "s3" connects to the SeaweedFS S3 gateway named in [shared_state] (see s3_store.rs).
     let backend = config.shared_state.clone();
+    // The directory's storage: P1's in-memory stand-in, or one shared table on SeaweedFS.
+    let mut directory_store: Arc<dyn DirectoryStore> = Arc::new(MemoryDirectoryStore::new());
     let mut node_state = NodeState::new(args.id, config, peers)
         .with_fault_log(fault_log)
         .with_election_log(election_log)
@@ -164,6 +170,7 @@ async fn main() -> anyhow::Result<()> {
             .await
             .with_context(|| format!("cannot reach the shared state at {}/{}", backend.endpoint, backend.bucket))?;
         let s3 = Arc::new(s3);
+        directory_store = Arc::new(s3_directory::S3DirectoryStore::new(s3.clone()));
         // Every 5 s: give back resources still claimed by already-resolved incidents, and free
         // claims abandoned by a node that died before committing (the snapshot needs this).
         let sweeper = s3.clone();
@@ -207,7 +214,7 @@ async fn main() -> anyhow::Result<()> {
     let directory_log_path = format!("logs/directory-node{}.csv", args.id);
     let directory_log = DirectoryLog::open(&directory_log_path, args.id, &run_id)
         .with_context(|| format!("cannot open directory log {directory_log_path}"))?;
-    let directory_rules = DirectoryRules::new(Arc::new(MemoryDirectoryStore::new()), state.config.directory);
+    let directory_rules = DirectoryRules::new(directory_store, state.config.directory);
     let directory = DirectoryService::new(state.clone(), Arc::new(directory_rules))
         .with_log(Arc::new(directory_log));
 
