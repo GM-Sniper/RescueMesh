@@ -4,18 +4,26 @@
 //! Supports exactly what `S3Store` uses:
 //! - `PUT /<bucket>` (create bucket);
 //! - `PUT /<bucket>/<key>` with `If-None-Match: *` (create-if-absent) or `If-Match: <etag>`
-//!   (swap), answering 412 when the condition fails;
+//!   (swap), answering 412 when the condition fails, and 404 for `If-Match` on a missing key
+//!   (as SeaweedFS 4.56 and AWS S3 do);
 //! - `GET /<bucket>/<key>` (with `ETag`), 404 when absent;
 //! - `DELETE /<bucket>/<key>` with optional `If-Match`, 412 on a mismatch, 404 when absent;
 //! - `GET /<bucket>?list-type=2&prefix=..&max-keys=..&continuation-token=..` (keys in order).
 //!
 //! Differences from SeaweedFS, on purpose: one global lock makes every call atomic (the spike
-//! measured SeaweedFS's conditional writes as atomic too); `If-Match` on a missing key answers
-//! 412 (the caller then re-reads, which is what it does for any lost swap).
+//! measured SeaweedFS's conditional writes as atomic too).
+//!
+//! ETags are a hash of the body, as in SeaweedFS (an MD5 there): writing the same bytes again
+//! gives the same ETag. So an `If-Match` taken before an A -> B -> A change still matches, unless
+//! every write's bytes differ (the directory's `write_id`, D-10).
 //!
 //! Fault injection: [`FakeS3::hold_puts`] parks every PUT whose key starts with a prefix
 //! *before* it is applied, and hands the test one [`HeldPut`] per call. The test decides when
 //! (and in which order) each one goes through, e.g. "A's commit stalls past its lease".
+
+// The fault-injection helpers (holds, `objects`, the shared client) are used by the D-13 tests on
+// p4/f4-check; this branch only needs the gateway itself.
+#![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
@@ -32,7 +40,14 @@ use tokio::sync::{mpsc, oneshot};
 struct Data {
     /// (bucket, key) -> (etag, body)
     objects: BTreeMap<(String, String), (String, Bytes)>,
-    next_etag: u64,
+}
+
+/// Content hash, like SeaweedFS's MD5 ETag: same bytes, same ETag.
+fn content_etag(body: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    body.hash(&mut h);
+    format!("\"{:016x}\"", h.finish())
 }
 
 /// One PUT parked by a hold. `release` (or dropping it) lets it through; `fail` answers 503
@@ -245,12 +260,13 @@ async fn handle(State(inner): State<Arc<Inner>>, req: Request) -> Response {
                 return status(StatusCode::PRECONDITION_FAILED);
             }
             if let Some(want) = header(&headers, "if-match") {
-                if current.as_deref() != Some(want) {
-                    return status(StatusCode::PRECONDITION_FAILED);
+                match current.as_deref() {
+                    None => return status(StatusCode::NOT_FOUND), // NoSuchKey, as SeaweedFS
+                    Some(have) if have != want => return status(StatusCode::PRECONDITION_FAILED),
+                    Some(_) => {}
                 }
             }
-            data.next_etag += 1;
-            let etag = format!("\"{}\"", data.next_etag);
+            let etag = content_etag(&body);
             data.objects.insert(id, (etag.clone(), body));
             Response::builder()
                 .status(StatusCode::OK)

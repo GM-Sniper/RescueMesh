@@ -391,6 +391,44 @@ async fn racing_requests_with_instant_lease_expiry_never_double_book_1000_runs()
     assert!(bad.is_empty(), "{} violations in {RUNS} runs, first: {:?}", bad.len(), bad.first());
 }
 
+/// SeaweedFS answers 404 (not 412) to `If-Match` on a deleted key, and the fake now does too.
+/// A takeover reads an expired claim, aborts its attempt, then swaps the claim with `If-Match`;
+/// here the claim is deleted just before that swap (its owner's release, or the sweeper). The
+/// taker must treat the 404 as a lost swap and look again (the resource is free), not fail with
+/// `StateUnavailable`: live, 801 of 6000 requests failed that way before the fix.
+#[tokio::test]
+async fn takeover_swap_on_a_claim_deleted_meanwhile_looks_again_and_commits() {
+    let fake = FakeS3::start().await;
+    let s = store(&fake, "gone", 10_000, 1).await;
+    let url = format!("{}/gone/claims/1", fake.endpoint);
+    let ghost = Claim {
+        request_id: "ghost".into(),
+        attempt_id: "x".into(),
+        assignment: Assignment { incident_id: 9, resource_id: 1, score: 0.5 },
+        expires_at_ms: 1, // long expired, and its attempt never decided
+        confirmed: false,
+    };
+    let put = fake.client.put(&url).body(serde_json::to_vec(&ghost).unwrap()).send().await.unwrap();
+    assert!(put.status().is_success());
+
+    let mut hold = fake.hold_puts("claims/1");
+    let b = {
+        let s = s.clone();
+        tokio::spawn(async move { s.commit("b", incident(2), plan(2, &[1])).await })
+    };
+    hold.next().await.release(); // B's create: loses, the ghost's claim is there
+    let swap = hold.next().await; // B's If-Match swap, after aborting the ghost's attempt
+    assert!(swap.body_str().contains("\"request_id\":\"b\""));
+    let del = fake.client.delete(&url).send().await.unwrap();
+    assert!(del.status().is_success(), "the claim is deleted before B's swap lands");
+    fake.clear_holds(); // B's later writes (create again, confirm) go straight through
+    swap.release();
+
+    assert_eq!(b.await.unwrap(), CommitOutcome::Committed);
+    assert_eq!(s.lookup_request("b").await.unwrap(), Some(plan(2, &[1])));
+    assert!(violations(&fake, "gone").is_empty());
+}
+
 /// Garbage: once a request has its answer and its claims are confirmed, the sweeper deletes
 /// every decision record of that request; an ABORTED record of a request with no answer stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

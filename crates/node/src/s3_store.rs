@@ -344,6 +344,7 @@ impl S3Store {
         let body =
             serde_json::to_vec(body).map_err(|e| unavailable(format!("encode {key}: {e}")))?;
         let req = self.http.put(self.url(key)).body(body);
+        let if_match = matches!(cond, Cond::IfMatch(_));
         let req = match cond {
             Cond::IfAbsent => req.header("If-None-Match", "*"),
             Cond::IfMatch(etag) => req.header("If-Match", etag),
@@ -351,6 +352,10 @@ impl S3Store {
         let resp = req.send().await.map_err(transport)?;
         match resp.status() {
             StatusCode::PRECONDITION_FAILED => Ok(Put::Lost),
+            // SeaweedFS (like AWS S3) answers 404 NoSuchKey, not 412, to `If-Match` on a key
+            // deleted since we read it. The version we read is gone either way: the swap lost,
+            // and the caller re-reads. (A 404 on a create would mean no bucket: an error.)
+            StatusCode::NOT_FOUND if if_match => Ok(Put::Lost),
             s if s.is_success() => Ok(Put::Done(etag_of(&resp))),
             s => Err(unavailable(format!("PUT {key}: HTTP {s}"))),
         }
