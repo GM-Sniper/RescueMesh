@@ -16,7 +16,9 @@
 //! registers again. The SeaweedFS store does not have this limit (one shared table).
 //!
 //! Every call is safe to repeat, so no request_id table is kept: Register follows the epoch,
-//! LeaveNote is create-if-absent on note_id, AckNotes deletes what is there.
+//! LeaveNote is create-if-absent on note_id, AckNotes marks what is there as handled. A handled
+//! note stays as a marker (tombstone) until its own expiry, so a late retry of its LeaveNote
+//! finds it and does not bring it back.
 //! Times are the node's clock in unix ms, passed in as `now_ms` so tests control the clock.
 
 use std::collections::HashMap;
@@ -29,8 +31,17 @@ use common::domain::Zone;
 use common::{ClientId, pb};
 
 /// A stored registration's version: changes on every write, so a put can say
-/// "only if nobody wrote since I read it".
-pub type Version = u64;
+/// "only if nobody wrote since I read it". Opaque text, so the S3 store can use the ETag as is;
+/// the in-memory store writes a counter.
+pub type Version = String;
+
+/// A stored note and whether the recipient already acked it. An acked note is a tombstone: never
+/// delivered again, kept until its expiry only so a late retry of the same note_id is a duplicate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredNote {
+    pub note: pb::Note,
+    pub acked: bool,
+}
 
 /// Why a directory call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,13 +72,17 @@ pub trait DirectoryStore: Send + Sync {
     /// Every stored registration, expired ones included (the rules filter them).
     async fn list(&self) -> Result<Vec<pb::Registration>, DirectoryError>;
 
-    /// Stores `note` unless a note with the same (to, note_id) exists. Returns false if it existed.
+    /// Stores `note` unless a note with the same (to, note_id) exists, acked or not. Returns false
+    /// if it existed.
     async fn add_note(&self, note: pb::Note) -> Result<bool, DirectoryError>;
 
-    /// Every stored note for `client_id`, expired ones included.
-    async fn notes_for(&self, client_id: ClientId) -> Result<Vec<pb::Note>, DirectoryError>;
+    /// Every stored note for `client_id`, expired and acked ones included (the rules filter them).
+    async fn notes_for(&self, client_id: ClientId) -> Result<Vec<StoredNote>, DirectoryError>;
 
-    /// Deletes one note. Deleting a note that is not there is fine.
+    /// Marks one note as acked (a tombstone). A note that is not there is fine.
+    async fn ack_note(&self, client_id: ClientId, note_id: &str) -> Result<(), DirectoryError>;
+
+    /// Removes one note for good. A note that is not there is fine.
     async fn delete_note(&self, client_id: ClientId, note_id: &str) -> Result<(), DirectoryError>;
 }
 
@@ -80,8 +95,8 @@ pub struct MemoryDirectoryStore {
 #[derive(Default)]
 struct MemoryInner {
     registrations: HashMap<ClientId, (pb::Registration, Version)>,
-    notes: HashMap<ClientId, HashMap<String, pb::Note>>, // recipient -> note_id -> note
-    last_version: Version,
+    notes: HashMap<ClientId, HashMap<String, StoredNote>>, // recipient -> note_id -> note
+    last_version: u64,
 }
 
 impl MemoryDirectoryStore {
@@ -105,12 +120,12 @@ impl DirectoryStore for MemoryDirectoryStore {
         expected: Option<Version>,
     ) -> Result<bool, DirectoryError> {
         let mut inner = self.inner.lock().unwrap();
-        let current = inner.registrations.get(&reg.client_id).map(|(_, v)| *v);
-        if current != expected {
+        let current = inner.registrations.get(&reg.client_id).map(|(_, v)| v.as_str());
+        if current != expected.as_deref() {
             return Ok(false); // someone wrote in between: the caller reads again
         }
         inner.last_version += 1;
-        let version = inner.last_version;
+        let version = inner.last_version.to_string();
         inner.registrations.insert(reg.client_id, (reg, version));
         Ok(true)
     }
@@ -126,17 +141,25 @@ impl DirectoryStore for MemoryDirectoryStore {
         if mine.contains_key(&note.note_id) {
             return Ok(false);
         }
-        mine.insert(note.note_id.clone(), note);
+        mine.insert(note.note_id.clone(), StoredNote { note, acked: false });
         Ok(true)
     }
 
-    async fn notes_for(&self, client_id: ClientId) -> Result<Vec<pb::Note>, DirectoryError> {
+    async fn notes_for(&self, client_id: ClientId) -> Result<Vec<StoredNote>, DirectoryError> {
         let inner = self.inner.lock().unwrap();
         Ok(inner
             .notes
             .get(&client_id)
             .map(|m| m.values().cloned().collect())
             .unwrap_or_default())
+    }
+
+    async fn ack_note(&self, client_id: ClientId, note_id: &str) -> Result<(), DirectoryError> {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(n) = inner.notes.get_mut(&client_id).and_then(|m| m.get_mut(note_id)) {
+            n.acked = true;
+        }
+        Ok(())
     }
 
     async fn delete_note(&self, client_id: ClientId, note_id: &str) -> Result<(), DirectoryError> {
@@ -168,7 +191,7 @@ pub enum Outcome {
     NoteAdded,
     /// LeaveNote: the same note_id was already there (a retry); nothing changed.
     NoteDuplicate,
-    /// AckNotes: the listed notes are gone.
+    /// AckNotes: the listed notes are marked handled and never delivered again.
     Acked,
 }
 
@@ -206,7 +229,8 @@ impl DirectoryRules {
     }
 
     /// Register: a higher epoch replaces the entry and clears the suspect flag, the same epoch only
-    /// refreshes the expiry, a lower epoch is ignored. The reply carries every unexpired note.
+    /// refreshes the expiry, a lower epoch is ignored. An expired entry with the same epoch counts
+    /// as absent: a fresh entry, without the old suspect flag. The reply carries every unexpired note.
     pub async fn register(
         &self,
         req: pb::RegisterRequest,
@@ -219,6 +243,9 @@ impl DirectoryRules {
                 None => (fresh(&req, now_ms + lease), None, Outcome::Created),
                 Some((cur, v)) if req.epoch > cur.epoch => {
                     (fresh(&req, now_ms + lease), Some(v), Outcome::Replaced)
+                }
+                Some((cur, v)) if req.epoch == cur.epoch && cur.expires_at_ms <= now_ms => {
+                    (fresh(&req, now_ms + lease), Some(v), Outcome::Created) // was gone: start over
                 }
                 Some((mut cur, v)) if req.epoch == cur.epoch => {
                     cur.expires_at_ms = now_ms + lease; // a retry: keep the entry, move the expiry
@@ -293,6 +320,9 @@ impl DirectoryRules {
         need_request_id(&req.request_id)?;
         need_client_id(req.reporter, "reporter")?;
         need_client_id(req.target, "target")?;
+        if req.reporter == req.target {
+            return Err(DirectoryError::Invalid(format!("client {} reported itself", req.target)));
+        }
         for _ in 0..MAX_SWAP_ATTEMPTS {
             let Some((mut cur, v)) = self.store.get(req.target).await? else {
                 return Ok(Outcome::UnknownTarget);
@@ -335,12 +365,16 @@ impl DirectoryRules {
         if !self.store.add_note(note).await? {
             return Ok(Outcome::NoteDuplicate); // the first copy keeps its times
         }
-        // Keep at most notes_per_client live notes: drop expired ones, then the oldest.
-        let mut notes = self.store.notes_for(to).await?;
-        for n in notes.iter().filter(|n| n.expires_at_ms <= now_ms) {
-            self.store.delete_note(to, &n.note_id).await?;
+        // Keep at most notes_per_client live notes: drop expired ones (tombstones too), then the
+        // oldest. Tombstones do not count toward the cap.
+        let mut notes = Vec::new();
+        for s in self.store.notes_for(to).await? {
+            if s.note.expires_at_ms <= now_ms {
+                self.store.delete_note(to, &s.note.note_id).await?;
+            } else if !s.acked {
+                notes.push(s.note);
+            }
         }
-        notes.retain(|n| n.expires_at_ms > now_ms);
         notes.sort_by(|a, b| (a.created_at_ms, &a.note_id).cmp(&(b.created_at_ms, &b.note_id)));
         let extra = notes.len().saturating_sub(self.cfg.notes_per_client);
         for n in &notes[..extra] {
@@ -349,29 +383,30 @@ impl DirectoryRules {
         Ok(Outcome::NoteAdded)
     }
 
-    /// AckNotes: the client handled these notes; delete them. Deleting one already gone is fine.
+    /// AckNotes: the client handled these notes; mark them so they are never delivered again
+    /// (tombstones, removed at their expiry). Acking one already acked or gone is fine.
     pub async fn ack_notes(&self, req: &pb::AckNotesRequest) -> Result<Outcome, DirectoryError> {
         need_request_id(&req.request_id)?;
         need_client_id(req.client_id, "client_id")?;
         for id in &req.note_ids {
-            self.store.delete_note(req.client_id, id).await?;
+            self.store.ack_note(req.client_id, id).await?;
         }
         Ok(Outcome::Acked)
     }
 
-    /// Unexpired notes for `client_id`, oldest first. Expired ones are deleted on the way
-    /// (a note is about the current state: an old one is dropped, never replayed).
+    /// Unexpired, unacked notes for `client_id`, oldest first. Expired ones (tombstones too) are
+    /// deleted on the way (a note is about the current state: an old one is dropped, never replayed).
     async fn pending_notes(
         &self,
         client_id: ClientId,
         now_ms: u64,
     ) -> Result<Vec<pb::Note>, DirectoryError> {
         let mut notes = Vec::new();
-        for n in self.store.notes_for(client_id).await? {
-            if n.expires_at_ms > now_ms {
-                notes.push(n);
-            } else {
-                self.store.delete_note(client_id, &n.note_id).await?;
+        for s in self.store.notes_for(client_id).await? {
+            if s.note.expires_at_ms <= now_ms {
+                self.store.delete_note(client_id, &s.note.note_id).await?;
+            } else if !s.acked {
+                notes.push(s.note);
             }
         }
         notes.sort_by(|a, b| (a.created_at_ms, &a.note_id).cmp(&(b.created_at_ms, &b.note_id)));
@@ -427,6 +462,12 @@ fn check_register(req: &pb::RegisterRequest) -> Result<(), DirectoryError> {
                 )));
             }
             Ok(_) => {}
+        }
+        if o.quantity == 0 {
+            return Err(DirectoryError::Invalid(format!(
+                "client {}: offer {} has quantity 0",
+                req.client_id, o.resource_id
+            )));
         }
         let location = o.location.ok_or_else(|| {
             DirectoryError::Invalid(format!(
@@ -712,6 +753,11 @@ mod tests {
         let mut r = reg(10_001, 2, 3, 1);
         r.offers = vec![offer(10_001, 1, pb::ResourceType::Unspecified)];
         bad.push(r);
+        let mut r = reg(10_001, 2, 3, 1);
+        let mut none = offer(10_001, 1, pb::ResourceType::Ambulance);
+        none.quantity = 0;
+        r.offers = vec![none];
+        bad.push(r);
         for r in bad {
             assert!(matches!(d.register(r.clone(), NOW).await, Err(DirectoryError::Invalid(_))), "{r:?}");
         }
@@ -726,6 +772,64 @@ mod tests {
         let mut n = note("n1", 10_001);
         n.note.as_mut().unwrap().kind = pb::NoteKind::ReturnResource as i32; // without a lease_id
         assert!(d.leave_note(n, NOW).await.is_err());
+
+        d.register(reg(10_001, 2, 3, 1), NOW).await.unwrap();
+        let itself = pb::ReportSuspectRequest { request_id: "s".into(), reporter: 10_001, target: 10_001 };
+        assert!(matches!(d.report_suspect(&itself, NOW).await, Err(DirectoryError::Invalid(_))));
+    }
+
+    #[tokio::test]
+    async fn a_late_retry_of_an_acked_note_does_not_bring_it_back() {
+        let d = rules();
+        d.leave_note(note("n1", 10_001), NOW).await.unwrap();
+        let ack = pb::AckNotesRequest { request_id: "a1".into(), client_id: 10_001, note_ids: vec!["n1".into()] };
+        d.ack_notes(&ack).await.unwrap();
+        // The sender's slow retry of the same note arrives after the ack: a duplicate, not new.
+        assert_eq!(d.leave_note(note("n1", 10_001), NOW + 5).await.unwrap(), Outcome::NoteDuplicate);
+        let (reply, _) = d.register(reg(10_001, 2, 3, 100), NOW + 6).await.unwrap();
+        assert!(reply.notes.is_empty());
+        // After the note's lifetime the tombstone is gone too.
+        d.register(reg(10_001, 2, 3, 100), NOW + 120_000).await.unwrap();
+        assert!(d.store.notes_for(10_001).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn tombstones_do_not_count_toward_the_cap() {
+        let d = rules();
+        for i in 0..20u64 {
+            d.leave_note(note(&format!("a{i:02}"), 10_001), NOW + i).await.unwrap();
+        }
+        let ack = pb::AckNotesRequest {
+            request_id: "a".into(),
+            client_id: 10_001,
+            note_ids: (0..20u64).map(|i| format!("a{i:02}")).collect(),
+        };
+        d.ack_notes(&ack).await.unwrap();
+        for i in 0..20u64 {
+            d.leave_note(note(&format!("b{i:02}"), 10_001), NOW + 100 + i).await.unwrap();
+        }
+        let (reply, _) = d.register(reg(10_001, 2, 3, 100), NOW + 200).await.unwrap();
+        assert_eq!(reply.notes.len(), 20, "all 20 new notes kept");
+        assert_eq!(reply.notes[0].note_id, "b00");
+    }
+
+    #[tokio::test]
+    async fn an_expired_entry_registered_again_with_the_same_epoch_starts_fresh() {
+        let d = rules();
+        d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
+        d.register(reg(10_002, 2, 3, 100), NOW).await.unwrap();
+        let report = pb::ReportSuspectRequest { request_id: "s1".into(), reporter: 10_002, target: 10_001 };
+        d.report_suspect(&report, NOW + 1).await.unwrap();
+        // 10_001's entry expires, then the same client (same epoch) registers again.
+        let (_, o) = d.register(reg(10_001, 2, 3, 100), NOW + LEASE + 1).await.unwrap();
+        assert_eq!(o, Outcome::Created);
+        let found = d.query(&query_all(), NOW + LEASE + 1).await.unwrap();
+        assert_eq!(ids(&found), vec![10_001]);
+        assert!(found[0].suspect.is_none(), "the old suspect flag is gone");
+        // An older epoch is still ignored, even against an expired entry.
+        d.register(reg(10_003, 2, 3, 200), NOW).await.unwrap();
+        let (_, o) = d.register(reg(10_003, 2, 3, 100), NOW + LEASE + 1).await.unwrap();
+        assert_eq!(o, Outcome::IgnoredOlder);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

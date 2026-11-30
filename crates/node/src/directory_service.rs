@@ -263,7 +263,9 @@ mod tests {
 
         use crate::service::NodeService;
 
-        let addr = "127.0.0.1:57391"; // a port no other test uses
+        // A free port from the OS, like the other network tests.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let addr = format!("127.0.0.1:{port}");
         let cfg = ClusterConfig::parse(&format!("[[nodes]]\nid = 1\naddr = \"{addr}\"\n")).unwrap();
         let state = Arc::new(NodeState::new(1, cfg.clone(), Peers::new(&cfg, 1).unwrap()));
         let rules = DirectoryRules::new(Arc::new(MemoryDirectoryStore::new()), cfg.directory);
