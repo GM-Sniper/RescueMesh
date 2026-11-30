@@ -34,6 +34,22 @@
 //! - Every 10 s, one peer in turn: the same exchange (anti-entropy), which also repairs a
 //!   lost last push that no later push would reveal as a gap.
 //!
+//! # D-08c: store-loaded records sync like any other
+//! - A node that loads its copy from the store numbers every loaded record as its own,
+//!   `(self, incarnation, next seq)` in key order, so ordinary `SyncSince` carries them.
+//! - Lowest id loads, the others wait: a rejoining node syncs only from a peer whose copy is
+//!   READY. With none, it waits for a lower-id node that is still STARTING or LOADING (it will
+//!   load for everyone), else loads itself. The state travels in `SyncSinceReply.copy_state`.
+//! - Safety net: a record under a new number whose key the node already holds, identical, is
+//!   not stored again, but its number is recorded (the stream points at the record already
+//!   held), so nothing is resent or seen as a gap. Different contents: a conflict, and the key
+//!   is re-read from the store, which is the referee.
+//! - Closed streams retire: once a later incarnation of the origin exists and every node's
+//!   vector (heard after the stream closed) shows it whole, it leaves the vector and the
+//!   origin's floor moves past it. Its records stay, numbers included, so a node that has not
+//!   got them (one just restarted, with no floor) still receives them.
+//! - The convergence hash covers every record, by key (`requests/<id>`, `resolutions/<id>`).
+//!
 //! # Hooks in other people's code (each marked `// P4 peer-sync hook (D-08)`)
 //! (a) main.rs wraps the S3 store with [`PeerSync::wrap`]: every commit and resolve (Submit,
 //!     dispatcher, Resolve) already goes through the store, so the push sits right after the
@@ -43,7 +59,7 @@
 //! (c) proto: the `PeerSync` service and its messages, new only.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
@@ -87,6 +103,10 @@ const OUTBOX_CAPACITY: usize = 10_000;
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Store fallback: parallel GETs.
 const STORE_READS_AT_ONCE: usize = 32;
+/// D-08c: how often a waiting node asks the lower-id loader whether its copy is ready.
+const LOADER_POLL: Duration = Duration::from_millis(100);
+/// D-08c: the longest a node waits for lower-id loaders in all before loading itself.
+const MAX_LOADER_WAIT: Duration = Duration::from_secs(60);
 
 /// One stream of numbers: `(origin node_id, incarnation)`.
 pub type StreamId = (NodeId, u64);
@@ -139,60 +159,98 @@ struct StreamLog {
     recs: BTreeMap<u64, Arc<Body>>,
 }
 
+/// What this node last heard of a peer's vector (D-08c, for retiring closed streams).
+struct View {
+    at: Instant,
+    vector: HashMap<StreamId, u64>,
+    floors: HashMap<NodeId, u64>,
+}
+
 #[derive(Default)]
 struct Copy {
     streams: BTreeMap<StreamId, StreamLog>,
-    /// Numbered records by store key: what lookups read and what the hash covers.
+    /// Every record by store key, one allocation each: what lookups read and the hash covers.
+    /// A stream's entry for a record already held points at this same allocation.
     by_key: BTreeMap<String, Arc<Body>>,
-    /// Records read from the store by the fallback path. They have no number, so they serve
-    /// lookups only; the numbered copies of them arrive later by anti-entropy.
-    from_store: HashMap<String, Arc<Body>>,
     /// Last seq this node gave out in its current incarnation.
     next_seq: u64,
     /// Two different records under one number or one key. Must stay 0.
     conflicts: u64,
+    /// D-08c safety net: numbers recorded for a record already held under another number.
+    duplicates: u64,
+    /// D-08c safety net: keys whose two versions differed, to re-read from the store.
+    reread: Vec<String>,
+    /// D-08c: per origin, every incarnation below this is retired here.
+    floors: BTreeMap<NodeId, u64>,
+    /// D-08c: when this node first knew each stream was closed.
+    closed_at: HashMap<StreamId, Instant>,
+    /// D-08c: each peer's vector as last heard.
+    views: HashMap<NodeId, View>,
 }
 
 impl Copy {
     /// Adds `n` if its number is new. Returns true if it was.
     fn apply(&mut self, n: &Numbered) -> bool {
-        let log = self.streams.entry(n.stream()).or_default();
-        if let Some(have) = log.recs.get(&n.seq) {
+        if let Some(have) = self.streams.get(&n.stream()).and_then(|l| l.recs.get(&n.seq)) {
             if **have != *n.body {
                 self.conflicts += 1;
                 tracing::warn!(origin = n.origin, incarnation = n.incarnation, seq = n.seq, "peer-sync: two records with one number");
             }
             return false;
         }
-        log.recs.insert(n.seq, n.body.clone());
+        // Merge rule. Plans and resolutions are written once (create-if-absent in the store),
+        // so a key has one value. (Directory entries: keep the higher epoch.)
+        let key = n.body.key();
+        let held = match self.by_key.get(&key) {
+            // D-08c safety net: the same record under a second number (two nodes loaded it
+            // from the store, or a store load met a pushed commit). Not stored again: the
+            // number points at the record already held, so the vector records it.
+            Some(old) if **old == *n.body => {
+                self.duplicates += 1;
+                old.clone()
+            }
+            Some(_) => {
+                self.conflicts += 1;
+                self.reread.push(key.clone());
+                tracing::warn!(%key, "peer-sync: two records with one key; re-reading the store");
+                n.body.clone()
+            }
+            None => {
+                self.by_key.insert(key, n.body.clone());
+                n.body.clone()
+            }
+        };
+        let log = self.streams.entry(n.stream()).or_default();
+        log.recs.insert(n.seq, held);
         while log.recs.contains_key(&(log.contig + 1)) {
             log.contig += 1;
-        }
-        // Merge rule. Plans and resolutions are written once (create-if-absent in the store),
-        // so a key has one value: keep the first. (Directory entries: keep the higher epoch.)
-        match self.by_key.get(&n.body.key()) {
-            Some(old) if **old != *n.body => {
-                self.conflicts += 1;
-                tracing::warn!(key = %n.body.key(), "peer-sync: two records with one key");
-            }
-            Some(_) => {}
-            None => {
-                self.by_key.insert(n.body.key(), n.body.clone());
-            }
         }
         true
     }
 
+    fn floor(&self, origin: NodeId) -> u64 {
+        self.floors.get(&origin).copied().unwrap_or(0)
+    }
+
+    fn retired(&self, (origin, incarnation): StreamId) -> bool {
+        incarnation < self.floor(origin)
+    }
+
     /// `Some(contig)` if `s` holds a record past a gap.
     fn gap(&self, s: StreamId) -> Option<u64> {
+        if self.retired(s) {
+            return None;
+        }
         let log = self.streams.get(&s)?;
         let last = *log.recs.keys().next_back()?;
         (last > log.contig).then_some(log.contig)
     }
 
+    /// The advertised vector: retired streams are left out (the floors cover them).
     fn vector(&self) -> Vec<pb::StreamPosition> {
         self.streams
             .iter()
+            .filter(|(s, _)| !self.retired(**s))
             .map(|(&(origin, incarnation), log)| pb::StreamPosition {
                 origin,
                 incarnation,
@@ -201,18 +259,31 @@ impl Copy {
             .collect()
     }
 
-    /// The records a holder of `have` lacks, at most `max`, in seq order per stream.
-    /// `only_listed`: just the streams named in `have`.
+    fn floors_pb(&self) -> Vec<pb::IncarnationFloor> {
+        self.floors
+            .iter()
+            .map(|(&origin, &below)| pb::IncarnationFloor { origin, below })
+            .collect()
+    }
+
+    /// The records a holder of `have` (and `floors`) lacks, at most `max`, in seq order per
+    /// stream. `only_listed`: just the streams named in `have`. Streams the holder retired are
+    /// skipped; streams only this node retired are still sent to a holder without that floor.
     fn missing_for(
         &self,
         have: &[pb::StreamPosition],
+        floors: &[pb::IncarnationFloor],
         only_listed: bool,
         max: usize,
     ) -> (Vec<pb::SyncedRecord>, bool) {
         let have: HashMap<StreamId, u64> =
             have.iter().map(|p| ((p.origin, p.incarnation), p.seq)).collect();
+        let floors: HashMap<NodeId, u64> = floors.iter().map(|f| (f.origin, f.below)).collect();
         let mut out = Vec::new();
         for (&stream, log) in &self.streams {
+            if stream.1 < floors.get(&stream.0).copied().unwrap_or(0) {
+                continue;
+            }
             let theirs = match have.get(&stream) {
                 Some(&seq) => seq,
                 None if only_listed => continue,
@@ -233,7 +304,81 @@ impl Copy {
         (out, false)
     }
 
-    /// FNV-1a 64 over the numbered records sorted by key: equal copies, equal hash.
+    /// Remembers what `peer` holds, from a full vector it just sent.
+    fn note_view(&mut self, peer: NodeId, have: &[pb::StreamPosition], floors: &[pb::IncarnationFloor]) {
+        self.views.insert(
+            peer,
+            View {
+                at: Instant::now(),
+                vector: have.iter().map(|p| ((p.origin, p.incarnation), p.seq)).collect(),
+                floors: floors.iter().map(|f| (f.origin, f.below)).collect(),
+            },
+        );
+    }
+
+    /// D-08c: retires the closed streams every node holds whole. A stream `(o, i)` is closed
+    /// once a later incarnation of `o` is known: the process that numbered it is gone, so its
+    /// record set is final. It retires when this node holds it with no gap, every peer's view,
+    /// heard *after* this node knew it closed, shows the same position (or a floor past it), and
+    /// every earlier stream of `o` this node holds is retired (floors move in order).
+    /// Returns how many streams it retired.
+    fn retire_closed(&mut self, me: NodeId, my_incarnation: u64, peers: &[NodeId]) -> usize {
+        let now = Instant::now();
+        let mut latest: HashMap<NodeId, u64> = HashMap::new();
+        let mut see = |o: NodeId, i: u64| {
+            let e = latest.entry(o).or_insert(0);
+            *e = (*e).max(i);
+        };
+        see(me, my_incarnation);
+        for &(o, i) in self.streams.keys() {
+            see(o, i);
+        }
+        for v in self.views.values() {
+            for &(o, i) in v.vector.keys() {
+                see(o, i);
+            }
+            for (&o, &below) in &v.floors {
+                see(o, below);
+            }
+        }
+        let closed: Vec<StreamId> = self
+            .streams
+            .keys()
+            .copied()
+            .filter(|&(o, i)| i < latest[&o] && !self.retired((o, i)))
+            .collect();
+        for s in &closed {
+            self.closed_at.entry(*s).or_insert(now);
+        }
+        let mut retired = 0;
+        let mut blocked: HashSet<NodeId> = HashSet::new();
+        // `closed` is in (origin, incarnation) order: each origin's oldest stream first, so a
+        // stream that cannot retire yet blocks the later ones of the same origin.
+        for (o, i) in closed {
+            if blocked.contains(&o) {
+                continue;
+            }
+            let log = &self.streams[&(o, i)];
+            let since = self.closed_at[&(o, i)];
+            let whole = log.recs.keys().next_back().is_none_or(|&last| last == log.contig);
+            let everyone = peers.iter().all(|p| {
+                self.views.get(p).is_some_and(|v| {
+                    v.at > since
+                        && (v.vector.get(&(o, i)) == Some(&log.contig)
+                            || v.floors.get(&o).is_some_and(|&f| f > i))
+                })
+            });
+            if whole && everyone {
+                self.floors.insert(o, i + 1);
+                retired += 1;
+            } else {
+                blocked.insert(o);
+            }
+        }
+        retired
+    }
+
+    /// FNV-1a 64 over every record, sorted by key: equal copies, equal hash.
     fn hash(&self) -> String {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         let mut feed = |bytes: &[u8]| {
@@ -392,6 +537,24 @@ impl Durable {
         }
     }
 
+    /// D-08c safety net: one record as the store holds it (`requests/<id>` or `resolutions/<id>`).
+    pub async fn get_body(&self, key: &str) -> Result<Option<Body>, StateUnavailable> {
+        if let Some(id) = key.strip_prefix("requests/") {
+            Ok(self.get::<RequestRecord>("requests/", id).await?.map(|rec| Body::Plan {
+                request_id: id.to_string(),
+                incident: rec.incident,
+                plan: rec.plan,
+            }))
+        } else if let Some(id) = key.strip_prefix("resolutions/") {
+            Ok(self.get::<ResolutionRecord>("resolutions/", id).await?.map(|rec| Body::Resolution {
+                request_id: rec.request_id,
+                incident_id: rec.incident_id,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Fallback path: every committed plan and resolution in the store.
     pub async fn load_committed(&self) -> Result<Vec<Body>, StateUnavailable> {
         let mut out = Vec::new();
@@ -443,6 +606,30 @@ pub struct Stats {
     pub gap_requests: AtomicU64,
     pub gaps_filled: AtomicU64,
     pub outbox_full: AtomicU64,
+    /// Records sent to peers in `SyncSince` replies and push-backs (D-08c: must go quiet).
+    pub served: AtomicU64,
+    /// D-08c: keys re-read from the store after two versions met.
+    pub rereads: AtomicU64,
+    /// D-08c: closed streams retired from this node's vector.
+    pub retired: AtomicU64,
+}
+
+/// What one `pull` learned from the peer.
+struct Pulled {
+    applied: usize,
+    has: Vec<pb::StreamPosition>,
+    floors: Vec<pb::IncarnationFloor>,
+    state: pb::CopyState,
+}
+
+/// D-08c: a copy that a rejoining node may sync from. A node without D-08c sends no state
+/// (UNSPECIFIED) and keeps the old behaviour: it counts as ready.
+fn is_ready(state: pb::CopyState) -> bool {
+    matches!(state, pb::CopyState::Ready | pb::CopyState::Unspecified)
+}
+
+fn state_of(raw: i32) -> pb::CopyState {
+    pb::CopyState::try_from(raw).unwrap_or(pb::CopyState::Unspecified)
 }
 
 /// Where the copy came from on the last rejoin.
@@ -477,6 +664,9 @@ pub struct PeerSync {
     repairing: Mutex<HashSet<StreamId>>,
     next_peer: AtomicUsize,
     last_rejoin: Mutex<Option<RejoinOutcome>>,
+    /// D-08c: this copy's state (`pb::CopyState`), sent in every `SyncSince` reply. STARTING
+    /// until the first rejoin finishes.
+    state: AtomicU8,
     pub stats: Stats,
     /// Tests only: drop the pushes for which this returns true.
     #[cfg(test)]
@@ -528,6 +718,7 @@ impl PeerSync {
             repairing: Mutex::new(HashSet::new()),
             next_peer: AtomicUsize::new(0),
             last_rejoin: Mutex::new(None),
+            state: AtomicU8::new(pb::CopyState::Starting as u8),
             stats: Stats::default(),
             #[cfg(test)]
             drop_push: Mutex::new(None),
@@ -598,11 +789,55 @@ impl PeerSync {
         self.copy.lock().unwrap().conflicts
     }
 
+    /// D-08c: numbers recorded for records already held under another number.
+    #[allow(dead_code)] // tests
+    pub fn duplicates(&self) -> u64 {
+        self.copy.lock().unwrap().duplicates
+    }
+
+    /// D-08c: lines in the advertised vector (retired streams are not in it).
+    #[allow(dead_code)] // tests
+    pub fn vector_lines(&self) -> usize {
+        self.copy.lock().unwrap().vector().len()
+    }
+
+    /// D-08c: per origin, the incarnations below this are retired here.
+    #[allow(dead_code)] // tests
+    pub fn floors(&self) -> BTreeMap<NodeId, u64> {
+        self.copy.lock().unwrap().floors.clone()
+    }
+
+    pub fn copy_state(&self) -> pb::CopyState {
+        state_of(self.state.load(Ordering::Relaxed) as i32)
+    }
+
+    fn set_state(&self, state: pb::CopyState) {
+        self.state.store(state as u8, Ordering::Relaxed);
+    }
+
+    /// Tests: a node brought up without a rejoin (as if it had found an empty bucket).
+    #[cfg(test)]
+    pub fn mark_ready(&self) {
+        self.set_state(pb::CopyState::Ready);
+    }
+
+    /// Tests: distinct record allocations held, over the key map and every stream. Equal to
+    /// the number of keys when no record is stored twice.
+    #[cfg(test)]
+    pub fn distinct_bodies(&self) -> usize {
+        let c = self.copy.lock().unwrap();
+        let mut seen: HashSet<*const Body> = c.by_key.values().map(Arc::as_ptr).collect();
+        for log in c.streams.values() {
+            seen.extend(log.recs.values().map(Arc::as_ptr));
+        }
+        seen.len()
+    }
+
     /// The plan stored for `request_id`, if the copy has it.
     pub fn lookup_plan(&self, request_id: &str) -> Option<Plan> {
         let c = self.copy.lock().unwrap();
         let key = format!("requests/{request_id}");
-        match c.by_key.get(&key).or_else(|| c.from_store.get(&key)).map(|b| &**b) {
+        match c.by_key.get(&key).map(|b| &**b) {
             Some(Body::Plan { plan, .. }) => Some(plan.clone()),
             _ => None,
         }
@@ -632,7 +867,7 @@ impl PeerSync {
     }
 
     /// Applies records from a peer. Returns how many were new and which streams now have a gap.
-    fn apply_records(&self, records: Vec<pb::SyncedRecord>) -> (usize, Vec<StreamId>) {
+    fn apply_records(self: &Arc<Self>, records: Vec<pb::SyncedRecord>) -> (usize, Vec<StreamId>) {
         let mut c = self.copy.lock().unwrap();
         let mut new = 0;
         let mut touched = HashSet::new();
@@ -648,7 +883,59 @@ impl PeerSync {
             }
         }
         let gaps = touched.into_iter().filter(|&s| c.gap(s).is_some()).collect();
+        let reread = std::mem::take(&mut c.reread);
+        drop(c);
+        self.reread_conflicts(reread);
         (new, gaps)
+    }
+
+    /// D-08c safety net: two versions of one key met. The store is the referee: re-read it.
+    fn reread_conflicts(self: &Arc<Self>, keys: Vec<String>) {
+        for key in keys {
+            self.stats.rereads.fetch_add(1, Ordering::Relaxed);
+            let me = self.clone();
+            tokio::spawn(async move {
+                match me.durable.get_body(&key).await {
+                    Ok(Some(body)) => {
+                        me.copy.lock().unwrap().by_key.insert(key, Arc::new(body));
+                    }
+                    Ok(None) => tracing::warn!(%key, "peer-sync: conflicting key is not in the store"),
+                    Err(why) => tracing::warn!(%key, %why, "peer-sync: re-read failed"),
+                }
+            });
+        }
+    }
+
+    /// D-08c: retires what can be retired, after a peer's vector was heard.
+    fn retire(&self, c: &mut Copy) {
+        let peers: Vec<NodeId> = self.peers.keys().copied().collect();
+        let n = c.retire_closed(self.me, self.incarnation, &peers);
+        if n > 0 {
+            self.stats.retired.fetch_add(n as u64, Ordering::Relaxed);
+            tracing::debug!(retired = n, floors = ?c.floors, "peer-sync: closed streams retired");
+        }
+    }
+
+    /// D-08c: numbers every record loaded from the store as this node's own, in key order.
+    fn number_loaded(self: &Arc<Self>, bodies: Vec<Body>) -> usize {
+        let mut keyed: Vec<(String, Body)> = bodies.into_iter().map(|b| (b.key(), b)).collect();
+        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        let loaded = keyed.len();
+        let mut c = self.copy.lock().unwrap();
+        for (_, body) in keyed {
+            c.next_seq += 1;
+            let n = Numbered {
+                origin: self.me,
+                incarnation: self.incarnation,
+                seq: c.next_seq,
+                body: Arc::new(body),
+            };
+            c.apply(&n);
+        }
+        let reread = std::mem::take(&mut c.reread);
+        drop(c);
+        self.reread_conflicts(reread);
+        loaded
     }
 
     fn vector(&self, only: Option<&[StreamId]>) -> Vec<pb::StreamPosition> {
@@ -682,8 +969,13 @@ impl PeerSync {
             0 => PAGE_RECORDS,
             n => n.min(PAGE_RECORDS),
         };
-        let c = self.copy.lock().unwrap();
-        let (records, more) = c.missing_for(&req.have, req.only_listed, max);
+        let mut c = self.copy.lock().unwrap();
+        if !req.only_listed && self.peers.contains_key(&req.from_node) {
+            c.note_view(req.from_node, &req.have, &req.floors);
+            self.retire(&mut c);
+        }
+        let (records, more) = c.missing_for(&req.have, &req.floors, req.only_listed, max);
+        self.stats.served.fetch_add(records.len() as u64, Ordering::Relaxed);
         pb::SyncSinceReply {
             node_id: self.me,
             records,
@@ -691,17 +983,20 @@ impl PeerSync {
             more,
             copy_hash: c.hash(),
             copy_records: c.by_key.len() as u64,
+            copy_state: self.copy_state() as i32,
+            floors: c.floors_pb(),
         }
     }
 
     /// Asks `peer` for what this copy lacks (all streams, or only `only`), page by page.
-    /// The first page must come within `first_wait`. Returns (records applied, peer's vector).
+    /// The first page must come within `first_wait`. Returns the records applied and what the
+    /// peer said about itself (vector, floors, copy state).
     async fn pull(
         self: &Arc<Self>,
         peer: NodeId,
         only: Option<Vec<StreamId>>,
         first_wait: Duration,
-    ) -> Result<(usize, Vec<pb::StreamPosition>), String> {
+    ) -> Result<Pulled, String> {
         let mut client = self.peers.get(&peer).cloned().ok_or("unknown peer")?;
         let mut applied = 0;
         let mut wait = first_wait;
@@ -714,6 +1009,7 @@ impl PeerSync {
                 have: self.vector(only.as_deref()),
                 only_listed: only.is_some(),
                 max_records: 0,
+                floors: self.copy.lock().unwrap().floors_pb(),
             };
             let reply = timeout(wait, client.sync_since(req))
                 .await
@@ -721,25 +1017,37 @@ impl PeerSync {
                 .map_err(|s| format!("node {peer}: {}", s.message()))?
                 .into_inner();
             let more = reply.more;
+            let state = state_of(reply.copy_state);
             let (new, gaps) = self.apply_records(reply.records);
             applied += new;
+            {
+                let mut c = self.copy.lock().unwrap();
+                c.note_view(peer, &reply.has, &reply.floors);
+                self.retire(&mut c);
+            }
             for stream in gaps {
                 self.repair(stream, peer);
             }
             // `new == 0`: the peer's page held only records past a gap we cannot fill from it.
             if !more || new == 0 {
-                return Ok((applied, reply.has));
+                return Ok(Pulled {
+                    applied,
+                    has: reply.has,
+                    floors: reply.floors,
+                    state,
+                });
             }
             wait = PAGE_TIMEOUT;
         }
     }
 
     /// Sends `peer` the records its vector `has` says it lacks.
-    fn push_back(self: &Arc<Self>, peer: NodeId, has: Vec<pb::StreamPosition>) {
-        let (records, _) = self.copy.lock().unwrap().missing_for(&has, false, usize::MAX);
+    fn push_back(self: &Arc<Self>, peer: NodeId, has: Vec<pb::StreamPosition>, floors: Vec<pb::IncarnationFloor>) {
+        let (records, _) = self.copy.lock().unwrap().missing_for(&has, &floors, false, usize::MAX);
         if records.is_empty() {
             return;
         }
+        self.stats.served.fetch_add(records.len() as u64, Ordering::Relaxed);
         let Some(mut client) = self.peers.get(&peer).cloned() else { return };
         let me = self.me;
         tokio::spawn(async move {
@@ -757,9 +1065,9 @@ impl PeerSync {
 
     /// One anti-entropy exchange with `peer`: pull what we lack, push back what it lacks.
     pub async fn sync_with(self: &Arc<Self>, peer: NodeId) -> Result<usize, String> {
-        let (applied, has) = self.pull(peer, None, PAGE_TIMEOUT).await?;
-        self.push_back(peer, has);
-        Ok(applied)
+        let p = self.pull(peer, None, PAGE_TIMEOUT).await?;
+        self.push_back(peer, p.has, p.floors);
+        Ok(p.applied)
     }
 
     /// Gap repair: ask the sender first, then the other peers, for `stream`.
@@ -787,50 +1095,70 @@ impl PeerSync {
     }
 
     /// Hook (b)'s work: refill the copy before the node is ready. Sends the vector to every
-    /// peer at once and takes the first answer; none within 2 s: loads from the store.
+    /// peer at once and syncs from the first whose copy is READY. None ready (D-08c): if a
+    /// lower-id node is still starting or loading, wait for it to become ready and sync from it;
+    /// otherwise load from the store and number the records as this node's own.
     pub async fn rejoin_sync(self: &Arc<Self>) -> RejoinOutcome {
         let started = Instant::now();
         let held_before = self.numbered_count();
-        let mut calls: FuturesUnordered<_> = self
-            .peers
-            .keys()
-            .map(|&peer| {
-                let me = self.clone();
-                async move { (peer, me.pull(peer, None, REJOIN_PEER_WAIT).await) }
-            })
-            .collect();
-        while let Some((peer, result)) = calls.next().await {
-            match result {
-                Ok((_, has)) => {
-                    drop(calls);
-                    // Every pull applies what it gets, so count the copy's growth, not the
-                    // winner's share.
-                    let applied = self.numbered_count() - held_before;
-                    if self.naive {
-                        let mut c = self.copy.lock().unwrap();
-                        c.next_seq = c.streams.get(&(self.me, 1)).map_or(0, |l| l.contig);
+        self.set_state(pb::CopyState::Starting);
+        let mut waited = Duration::ZERO;
+        loop {
+            let mut calls: FuturesUnordered<_> = self
+                .peers
+                .keys()
+                .map(|&peer| {
+                    let me = self.clone();
+                    async move { (peer, me.pull(peer, None, REJOIN_PEER_WAIT).await) }
+                })
+                .collect();
+            let mut busy_lower: Option<NodeId> = None;
+            while let Some((peer, result)) = calls.next().await {
+                match result {
+                    Ok(p) if is_ready(p.state) => {
+                        drop(calls);
+                        // Every pull applies what it gets, so count the copy's growth, not the
+                        // winner's share.
+                        let applied = self.numbered_count() - held_before;
+                        if self.naive {
+                            let mut c = self.copy.lock().unwrap();
+                            c.next_seq = c.streams.get(&(self.me, 1)).map_or(0, |l| l.contig);
+                        }
+                        self.push_back(peer, p.has, p.floors);
+                        // The others may hold what this peer did not: exchange with them too.
+                        for &other in self.peers.keys().filter(|&&p| p != peer) {
+                            let me = self.clone();
+                            tokio::spawn(async move { me.sync_with(other).await });
+                        }
+                        self.set_state(pb::CopyState::Ready);
+                        return self.finish_rejoin(RejoinSource::Peer(peer), applied, started);
                     }
-                    self.push_back(peer, has);
-                    // The others may hold what this peer did not: exchange with them too.
-                    for &other in self.peers.keys().filter(|&&p| p != peer) {
-                        let me = self.clone();
-                        tokio::spawn(async move { me.sync_with(other).await });
+                    // Answered, but its copy is still being filled (STARTING or LOADING).
+                    Ok(_) if peer < self.me => {
+                        busy_lower = Some(busy_lower.map_or(peer, |b| b.min(peer)));
                     }
-                    return self.finish_rejoin(RejoinSource::Peer(peer), applied, started);
+                    Ok(_) => {}
+                    Err(why) => tracing::debug!(%why, "peer-sync: rejoin peer did not answer"),
                 }
-                Err(why) => tracing::debug!(%why, "peer-sync: rejoin peer did not answer"),
+            }
+            // D-08c: lowest id loads, the others wait for it and then sync from it.
+            match busy_lower {
+                Some(lower) if waited < MAX_LOADER_WAIT => {
+                    let t = Instant::now();
+                    self.wait_until_ready(lower, MAX_LOADER_WAIT - waited).await;
+                    waited += t.elapsed();
+                }
+                _ => break,
             }
         }
-        // No peer answered (or there are none): today's path, from the store.
+        // No ready copy and no lower-id loader: load from the store, numbering every record as
+        // this node's own so it syncs like any other (D-08c).
+        self.set_state(pb::CopyState::Loading);
         loop {
             match self.durable.load_committed().await {
                 Ok(bodies) => {
-                    let n = bodies.len();
-                    let mut c = self.copy.lock().unwrap();
-                    for b in bodies {
-                        c.from_store.insert(b.key(), Arc::new(b));
-                    }
-                    drop(c);
+                    let n = self.number_loaded(bodies);
+                    self.set_state(pb::CopyState::Ready);
                     return self.finish_rejoin(RejoinSource::Store, n, started);
                 }
                 Err(why) => {
@@ -839,6 +1167,29 @@ impl PeerSync {
                 }
             }
         }
+    }
+
+    /// D-08c: asks `peer` every 100 ms whether its copy is ready. False if it stops answering
+    /// or `max` passes first.
+    async fn wait_until_ready(&self, peer: NodeId, max: Duration) -> bool {
+        let Some(mut client) = self.peers.get(&peer).cloned() else { return false };
+        tracing::info!(node = self.me, loader = peer, "peer-sync: waiting for a lower-id node's copy");
+        let end = Instant::now() + max;
+        while Instant::now() < end {
+            let ask = pb::SyncSinceRequest {
+                from_node: self.me,
+                have: vec![],
+                only_listed: true, // just the state, no records
+                max_records: 0,
+                floors: vec![],
+            };
+            match timeout(REJOIN_PEER_WAIT, client.sync_since(ask)).await {
+                Ok(Ok(r)) if is_ready(state_of(r.get_ref().copy_state)) => return true,
+                Ok(Ok(_)) => sleep(LOADER_POLL).await,
+                _ => return false,
+            }
+        }
+        false
     }
 
     fn finish_rejoin(&self, source: RejoinSource, records: usize, started: Instant) -> RejoinOutcome {
@@ -893,13 +1244,6 @@ impl PeerSync {
         self.durable.load_committed().await
     }
 
-    /// Tests: keys served from the store-fallback map.
-    #[cfg(test)]
-    pub fn store_loaded_keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> = self.copy.lock().unwrap().from_store.keys().cloned().collect();
-        keys.sort();
-        keys
-    }
 }
 
 /// One peer's outbox: sends pushes in seq order, batching a backlog. A failed batch is

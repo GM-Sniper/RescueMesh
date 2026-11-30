@@ -30,12 +30,16 @@ async fn main() -> anyhow::Result<()> {
                 have: vec![],
                 only_listed: true,
                 max_records: 0,
+                floors: vec![],
             };
             anyhow::Ok(c.sync_since(req).await?.into_inner())
         };
         match tokio::time::timeout(Duration::from_secs(2), ask).await {
             Ok(Ok(r)) => {
-                println!("node {}  records {:>7}  hash {}", node.id, r.copy_records, r.copy_hash);
+                let state = common::pb::CopyState::try_from(r.copy_state)
+                    .map(|s| s.as_str_name().trim_start_matches("COPY_STATE_").to_string())
+                    .unwrap_or_default();
+                println!("node {}  records {:>7}  hash {}  {state}", node.id, r.copy_records, r.copy_hash);
                 hashes.push(r.copy_hash);
             }
             Ok(Err(e)) => println!("node {}  no answer: {e}", node.id),
