@@ -22,6 +22,8 @@ mod load;
 // BELOW. NOTHING ELSE IN THIS FILE CHANGED. PLEASE KEEP BOTH LINES WHEN YOU MERGE MAIN INTO STEPA/P1.
 mod node_metrics;
 mod peers;
+// P4 peer-sync hook (D-08): peer copies of committed records (peer_sync.rs).
+mod peer_sync;
 // P3: rejoin readiness rule after a mute (Step C).
 mod rejoin;
 // P1: START/END row per Submit, for P6's measurements (Step C).
