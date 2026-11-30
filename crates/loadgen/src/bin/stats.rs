@@ -1,6 +1,12 @@
 //! Summary script (owner: P6): turns a loadgen CSV into a few numbers:
 //! request counts, mean / p50 / p95 / p99 latency, and throughput.
 //!
+//! Phase 1 Fix 1: a request counts as **met** only when it ends with a resource, either in the
+//! first answer or later from the nodes' pending queue (the CSV's `final` column). An empty plan
+//! ("no resource yet") is not a success. Latency and throughput use met requests only, and the
+//! latency of one that waited in the queue is its whole time to a resource (answer + wait).
+//! CSVs from before the fix (no `final` column): met = ok with a resource, as an empty plan was final then.
+//!
 //! Run:
 //!   cargo run -p loadgen --bin stats -- results/run-123.csv
 //!   cargo run -p loadgen --bin stats -- results/a.csv results/b.csv   (several runs, one after another)
@@ -28,9 +34,15 @@ struct Summary {
     timeout: u64,                    // status = timeout
     error: u64,                      // status = error
     has_assigned: bool,              // does this CSV have the `assigned` column? (older ones don't)
-    unassigned: u64,                 // ok rows whose plan was empty (nothing was free)
+    unassigned: u64,                 // ok rows whose first plan was empty (nothing was free)
+    has_final: bool,                 // does this CSV have the `final` column? (Phase 1 Fix 1 onwards)
+    met: u64,                        // got a resource in the end: the requests really served
+    assigned_later: u64,             // first "no resource yet", got a plan later from the queue
+    gave_up: u64,                    // first "no resource yet", cancelled after waiting
+    still_queued: u64,               // first "no resource yet", never asked about again (end unknown)
+    queue_waits_ms: Vec<u64>,        // how long assigned_later requests waited in the queue, sorted
     by_node: BTreeMap<String, u64>,  // ok rows per executor_node
-    latencies_us: Vec<u64>,          // latencies of ok rows only, sorted fastest first
+    latencies_us: Vec<u64>,          // time to a resource of met rows only, sorted fastest first
     duration_s: f64,                 // first request sent -> last reply received
     first_send_us: Option<u64>,      // earliest send time seen so far (unix µs)
     last_reply_us: u64,              // latest reply time seen so far (send time + latency)
@@ -45,35 +57,71 @@ struct Rec<'a> {
     status: &'a str,  // "ok", "timeout" or "error" (checked before a Rec is built)
     node: &'a str,    // executor_node
     client: &'a str,  // client_id
-    unassigned: bool, // assigned = false: the plan was empty
+    unassigned: bool, // assigned = false: the first plan was empty
+    final_: Option<&'a str>, // the `final` column, if the CSV has it
+    queue_wait_ms: Option<u64>, // the `queue_wait_ms` column, if filled in
+}
+
+impl Rec<'_> {
+    /// Got a resource in the end. With a `final` column: assigned or assigned_later.
+    /// Without one (older CSVs): ok with a non-empty plan, since an empty plan was final then.
+    fn met(&self) -> bool {
+        match self.final_ {
+            Some(f) => matches!(f, "assigned" | "assigned_later"),
+            None => self.status == "ok" && !self.unassigned,
+        }
+    }
+
+    /// Time from sending to having a resource: the answer's latency, plus the queue wait for
+    /// a request that got its resource later.
+    fn time_to_resource_us(&self) -> u64 {
+        let waited = if self.final_ == Some("assigned_later") { self.queue_wait_ms.unwrap_or(0) } else { 0 };
+        self.latency_us + waited * 1000
+    }
 }
 
 impl Summary {
     /// Counts one row.
     fn add(&mut self, r: &Rec) {
         self.total += 1;
-        // Run duration: from the first request sent to the last reply received (send time + its latency).
+        // Run duration: from the first request sent to the last answer (send time + its time to a
+        // resource, which includes the queue wait for a request served later).
         let sent_us = r.ts_ms * 1000;
         self.first_send_us = Some(self.first_send_us.map_or(sent_us, |first| first.min(sent_us)));
-        self.last_reply_us = self.last_reply_us.max(sent_us + r.latency_us);
+        self.last_reply_us = self.last_reply_us.max(sent_us + r.time_to_resource_us());
         self.clients.insert(r.client.to_string());
         match r.status {
             "ok" => {
                 self.ok += 1;
-                self.latencies_us.push(r.latency_us); // only successful requests count toward latency
                 *self.by_node.entry(r.node.to_string()).or_default() += 1; // which node answered
             }
             "timeout" => self.timeout += 1,
             _ => self.error += 1, // the only other status summarize() lets through
         }
         if r.unassigned {
-            self.unassigned += 1; // the node planned but nothing was free
+            self.unassigned += 1; // the node planned but nothing was free (at first)
+        }
+        if r.met() {
+            self.met += 1;
+            self.latencies_us.push(r.time_to_resource_us()); // only met requests count toward latency
+        }
+        match r.final_ {
+            Some("assigned_later") => {
+                self.assigned_later += 1;
+                if let Some(w) = r.queue_wait_ms {
+                    self.queue_waits_ms.push(w);
+                }
+            }
+            Some("gave_up") => self.gave_up += 1,
+            Some("queued") => self.still_queued += 1,
+            _ => {}
         }
     }
 
     /// Called once every row has been added: sorts latencies and works out the duration.
     fn finish(&mut self) {
         self.latencies_us.sort_unstable(); // percentiles need the values in order
+        self.queue_waits_ms.sort_unstable();
         if let Some(first) = self.first_send_us {
             self.duration_s = (self.last_reply_us - first) as f64 / 1_000_000.0; // microseconds -> seconds
         }
@@ -106,8 +154,10 @@ fn summarize(text: &str) -> anyhow::Result<Summary> {
     let i_client = column("client_id")?;
     let i_assigned = header.iter().position(|c| *c == "assigned"); // optional: added Oct 21
     let i_stage = header.iter().position(|c| *c == "stage"); // optional: ramp runs, added Oct 26
+    let i_final = header.iter().position(|c| *c == "final"); // optional: Phase 1 Fix 1
+    let i_wait = header.iter().position(|c| *c == "queue_wait_ms"); // optional: Phase 1 Fix 1
 
-    let mut s = Summary { has_assigned: i_assigned.is_some(), ..Default::default() };
+    let mut s = Summary { has_assigned: i_assigned.is_some(), has_final: i_final.is_some(), ..Default::default() };
 
     for (n, line) in lines.enumerate() {
         if line.trim().is_empty() {
@@ -128,11 +178,27 @@ fn summarize(text: &str) -> anyhow::Result<Summary> {
             node: field(i_node)?,
             client: field(i_client)?,
             unassigned: i_assigned.is_some_and(|i| fields.get(i) == Some(&"false")),
+            final_: match i_final {
+                Some(i) => {
+                    let f = field(i)?;
+                    if !matches!(f, "assigned" | "assigned_later" | "gave_up" | "queued" | "none") {
+                        bail!("line {line_no}: unknown final `{f}`");
+                    }
+                    Some(f)
+                }
+                None => None,
+            },
+            queue_wait_ms: match i_wait.and_then(|i| fields.get(i)).filter(|v| !v.is_empty()) {
+                Some(v) => Some(v.parse().with_context(|| format!("line {line_no}: bad queue_wait_ms"))?),
+                None => None,
+            },
         };
         s.add(&rec); // the whole run
         if let Some(i) = i_stage {
             let stage: u32 = field(i)?.parse().with_context(|| format!("line {line_no}: bad stage"))?;
-            s.stages.entry(stage).or_default().add(&rec); // and its stage
+            let st = s.stages.entry(stage).or_default();
+            st.has_final = s.has_final;
+            st.add(&rec); // and its stage
         }
     }
 
@@ -143,16 +209,38 @@ fn summarize(text: &str) -> anyhow::Result<Summary> {
 /// Prints the summary in a form you can paste into the report.
 fn print_summary(s: &Summary) {
     println!("requests:    {}  ({} ok, {} timeout, {} error)", s.total, s.ok, s.timeout, s.error);
-    if s.has_assigned {
-        println!("assigned:    {} got a resource, {} got nothing (empty plan)", s.ok - s.unassigned, s.unassigned);
+    if s.has_final {
+        println!(
+            "met:         {} of {} got a resource ({} at once, {} after waiting in the queue)",
+            s.met,
+            s.total,
+            s.met - s.assigned_later,
+            s.assigned_later
+        );
+        println!(
+            "queued:      {} first got \"no resource yet\": {} got one later, {} gave up waiting, {} never asked again",
+            s.unassigned, s.assigned_later, s.gave_up, s.still_queued
+        );
+        if !s.queue_waits_ms.is_empty() {
+            let w = &s.queue_waits_ms;
+            println!(
+                "queue wait:  mean {:.0} ms, p50 {} ms, p95 {} ms, max {} ms (requests that got a resource later)",
+                mean(w),
+                percentile(w, 50.0),
+                percentile(w, 95.0),
+                w[w.len() - 1]
+            );
+        }
+    } else if s.has_assigned {
+        println!("met:         {} got a resource, {} got nothing (empty plan)", s.met, s.unassigned);
     }
 
     if s.latencies_us.is_empty() {
-        println!("latency:     n/a (no ok requests)");
-        return; // nothing else makes sense without successful requests
+        println!("latency:     n/a (no met requests)");
+        return; // nothing else makes sense without requests that got a resource
     }
     let lat = &s.latencies_us;
-    println!("latency (ok requests only):");
+    println!("time to a resource (met requests only; includes the queue wait):");
     println!("  mean       {}", ms(mean(lat)));
     println!("  p50        {}", ms(percentile(lat, 50.0) as f64)); // typical request
     println!("  p95        {}", ms(percentile(lat, 95.0) as f64)); // slow tail: only 5% were slower
@@ -160,7 +248,12 @@ fn print_summary(s: &Summary) {
     println!("  min / max  {} / {}", ms(lat[0] as f64), ms(lat[lat.len() - 1] as f64));
 
     if s.duration_s > 0.0 {
-        println!("throughput:  {:.1} ok requests/s over {:.2} s", s.ok as f64 / s.duration_s, s.duration_s);
+        println!(
+            "throughput:  {:.1} met requests/s ({:.1} ok answers/s) over {:.2} s",
+            s.met as f64 / s.duration_s,
+            s.ok as f64 / s.duration_s,
+            s.duration_s
+        );
     }
     let nodes: Vec<String> = s.by_node.iter().map(|(node, count)| format!("node {node}: {count}")).collect();
     println!("by node:     {}", nodes.join(", "));
@@ -172,16 +265,16 @@ fn print_summary(s: &Summary) {
 
 /// One line per ramp stage, so the effect of adding clients is visible at a glance.
 fn print_stages(stages: &BTreeMap<u32, Summary>) {
-    println!("per stage (latency of ok requests):");
-    println!("  {:>5}  {:>7}  {:>8}  {:>6}  {:>9}  {:>9}  {:>9}  {:>9}  {:>8}", "stage", "clients", "requests", "ok", "mean", "p50", "p95", "p99", "ok/s");
+    println!("per stage (time to a resource of met requests):");
+    println!("  {:>5}  {:>7}  {:>8}  {:>6}  {:>9}  {:>9}  {:>9}  {:>9}  {:>8}", "stage", "clients", "requests", "met", "mean", "p50", "p95", "p99", "met/s");
     for (stage, st) in stages {
         let lat = &st.latencies_us;
-        let pct = |p: f64| if lat.is_empty() { "-".to_string() } else { ms(percentile(lat, p) as f64) }; // "-" if nothing succeeded
+        let pct = |p: f64| if lat.is_empty() { "-".to_string() } else { ms(percentile(lat, p) as f64) }; // "-" if nothing was met
         let mean_ms = if lat.is_empty() { "-".to_string() } else { ms(mean(lat)) };
-        let ok_per_s = if st.duration_s > 0.0 { st.ok as f64 / st.duration_s } else { 0.0 };
+        let met_per_s = if st.duration_s > 0.0 { st.met as f64 / st.duration_s } else { 0.0 };
         println!(
             "  {:>5}  {:>7}  {:>8}  {:>6}  {:>9}  {:>9}  {:>9}  {:>9}  {:>8.1}",
-            stage, st.clients.len(), st.total, st.ok, mean_ms, pct(50.0), pct(95.0), pct(99.0), ok_per_s
+            stage, st.clients.len(), st.total, st.met, mean_ms, pct(50.0), pct(95.0), pct(99.0), met_per_s
         );
     }
 }
@@ -230,7 +323,33 @@ mod tests {
                    t,1001,3,c,300,,error,\n";
         let s = summarize(csv).unwrap();
         assert_eq!((s.ok, s.timeout, s.error, s.unassigned), (1, 1, 1, 1));
-        assert_eq!(s.latencies_us, vec![2000]); // the 5 s timeout doesn't distort the latency numbers
+        assert_eq!(s.met, 0); // the ok row got an empty plan: answered, but nobody was helped
+        assert!(s.latencies_us.is_empty()); // neither the empty plan nor the 5 s timeout is timed
+    }
+
+    /// Phase 1 Fix 1: "no resource yet" is not a success. A request is met only when it ends
+    /// with a resource, and one served from the queue is timed until it got its resource.
+    #[test]
+    fn queued_requests_count_as_met_only_once_they_get_a_resource() {
+        let csv = "run_id,timestamp,client_id,request_id,latency_us,executor_node,status,assigned,stage,attempts,no_plan_replies,outcome,final,queue_wait_ms\n\
+                   t,1000,1,a,2000,1,ok,true,1,1,0,committed,assigned,\n\
+                   t,1000,2,b,3000,1,ok,false,1,1,0,committed,assigned_later,4000\n\
+                   t,1001,3,c,3000,2,ok,false,1,1,0,committed,gave_up,30000\n\
+                   t,1001,4,d,3000,2,ok,false,1,1,0,committed,queued,\n\
+                   t,1002,5,e,6000000,,timeout,,1,3,0,failed,none,\n";
+        let s = summarize(csv).unwrap();
+        assert_eq!((s.total, s.ok, s.timeout, s.unassigned), (5, 4, 1, 3));
+        assert_eq!(s.met, 2); // a (at once) and b (later); c gave up, d's end is unknown, e failed
+        assert_eq!((s.assigned_later, s.gave_up, s.still_queued), (1, 1, 1));
+        assert_eq!(s.queue_waits_ms, vec![4000]); // only requests that got a resource later
+        assert_eq!(s.latencies_us, vec![2000, 4_003_000]); // b: 3 ms answer + 4 s in the queue
+    }
+
+    #[test]
+    fn an_unknown_final_value_is_rejected() {
+        let csv = "run_id,timestamp,client_id,request_id,latency_us,executor_node,status,assigned,final\n\
+                   t,1000,1,a,2000,1,ok,true,maybe\n";
+        assert!(summarize(csv).is_err());
     }
 
     #[test]
@@ -247,6 +366,7 @@ mod tests {
         let (one, two) = (&s.stages[&1], &s.stages[&2]);
         assert_eq!((one.clients.len(), one.total, one.ok), (1, 2, 2)); // stage 1: 1 client, 2 requests
         assert_eq!((two.clients.len(), two.total, two.ok, two.timeout), (2, 3, 2, 1)); // stage 2: 2 clients
-        assert_eq!(two.latencies_us, vec![3000, 5000]); // per-stage latency, timeout left out
+        assert_eq!(two.met, 1); // d got an empty plan: answered ok, but not met
+        assert_eq!(two.latencies_us, vec![3000]); // per-stage latency of met requests only
     }
 }

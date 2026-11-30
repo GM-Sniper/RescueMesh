@@ -328,3 +328,7 @@ Code: `crates/node/src/fault_round.rs`; hooks in `election.rs` (`bid_for`, `on_p
 | Unchanged: seeded gap 10-30 s and duration 2-20 s, `busy_until`, the gap restarts when anyone is down, same seed = same sequence | | Same safety rules as before; tests kept and updated (12 tests, incl. 3 real nodes never two silent at once) |
 
 Fault rounds appear in `logs/elections-node*.csv` with `request_id = fault-<round>` and the three seeded scores in `bids`. P6: filter them out of request-election statistics (`request_id` starting with `fault-`).
+
+## P6: Counting "met" requests and leaving out fault rounds (Phase 1 Fixes 1 and 3, Nov 30)
+
+Fix 1: a request now counts as **met** only when it ends with a resource, at once or later from P1's pending queue. loadgen writes a queued request's row when its follow-up ends, with two new CSV columns: `final` (assigned, assigned_later, gave_up, queued or none) and `queue_wait_ms`. `stats` reports met requests, the queue wait (mean / p50 / p95 / max), and time to a resource and throughput of met requests only. Older CSVs still read (met = ok with a resource). Fix 3: `elections` leaves out the injector's `fault-<round>` elections.
