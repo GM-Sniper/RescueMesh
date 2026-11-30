@@ -77,11 +77,11 @@ Order and release logic: **same intent as memory, and correct**. Ordering matter
 
 Differences from the in-memory store:
 
-**S3-1 (gap, failing test).** The half-lease check runs before two more gateway calls. The commit gives up only if `elapsed > lease/2` **after the last claim** (`:626`). After that check it still makes two calls before the commit point: `incident_is_resolved` (`:636`, a GET) and the `requests/<id>` PUT (`:656`). Each is allowed `request_timeout_ms`, and the wait for one of the `MAX_INFLIGHT_CALLS` slots is not covered by any timeout. With the defaults (lease 10,000 ms, timeout 2,500 ms), and with the smallest lease the config check accepts (`lease_ms = 4 × request_timeout_ms`, `config.rs:191`), the record can land **at exactly the lease**. There is no margin for slot waits or the clock offset between machines, and expiry compares wall clocks across machines.
+**S3-1 (gap; fixed by D-13, see section 5).** The half-lease check runs before two more gateway calls. The commit gives up only if `elapsed > lease/2` **after the last claim** (`:626`). After that check it still makes two calls before the commit point: `incident_is_resolved` (`:636`, a GET) and the `requests/<id>` PUT (`:656`). Each is allowed `request_timeout_ms`, and the wait for one of the `MAX_INFLIGHT_CALLS` slots is not covered by any timeout. With the defaults (lease 10,000 ms, timeout 2,500 ms), and with the smallest lease the config check accepts (`lease_ms = 4 × request_timeout_ms`, `config.rs:191`), the record can land **at exactly the lease**. There is no margin for slot waits or the clock offset between machines, and expiry compares wall clocks across machines.
 
 The consequence: if the claims expire before the PUT lands, another request's `claim()` sees `Expired`, and `committed_with` finds no record yet, so it takes the claim over. The sweeper may also delete it. Then our record lands, and **two stored plans name the same resource**, while our plan no longer holds all its claims. Our `confirm` fails its `If-Match` silently. That is both a double booking and a partial commit. It needs a gateway stall of about 5 s across those two calls, so it is rare, but the comment in `config.rs:189` ("the commit gives up if half the lease passes before the record is written") does not hold.
 
-Failing test: `f4_check::s3_claims_cannot_expire_before_the_commit_point`. It checks the config arithmetic offline and is `#[ignore]`d so the suite stays green. Run it with `cargo test -p node f4_check -- --ignored`. Today it fails with: `lease 10000 ms, timeout 2500 ms: the record can land 10000 ms after the first claim`. Not fixed. Fix directions to discuss: move the deadline check to just before the PUT, and require `elapsed + request_timeout < lease − margin`; or count the slot wait inside the timeout; or tighten the config rule.
+The first version of this check pinned the gap with an offline test of the config arithmetic. Section 5 replaces it with a fault-injected test and describes the fix.
 
 **S3-2.** Release is best effort. `release()` is a `DELETE If-Match`; a failure is only logged (`:504`), and the claim then holds the resource until its lease ends (10 s) plus the next sweep (every 5 s). This is a **temporary** leak, never a permanent one. Memory never leaks.
 
@@ -92,6 +92,51 @@ Failing test: `f4_check::s3_claims_cannot_expire_before_the_commit_point`. It ch
 **S3-5.** Which resource is reported: S3 reports the lowest contested id (sorted); memory reports the first in plan order. Log-only.
 
 **S3-6.** A record PUT that times out keeps its claims on purpose (`:695`): if the PUT landed, they are right; if not, they expire. Same reasoning as S3-2.
+
+## 5. Before and after D-13 (S3-1)
+
+### The bug (before)
+The lease decided correctness. A holder's claims protected its resources only until `expires_at_ms`. A taker treated an expired claim as free once `requests/<holder>` was absent. Nothing stopped the holder from writing `requests/<holder>` a moment later, so a holder stalled at its commit write (gateway stall, GC pause, mute) could commit a plan whose resource another request had just taken. The "half the lease left" guard ran before two more gateway calls, so it narrowed this window but never closed it.
+
+**Reproduced** with the in-process fake gateway (`crates/node/src/fake_s3.rs`, which runs `S3Store`'s real HTTP code). In `holder_stalled_past_its_lease_never_shares_a_resource_1000_runs`, holder A claims R1, R2 and is parked at its `requests/` write past its lease. Then B commits {R2, R3}, and then A's write lands. **On the old code: 1000 of 1000 runs failed, 2000 violations.** In every run, R2 was in both committed plans, and A's plan named R2 while R2's claim named B.
+
+### The fix (D-13)
+- **Attempts.** Every `commit` call is one attempt with a random `attempt_id` (UUID v4). Claims record `(request_id, attempt_id)`.
+- **Decision record** `decisions/<request_id>/<attempt_id>`, created with `If-None-Match: *`. `COMMITTED` holds the incident and plan. `ABORTED` holds who aborted it (`by_request`, `by_attempt`), the wanted `resource_id`, a reason, and the aborter's clock (for logs only).
+- **Commit path.** Claim in lowest-id order (unchanged), then create the decision as `COMMITTED`: **this is the commit point**. Then write `requests/<request_id>` as before. On a 412 (the record says `ABORTED`), release this attempt's claims and return `ResourceTaken`, so the handler's existing replan loop retries as a new attempt.
+- **Takeover of an expired claim.** First create the holder attempt's decision as `ABORTED`. If that succeeds, swap the claim with `If-Match` on its ETag (as before). If it gets 412 and the record says `COMMITTED`, the resource is held: leave it, and write `requests/<holder>` from the record if it is missing. Before any of this, a taker checks `requests/<holder>`: an answer is final, so a claim of any *other* attempt of that request, or one its plan does not use, is free.
+- **Time.** The lease only decides *when* another request may try to abort the holder. The half-lease guard is **removed**: a slow attempt is safe, because if it was aborted meanwhile, its `COMMITTED` create fails. A claim of an earlier attempt of the *same* request may be settled at once, so a client retry after a crash still does not wait for the lease.
+- **Lookup and retry** are unchanged: `requests/<request_id>` has the same key and still holds the plan (plus an `attempt_id` field that older readers ignore). `retry_and_lookup_return_the_stored_plan_as_before` checks this, and checks that a retry starts no attempt.
+- **ETags.** SeaweedFS ETags are content hashes, so `If-Match` is only safe if no two writes of a key have identical bytes. A claim body carries a fresh `attempt_id` and an expiry time, and decision records are only ever created, never swapped. Note: the fake gateway uses counter ETags, so it would not catch an ABA on identical bytes.
+
+### Crash after `COMMITTED`, before `requests/<request_id>`
+The attempt is committed, because the decision record is durable and holds the incident and plan. The answer is written by whoever meets it first, always create-if-absent, so it is written at most once:
+1. a takeover that hits one of its claims: the abort gets 412 `COMMITTED`, so it rolls forward and leaves the resource alone;
+2. a client retry of the same request that plans an overlapping resource: it settles the old attempt's claim, finds `COMMITTED`, rolls forward and returns `AlreadyCommitted` with the **original** plan;
+3. the sweeper (every 5 s), via `sweep_decisions`: any request with a `COMMITTED` decision and no `requests/` record is rolled forward.
+
+If the retry plans *different* resources (the snapshot shows the old claims as taken) and answers first, the old `COMMITTED` attempt is simply superseded: its claims name an attempt that is not the answer, so they are free and the sweeper removes them.
+
+### Garbage
+- **Decision records of answered requests:** the sweeper deletes every attempt's record except the winner's at once. It deletes the winner's once none of its claims is unconfirmed. Until then, a taker that read an old, unconfirmed claim could otherwise abort a committed attempt; after confirmation, its stale `If-Match` fails.
+- **`ABORTED` records of requests with no answer** are kept: deleting one would let a stalled attempt write `COMMITTED` later. There is one per takeover, and takeovers only follow a crash or a stall. The bucket is reset between runs. If this ever grows, the rule to add is "delete once `requests/<id>` exists" (already done) or an explicit "request abandoned" marker; never a time limit.
+- **Claims of aborted attempts:** freed like any free claim, by a takeover or by the sweeper after their lease (which still only schedules the check).
+
+### Tests (after)
+All run against the fake gateway, with no Docker, 1,000 runs each, and the same invariant check after every run: no resource in two stored plans, and every resource of a stored plan has a claim for that incident.
+
+| Test | What is injected | Result |
+|---|---|---|
+| `holder_stalled_past_its_lease_never_shares_a_resource_1000_runs` | A parked at its `requests/` write past its lease; B wants R2 | **0 violations** (old code: 2000). B got `ResourceTaken` on R2 1000/1000 and rolled A forward 1000/1000; A `Committed` |
+| `commit_and_abort_race_on_one_record_both_orders_1000_runs` | A's `COMMITTED` and B's `ABORTED` both parked on the same key; released in each order | **0 violations**. A first: A committed, B refused R2. B first: A refused, gave R1 back, B committed |
+| `crash_after_committed_before_the_answer_is_finished_not_lost_1000_runs` | A's `requests/` write fails after `COMMITTED`; recovery by takeover / same-request retry / sweeper | **0 violations**. The answer is A's original plan in all 1000; the retry gets `AlreadyCommitted(original)` |
+| `racing_requests_with_instant_lease_expiry_never_double_book_1000_runs` | 1 ms lease, 6 requests (1-3 resources each) on 5 resources and 3 nodes | **0 violations** in 6000 commits (2378 `Committed`, 3622 gave up after 5 `ResourceTaken`). Every `Committed` found its own plan stored |
+| `retry_and_lookup_return_the_stored_plan_as_before` | retry on another node with a different plan | stored plan returned; no new attempt or claim |
+| `sweeper_collects_decisions_of_answered_requests_only` | an aborted attempt, then its request answered | only the `ABORTED` record of the unanswered request stays; after it is answered, `decisions/` is empty |
+
+Full suite: `cargo test --workspace` is green (node: 185 passed, 13 ignored; the ignored ones are the existing live-gateway tests). The 13 live tests were updated to the new `claim()` signature but **not run**, because Docker is in use. The D-13 tests take about 2 minutes in debug.
+
+Test-infrastructure note: the first 1,000-run attempt ran Windows out of local ports (about 13,800 sockets in TIME_WAIT), because every store opened fresh connections. Stores in tests now share one HTTP client per fake gateway (`S3Store::connect_with`).
 
 ## 4. Side observation
 
