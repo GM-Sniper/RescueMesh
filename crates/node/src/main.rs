@@ -36,6 +36,14 @@ mod s3_store;
 // One INFO line every 5 s with what the node did (activity.rs).
 mod activity;
 mod dispatch;
+// P1, Phase 2: Discovery/Presence directory rules and the in-memory store, its gRPC
+// service and its CSV log. Not served yet: wiring it into main is the next step (then these allows go).
+#[allow(dead_code)]
+mod directory;
+#[allow(dead_code)]
+mod directory_log;
+#[allow(dead_code)]
+mod directory_service;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

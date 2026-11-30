@@ -1,0 +1,748 @@
+//! Discovery/Presence directory (P1, Phase 2): the rules behind the proto's `Directory` service.
+//!
+//! Three layers, so the storage can change without touching the rules:
+//!
+//! * [`DirectoryStore`]: storage only (get / version-checked put / list registrations; add / list /
+//!   delete notes). [`MemoryDirectoryStore`] is the in-memory stand-in. P4's SeaweedFS version
+//!   implements the same trait (version-checked put = S3 `If-Match` / `If-None-Match`).
+//! * [`DirectoryRules`]: the Phase 2 Contract's rules, written once for any store: epoch order,
+//!   expiry, query filters and order, suspects, note lifetime and cap.
+//! * The gRPC service (next step) is a thin layer that calls the rules.
+//!
+//! Consistency across the 3 nodes (in-memory store): each node has its own table. Calls that
+//! change state are sent by the client to all three nodes (as Submit in Phase 1), so the tables
+//! receive the same updates without any node-to-node traffic (the professor's scope note).
+//! Limit: a node that was muted or restarted missed the updates of that time until the client
+//! registers again. The SeaweedFS store does not have this limit (one shared table).
+//!
+//! Every call is safe to repeat, so no request_id table is kept: Register follows the epoch,
+//! LeaveNote is create-if-absent on note_id, AckNotes deletes what is there.
+//! Times are the node's clock in unix ms, passed in as `now_ms` so tests control the clock.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use common::config::{ClientIdentity, DirectoryConfig, FIRST_CLIENT_ID};
+use common::conversions::zone_from_pb;
+use common::domain::Zone;
+use common::{ClientId, pb};
+
+/// A stored registration's version: changes on every write, so a put can say
+/// "only if nobody wrote since I read it".
+pub type Version = u64;
+
+/// Why a directory call failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectoryError {
+    /// The request breaks a rule (bad id, zone, address, ...). Retrying the same request cannot help.
+    Invalid(String),
+    /// The storage could not be reached, or the entry kept changing. A retry may succeed.
+    Unavailable(String),
+}
+
+/// Storage for the directory. Holds data only; every rule is in [`DirectoryRules`].
+#[async_trait]
+pub trait DirectoryStore: Send + Sync {
+    /// The client's registration and its current version, if any.
+    async fn get(
+        &self,
+        client_id: ClientId,
+    ) -> Result<Option<(pb::Registration, Version)>, DirectoryError>;
+
+    /// Writes `reg` only if the stored version is still `expected` (`None` = only if there is no
+    /// entry yet). Returns false, writing nothing, if someone else wrote in between.
+    async fn put(
+        &self,
+        reg: pb::Registration,
+        expected: Option<Version>,
+    ) -> Result<bool, DirectoryError>;
+
+    /// Every stored registration, expired ones included (the rules filter them).
+    async fn list(&self) -> Result<Vec<pb::Registration>, DirectoryError>;
+
+    /// Stores `note` unless a note with the same (to, note_id) exists. Returns false if it existed.
+    async fn add_note(&self, note: pb::Note) -> Result<bool, DirectoryError>;
+
+    /// Every stored note for `client_id`, expired ones included.
+    async fn notes_for(&self, client_id: ClientId) -> Result<Vec<pb::Note>, DirectoryError>;
+
+    /// Deletes one note. Deleting a note that is not there is fine.
+    async fn delete_note(&self, client_id: ClientId, note_id: &str) -> Result<(), DirectoryError>;
+}
+
+/// The in-memory stand-in: one table per node, gone on restart.
+#[derive(Default)]
+pub struct MemoryDirectoryStore {
+    inner: Mutex<MemoryInner>,
+}
+
+#[derive(Default)]
+struct MemoryInner {
+    registrations: HashMap<ClientId, (pb::Registration, Version)>,
+    notes: HashMap<ClientId, HashMap<String, pb::Note>>, // recipient -> note_id -> note
+    last_version: Version,
+}
+
+impl MemoryDirectoryStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl DirectoryStore for MemoryDirectoryStore {
+    async fn get(
+        &self,
+        client_id: ClientId,
+    ) -> Result<Option<(pb::Registration, Version)>, DirectoryError> {
+        Ok(self.inner.lock().unwrap().registrations.get(&client_id).cloned())
+    }
+
+    async fn put(
+        &self,
+        reg: pb::Registration,
+        expected: Option<Version>,
+    ) -> Result<bool, DirectoryError> {
+        let mut inner = self.inner.lock().unwrap();
+        let current = inner.registrations.get(&reg.client_id).map(|(_, v)| *v);
+        if current != expected {
+            return Ok(false); // someone wrote in between: the caller reads again
+        }
+        inner.last_version += 1;
+        let version = inner.last_version;
+        inner.registrations.insert(reg.client_id, (reg, version));
+        Ok(true)
+    }
+
+    async fn list(&self) -> Result<Vec<pb::Registration>, DirectoryError> {
+        let inner = self.inner.lock().unwrap();
+        Ok(inner.registrations.values().map(|(r, _)| r.clone()).collect())
+    }
+
+    async fn add_note(&self, note: pb::Note) -> Result<bool, DirectoryError> {
+        let mut inner = self.inner.lock().unwrap();
+        let mine = inner.notes.entry(note.to).or_default();
+        if mine.contains_key(&note.note_id) {
+            return Ok(false);
+        }
+        mine.insert(note.note_id.clone(), note);
+        Ok(true)
+    }
+
+    async fn notes_for(&self, client_id: ClientId) -> Result<Vec<pb::Note>, DirectoryError> {
+        let inner = self.inner.lock().unwrap();
+        Ok(inner
+            .notes
+            .get(&client_id)
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default())
+    }
+
+    async fn delete_note(&self, client_id: ClientId, note_id: &str) -> Result<(), DirectoryError> {
+        if let Some(mine) = self.inner.lock().unwrap().notes.get_mut(&client_id) {
+            mine.remove(note_id);
+        }
+        Ok(())
+    }
+}
+
+/// What a call did. Goes into the node's directory log, so convergence can be measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Register: first entry for this client.
+    Created,
+    /// Register: a higher epoch replaced the entry (restart, zone move, offer change).
+    Replaced,
+    /// Register: same epoch (a retry); only the expiry moved.
+    Refreshed,
+    /// Register: a lower epoch (an old, delayed message); nothing changed.
+    IgnoredOlder,
+    /// ReportSuspect: the target is now marked.
+    Marked,
+    /// ReportSuspect: the target was already marked; nothing changed.
+    AlreadySuspect,
+    /// ReportSuspect: no live entry for the target; nothing changed.
+    UnknownTarget,
+    /// LeaveNote: stored.
+    NoteAdded,
+    /// LeaveNote: the same note_id was already there (a retry); nothing changed.
+    NoteDuplicate,
+    /// AckNotes: the listed notes are gone.
+    Acked,
+}
+
+impl Outcome {
+    /// The word written in the log.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Outcome::Created => "created",
+            Outcome::Replaced => "replaced",
+            Outcome::Refreshed => "refreshed",
+            Outcome::IgnoredOlder => "ignored_older",
+            Outcome::Marked => "marked",
+            Outcome::AlreadySuspect => "already_suspect",
+            Outcome::UnknownTarget => "unknown_target",
+            Outcome::NoteAdded => "note_added",
+            Outcome::NoteDuplicate => "note_duplicate",
+            Outcome::Acked => "acked",
+        }
+    }
+}
+
+/// A version-checked swap lost to another writer this many times in a row: give up and let the
+/// client retry. With one entry per client, only the client's own retries race, so 8 is plenty.
+const MAX_SWAP_ATTEMPTS: usize = 8;
+
+/// The Contract's rules, on top of any [`DirectoryStore`].
+pub struct DirectoryRules {
+    store: Arc<dyn DirectoryStore>,
+    cfg: DirectoryConfig,
+}
+
+impl DirectoryRules {
+    pub fn new(store: Arc<dyn DirectoryStore>, cfg: DirectoryConfig) -> Self {
+        DirectoryRules { store, cfg }
+    }
+
+    /// Register: a higher epoch replaces the entry and clears the suspect flag, the same epoch only
+    /// refreshes the expiry, a lower epoch is ignored. The reply carries every unexpired note.
+    pub async fn register(
+        &self,
+        req: pb::RegisterRequest,
+        now_ms: u64,
+    ) -> Result<(pb::RegisterReply, Outcome), DirectoryError> {
+        check_register(&req)?;
+        let lease = self.cfg.registration_lease_ms;
+        for _ in 0..MAX_SWAP_ATTEMPTS {
+            let (new, expected, outcome) = match self.store.get(req.client_id).await? {
+                None => (fresh(&req, now_ms + lease), None, Outcome::Created),
+                Some((cur, v)) if req.epoch > cur.epoch => {
+                    (fresh(&req, now_ms + lease), Some(v), Outcome::Replaced)
+                }
+                Some((mut cur, v)) if req.epoch == cur.epoch => {
+                    cur.expires_at_ms = now_ms + lease; // a retry: keep the entry, move the expiry
+                    (cur, Some(v), Outcome::Refreshed)
+                }
+                Some((cur, _)) => {
+                    // An older message than what is stored: change nothing.
+                    let left = cur.expires_at_ms.saturating_sub(now_ms);
+                    let notes = self.pending_notes(req.client_id, now_ms).await?;
+                    let reply = pb::RegisterReply { expires_in_ms: left, notes };
+                    return Ok((reply, Outcome::IgnoredOlder));
+                }
+            };
+            if self.store.put(new, expected).await? {
+                let notes = self.pending_notes(req.client_id, now_ms).await?;
+                let reply = pb::RegisterReply { expires_in_ms: lease, notes };
+                return Ok((reply, outcome));
+            }
+            // Someone wrote in between (a retry of this client racing itself): read again.
+        }
+        Err(DirectoryError::Unavailable(format!(
+            "client {}: entry kept changing during register",
+            req.client_id
+        )))
+    }
+
+    /// Query: live entries, optionally only in one zone and/or with an offer of one resource type,
+    /// optionally without suspects. Fixed order (not suspected first, then by client_id), so the
+    /// same table gives the same answer on every node.
+    pub async fn query(
+        &self,
+        req: &pb::QueryRequest,
+        now_ms: u64,
+    ) -> Result<Vec<pb::Registration>, DirectoryError> {
+        let zone = match req.zone {
+            Some(z) => Some(zone_from_pb(z).map_err(DirectoryError::Invalid)?),
+            None => None, // any zone
+        };
+        let capability = match pb::ResourceType::try_from(req.capability) {
+            Ok(pb::ResourceType::Unspecified) => None, // any capability
+            Ok(t) => Some(t as i32),
+            Err(_) => {
+                return Err(DirectoryError::Invalid(format!(
+                    "unknown capability {}",
+                    req.capability
+                )));
+            }
+        };
+        let mut found: Vec<pb::Registration> = self
+            .store
+            .list()
+            .await?
+            .into_iter()
+            .filter(|r| r.expires_at_ms > now_ms)
+            .filter(|r| zone.is_none_or(|z| r.zone.is_some_and(|rz| same_zone(rz, z))))
+            .filter(|r| capability.is_none_or(|c| r.offers.iter().any(|o| o.resource_type == c)))
+            .filter(|r| !(req.online_only && r.suspect.is_some()))
+            .collect();
+        found.sort_by_key(|r| (r.suspect.is_some(), r.client_id));
+        if req.limit > 0 {
+            found.truncate(req.limit as usize);
+        }
+        Ok(found)
+    }
+
+    /// ReportSuspect: mark the target as reported silent. A registration with a newer epoch clears it.
+    pub async fn report_suspect(
+        &self,
+        req: &pb::ReportSuspectRequest,
+        now_ms: u64,
+    ) -> Result<Outcome, DirectoryError> {
+        need_request_id(&req.request_id)?;
+        need_client_id(req.reporter, "reporter")?;
+        need_client_id(req.target, "target")?;
+        for _ in 0..MAX_SWAP_ATTEMPTS {
+            let Some((mut cur, v)) = self.store.get(req.target).await? else {
+                return Ok(Outcome::UnknownTarget);
+            };
+            if cur.expires_at_ms <= now_ms {
+                return Ok(Outcome::UnknownTarget); // expired: Query already leaves it out
+            }
+            if cur.suspect.is_some() {
+                return Ok(Outcome::AlreadySuspect); // keep the first report's time
+            }
+            cur.suspect = Some(pb::Suspect {
+                reporter: req.reporter,
+                reported_at_ms: now_ms,
+            });
+            if self.store.put(cur, Some(v)).await? {
+                return Ok(Outcome::Marked);
+            }
+        }
+        Err(DirectoryError::Unavailable(format!(
+            "client {}: entry kept changing during report",
+            req.target
+        )))
+    }
+
+    /// LeaveNote: store it unless the same note_id is there (a retry). The node stamps the times.
+    /// Past `notes_per_client` for the recipient, the oldest notes are dropped.
+    pub async fn leave_note(
+        &self,
+        req: pb::LeaveNoteRequest,
+        now_ms: u64,
+    ) -> Result<Outcome, DirectoryError> {
+        need_request_id(&req.request_id)?;
+        let Some(mut note) = req.note else {
+            return Err(DirectoryError::Invalid("LeaveNote without a note".into()));
+        };
+        check_note(&note)?;
+        note.created_at_ms = now_ms;
+        note.expires_at_ms = now_ms + self.cfg.note_lifetime_ms;
+        let to = note.to;
+        if !self.store.add_note(note).await? {
+            return Ok(Outcome::NoteDuplicate); // the first copy keeps its times
+        }
+        // Keep at most notes_per_client live notes: drop expired ones, then the oldest.
+        let mut notes = self.store.notes_for(to).await?;
+        for n in notes.iter().filter(|n| n.expires_at_ms <= now_ms) {
+            self.store.delete_note(to, &n.note_id).await?;
+        }
+        notes.retain(|n| n.expires_at_ms > now_ms);
+        notes.sort_by(|a, b| (a.created_at_ms, &a.note_id).cmp(&(b.created_at_ms, &b.note_id)));
+        let extra = notes.len().saturating_sub(self.cfg.notes_per_client);
+        for n in &notes[..extra] {
+            self.store.delete_note(to, &n.note_id).await?;
+        }
+        Ok(Outcome::NoteAdded)
+    }
+
+    /// AckNotes: the client handled these notes; delete them. Deleting one already gone is fine.
+    pub async fn ack_notes(&self, req: &pb::AckNotesRequest) -> Result<Outcome, DirectoryError> {
+        need_request_id(&req.request_id)?;
+        need_client_id(req.client_id, "client_id")?;
+        for id in &req.note_ids {
+            self.store.delete_note(req.client_id, id).await?;
+        }
+        Ok(Outcome::Acked)
+    }
+
+    /// Unexpired notes for `client_id`, oldest first. Expired ones are deleted on the way
+    /// (a note is about the current state: an old one is dropped, never replayed).
+    async fn pending_notes(
+        &self,
+        client_id: ClientId,
+        now_ms: u64,
+    ) -> Result<Vec<pb::Note>, DirectoryError> {
+        let mut notes = Vec::new();
+        for n in self.store.notes_for(client_id).await? {
+            if n.expires_at_ms > now_ms {
+                notes.push(n);
+            } else {
+                self.store.delete_note(client_id, &n.note_id).await?;
+            }
+        }
+        notes.sort_by(|a, b| (a.created_at_ms, &a.note_id).cmp(&(b.created_at_ms, &b.note_id)));
+        Ok(notes)
+    }
+}
+
+/// A new entry from a Register: no suspect flag.
+fn fresh(req: &pb::RegisterRequest, expires_at_ms: u64) -> pb::Registration {
+    pb::Registration {
+        client_id: req.client_id,
+        role: req.role.clone(),
+        zone: req.zone,
+        endpoint: req.endpoint.clone(),
+        offers: req.offers.clone(),
+        epoch: req.epoch,
+        expires_at_ms,
+        suspect: None,
+    }
+}
+
+fn same_zone(a: pb::Zone, b: Zone) -> bool {
+    a.x == u32::from(b.x) && a.y == u32::from(b.y)
+}
+
+/// The same identity checks as a client's own config (`ClientIdentity`), plus the epoch and offers.
+fn check_register(req: &pb::RegisterRequest) -> Result<(), DirectoryError> {
+    need_request_id(&req.request_id)?;
+    let zone = req
+        .zone
+        .ok_or_else(|| DirectoryError::Invalid(format!("client {}: no zone", req.client_id)))?;
+    let zone = zone_from_pb(zone).map_err(DirectoryError::Invalid)?;
+    ClientIdentity::new(req.client_id, req.role.clone(), zone, req.endpoint.clone())
+        .map_err(|e| DirectoryError::Invalid(e.to_string()))?;
+    if req.epoch == 0 {
+        return Err(DirectoryError::Invalid(format!(
+            "client {}: epoch is 0",
+            req.client_id
+        )));
+    }
+    for o in &req.offers {
+        if o.owner != req.client_id {
+            return Err(DirectoryError::Invalid(format!(
+                "client {}: offer {} names owner {}",
+                req.client_id, o.resource_id, o.owner
+            )));
+        }
+        match pb::ResourceType::try_from(o.resource_type) {
+            Ok(pb::ResourceType::Unspecified) | Err(_) => {
+                return Err(DirectoryError::Invalid(format!(
+                    "client {}: offer {} has no valid resource type",
+                    req.client_id, o.resource_id
+                )));
+            }
+            Ok(_) => {}
+        }
+        let location = o.location.ok_or_else(|| {
+            DirectoryError::Invalid(format!(
+                "client {}: offer {} has no location",
+                req.client_id, o.resource_id
+            ))
+        })?;
+        zone_from_pb(location).map_err(DirectoryError::Invalid)?;
+    }
+    Ok(())
+}
+
+fn check_note(n: &pb::Note) -> Result<(), DirectoryError> {
+    if n.note_id.is_empty() {
+        return Err(DirectoryError::Invalid("note without note_id".into()));
+    }
+    need_client_id(n.to, "note.to")?;
+    need_client_id(n.from, "note.from")?;
+    match pb::NoteKind::try_from(n.kind) {
+        Ok(pb::NoteKind::NeedResource) if !(1..=10).contains(&n.urgency) => Err(
+            DirectoryError::Invalid(format!("note {}: urgency {} is not 1..10", n.note_id, n.urgency)),
+        ),
+        Ok(pb::NoteKind::ReturnResource) if n.lease_id.is_empty() => Err(DirectoryError::Invalid(
+            format!("note {}: RETURN_RESOURCE needs a lease_id", n.note_id),
+        )),
+        Ok(pb::NoteKind::NeedResource | pb::NoteKind::ReturnResource) => Ok(()),
+        _ => Err(DirectoryError::Invalid(format!(
+            "note {}: no valid kind",
+            n.note_id
+        ))),
+    }
+}
+
+fn need_request_id(id: &str) -> Result<(), DirectoryError> {
+    if id.is_empty() {
+        return Err(DirectoryError::Invalid("missing request_id".into()));
+    }
+    Ok(())
+}
+
+fn need_client_id(id: ClientId, what: &str) -> Result<(), DirectoryError> {
+    if id < FIRST_CLIENT_ID {
+        return Err(DirectoryError::Invalid(format!(
+            "{what} {id} is not a client id (they start at {FIRST_CLIENT_ID})"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_764_513_600_000; // some fixed "node clock" time
+    const LEASE: u64 = 30 * 60 * 1_000; // the default registration lease
+
+    fn rules() -> DirectoryRules {
+        DirectoryRules::new(Arc::new(MemoryDirectoryStore::new()), DirectoryConfig::default())
+    }
+
+    fn offer(owner: ClientId, id: u64, t: pb::ResourceType) -> pb::Offer {
+        pb::Offer {
+            resource_id: id,
+            owner,
+            resource_type: t as i32,
+            quantity: 1,
+            available: true,
+            location: Some(pb::Zone { x: 1, y: 1 }),
+            lease_ms: 10_000,
+        }
+    }
+
+    fn reg(id: ClientId, x: u32, y: u32, epoch: u64) -> pb::RegisterRequest {
+        pb::RegisterRequest {
+            request_id: format!("r-{id}-{epoch}"),
+            client_id: id,
+            role: "hospital".into(),
+            zone: Some(pb::Zone { x, y }),
+            endpoint: format!("127.0.0.1:{}", 50_000 + id % 10_000),
+            offers: vec![],
+            epoch,
+        }
+    }
+
+    fn query_all() -> pb::QueryRequest {
+        pb::QueryRequest { zone: None, capability: 0, online_only: false, limit: 0 }
+    }
+
+    fn ids(found: &[pb::Registration]) -> Vec<ClientId> {
+        found.iter().map(|r| r.client_id).collect()
+    }
+
+    fn note(id: &str, to: ClientId) -> pb::LeaveNoteRequest {
+        pb::LeaveNoteRequest {
+            request_id: format!("req-{id}"),
+            note: Some(pb::Note {
+                note_id: id.into(),
+                to,
+                from: 10_009,
+                kind: pb::NoteKind::NeedResource as i32,
+                resource_id: 7,
+                lease_id: String::new(),
+                urgency: 5,
+                created_at_ms: 0,
+                expires_at_ms: 0,
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn register_then_query_finds_it() {
+        let d = rules();
+        let (reply, outcome) = d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
+        assert_eq!(outcome, Outcome::Created);
+        assert_eq!(reply.expires_in_ms, LEASE);
+        assert!(reply.notes.is_empty());
+        let found = d.query(&query_all(), NOW).await.unwrap();
+        assert_eq!(ids(&found), vec![10_001]);
+        assert_eq!(found[0].expires_at_ms, NOW + LEASE);
+        assert_eq!(found[0].epoch, 100);
+    }
+
+    #[tokio::test]
+    async fn higher_epoch_replaces_and_lower_is_ignored() {
+        let d = rules();
+        d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
+        // Zone move: a newer registration with a higher epoch.
+        let (_, o) = d.register(reg(10_001, 4, 4, 200), NOW + 5).await.unwrap();
+        assert_eq!(o, Outcome::Replaced);
+        // The old "zone (2,3)" message arrives late: ignored.
+        let (reply, o) = d.register(reg(10_001, 2, 3, 100), NOW + 10).await.unwrap();
+        assert_eq!(o, Outcome::IgnoredOlder);
+        assert_eq!(reply.expires_in_ms, LEASE - 5); // what is left of the stored entry
+        let found = d.query(&query_all(), NOW + 10).await.unwrap();
+        assert_eq!(found.len(), 1, "one entry per client");
+        assert_eq!(found[0].zone, Some(pb::Zone { x: 4, y: 4 }));
+    }
+
+    #[tokio::test]
+    async fn same_epoch_is_a_retry_that_only_moves_the_expiry() {
+        let d = rules();
+        d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
+        let (_, o) = d.register(reg(10_001, 2, 3, 100), NOW + 1_000).await.unwrap();
+        assert_eq!(o, Outcome::Refreshed);
+        let found = d.query(&query_all(), NOW + 1_000).await.unwrap();
+        assert_eq!(found[0].expires_at_ms, NOW + 1_000 + LEASE);
+    }
+
+    #[tokio::test]
+    async fn expired_registrations_are_not_returned() {
+        let d = rules();
+        d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
+        assert_eq!(d.query(&query_all(), NOW + LEASE - 1).await.unwrap().len(), 1);
+        assert!(d.query(&query_all(), NOW + LEASE).await.unwrap().is_empty());
+        // Registering again brings it back (a client that was away).
+        d.register(reg(10_001, 2, 3, 300), NOW + LEASE + 1).await.unwrap();
+        assert_eq!(d.query(&query_all(), NOW + LEASE + 1).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn query_filters_by_zone_and_capability_with_a_fixed_order() {
+        let d = rules();
+        let mut with_ambulance = reg(10_003, 2, 3, 1);
+        with_ambulance.offers = vec![offer(10_003, 1, pb::ResourceType::Ambulance)];
+        let mut with_truck = reg(10_002, 2, 3, 1);
+        with_truck.offers = vec![offer(10_002, 2, pb::ResourceType::FireTruck)];
+        d.register(with_ambulance, NOW).await.unwrap();
+        d.register(with_truck, NOW).await.unwrap();
+        d.register(reg(10_001, 0, 0, 1), NOW).await.unwrap();
+
+        // Everyone, ordered by client_id.
+        assert_eq!(ids(&d.query(&query_all(), NOW).await.unwrap()), vec![10_001, 10_002, 10_003]);
+        // Zone (2,3) only.
+        let mut q = query_all();
+        q.zone = Some(pb::Zone { x: 2, y: 3 });
+        assert_eq!(ids(&d.query(&q, NOW).await.unwrap()), vec![10_002, 10_003]);
+        // Zone (2,3) and an ambulance.
+        q.capability = pb::ResourceType::Ambulance as i32;
+        assert_eq!(ids(&d.query(&q, NOW).await.unwrap()), vec![10_003]);
+        // Limit.
+        let mut q = query_all();
+        q.limit = 2;
+        assert_eq!(ids(&d.query(&q, NOW).await.unwrap()), vec![10_001, 10_002]);
+        // Bad filters are refused.
+        let mut q = query_all();
+        q.zone = Some(pb::Zone { x: 5, y: 0 });
+        assert!(matches!(d.query(&q, NOW).await, Err(DirectoryError::Invalid(_))));
+        let mut q = query_all();
+        q.capability = 99;
+        assert!(matches!(d.query(&q, NOW).await, Err(DirectoryError::Invalid(_))));
+    }
+
+    #[tokio::test]
+    async fn suspects_go_last_are_skipped_when_online_only_and_cleared_by_a_newer_epoch() {
+        let d = rules();
+        d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
+        d.register(reg(10_002, 2, 3, 100), NOW).await.unwrap();
+        let report = pb::ReportSuspectRequest { request_id: "s1".into(), reporter: 10_002, target: 10_001 };
+        assert_eq!(d.report_suspect(&report, NOW + 1).await.unwrap(), Outcome::Marked);
+        assert_eq!(d.report_suspect(&report, NOW + 2).await.unwrap(), Outcome::AlreadySuspect);
+
+        let found = d.query(&query_all(), NOW + 3).await.unwrap();
+        assert_eq!(ids(&found), vec![10_002, 10_001], "the suspect comes last");
+        let s = found[1].suspect.unwrap();
+        assert_eq!((s.reporter, s.reported_at_ms), (10_002, NOW + 1), "first report kept");
+        let mut online = query_all();
+        online.online_only = true;
+        assert_eq!(ids(&d.query(&online, NOW + 3).await.unwrap()), vec![10_002]);
+
+        // A retry of the old registration does not clear it; a newer epoch does.
+        d.register(reg(10_001, 2, 3, 100), NOW + 4).await.unwrap();
+        assert!(d.query(&online, NOW + 4).await.unwrap().iter().all(|r| r.client_id != 10_001));
+        d.register(reg(10_001, 2, 3, 200), NOW + 5).await.unwrap();
+        assert_eq!(ids(&d.query(&online, NOW + 5).await.unwrap()), vec![10_001, 10_002]);
+
+        // Unknown or expired targets change nothing.
+        let unknown = pb::ReportSuspectRequest { request_id: "s2".into(), reporter: 10_002, target: 10_077 };
+        assert_eq!(d.report_suspect(&unknown, NOW).await.unwrap(), Outcome::UnknownTarget);
+        assert_eq!(d.report_suspect(&report, NOW + 5 + LEASE).await.unwrap(), Outcome::UnknownTarget);
+    }
+
+    #[tokio::test]
+    async fn notes_arrive_in_the_register_reply_until_acked() {
+        let d = rules();
+        // Left while 10_001 is offline (not even registered yet).
+        assert_eq!(d.leave_note(note("n1", 10_001), NOW).await.unwrap(), Outcome::NoteAdded);
+        assert_eq!(d.leave_note(note("n2", 10_001), NOW + 1).await.unwrap(), Outcome::NoteAdded);
+        // A retry of n1 later does not make a second note or move its times.
+        assert_eq!(d.leave_note(note("n1", 10_001), NOW + 2).await.unwrap(), Outcome::NoteDuplicate);
+
+        let (reply, _) = d.register(reg(10_001, 2, 3, 100), NOW + 3).await.unwrap();
+        let got: Vec<&str> = reply.notes.iter().map(|n| n.note_id.as_str()).collect();
+        assert_eq!(got, vec!["n1", "n2"], "oldest first");
+        assert_eq!(reply.notes[0].created_at_ms, NOW);
+        assert_eq!(reply.notes[0].expires_at_ms, NOW + 120_000);
+
+        // Ack n1: the next register reply has only n2. Acking twice is harmless.
+        let ack = pb::AckNotesRequest { request_id: "a1".into(), client_id: 10_001, note_ids: vec!["n1".into()] };
+        d.ack_notes(&ack).await.unwrap();
+        d.ack_notes(&ack).await.unwrap();
+        let (reply, _) = d.register(reg(10_001, 2, 3, 100), NOW + 4).await.unwrap();
+        assert_eq!(reply.notes.len(), 1);
+        assert_eq!(reply.notes[0].note_id, "n2");
+    }
+
+    #[tokio::test]
+    async fn expired_notes_are_dropped_not_delivered() {
+        let d = rules();
+        d.leave_note(note("old", 10_001), NOW).await.unwrap();
+        let (reply, _) = d.register(reg(10_001, 2, 3, 100), NOW + 120_000).await.unwrap();
+        assert!(reply.notes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn past_the_cap_the_oldest_notes_are_dropped() {
+        let d = rules();
+        for i in 0..25u64 {
+            d.leave_note(note(&format!("n{i:02}"), 10_001), NOW + i).await.unwrap();
+        }
+        let (reply, _) = d.register(reg(10_001, 2, 3, 100), NOW + 30).await.unwrap();
+        assert_eq!(reply.notes.len(), 20);
+        assert_eq!(reply.notes[0].note_id, "n05", "n00..n04 were the oldest");
+        assert_eq!(reply.notes[19].note_id, "n24");
+    }
+
+    #[tokio::test]
+    async fn bad_requests_are_refused() {
+        let d = rules();
+        let mut bad = vec![
+            reg(9_999, 2, 3, 1),     // not a client id
+            reg(10_001, 5, 0, 1),    // off the grid
+            reg(10_001, 2, 3, 0),    // epoch 0
+        ];
+        let mut r = reg(10_001, 2, 3, 1);
+        r.endpoint = "0.0.0.0:6000".into(); // nobody can dial it
+        bad.push(r);
+        let mut r = reg(10_001, 2, 3, 1);
+        r.request_id.clear();
+        bad.push(r);
+        let mut r = reg(10_001, 2, 3, 1);
+        r.offers = vec![offer(10_002, 1, pb::ResourceType::Ambulance)]; // someone else's offer
+        bad.push(r);
+        let mut r = reg(10_001, 2, 3, 1);
+        r.offers = vec![offer(10_001, 1, pb::ResourceType::Unspecified)];
+        bad.push(r);
+        for r in bad {
+            assert!(matches!(d.register(r.clone(), NOW).await, Err(DirectoryError::Invalid(_))), "{r:?}");
+        }
+        assert!(d.query(&query_all(), NOW).await.unwrap().is_empty(), "nothing was stored");
+
+        let mut n = note("n1", 10_001);
+        n.note.as_mut().unwrap().kind = pb::NoteKind::Unspecified as i32;
+        assert!(d.leave_note(n, NOW).await.is_err());
+        let mut n = note("n1", 10_001);
+        n.note.as_mut().unwrap().urgency = 0;
+        assert!(d.leave_note(n, NOW).await.is_err());
+        let mut n = note("n1", 10_001);
+        n.note.as_mut().unwrap().kind = pb::NoteKind::ReturnResource as i32; // without a lease_id
+        assert!(d.leave_note(n, NOW).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn racing_registers_end_with_the_highest_epoch() {
+        // The same client's registers arriving at once, in any order: the highest epoch must win.
+        let d = Arc::new(rules());
+        let mut tasks = tokio::task::JoinSet::new();
+        for epoch in [5u64, 9, 1, 7, 3, 8, 2, 6, 4] {
+            let d = d.clone();
+            tasks.spawn(async move { d.register(reg(10_001, (epoch % 5) as u32, 0, epoch), NOW).await });
+        }
+        while let Some(r) = tasks.join_next().await {
+            r.unwrap().unwrap();
+        }
+        let found = d.query(&query_all(), NOW).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].epoch, 9);
+        assert_eq!(found[0].zone, Some(pb::Zone { x: 4, y: 0 }));
+    }
+}

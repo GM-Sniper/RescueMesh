@@ -38,6 +38,9 @@ pub struct ClusterConfig {
     /// Where the shared state lives (P5, Step C). Optional; in-memory unless `backend = "s3"`.
     #[serde(default)]
     pub shared_state: SharedStateConfig,
+    /// Discovery/Presence service (P1, Phase 2). Optional; missing values use the Contract's defaults.
+    #[serde(default)]
+    pub directory: DirectoryConfig,
 }
 
 /// One `[[nodes]]` entry.
@@ -129,6 +132,42 @@ impl Faults {
         }
         if self.min_gap_ms == 0 || self.min_gap_ms > self.max_gap_ms {
             bail!("faults: need 0 < min_gap_ms <= max_gap_ms");
+        }
+        Ok(())
+    }
+}
+
+/// The `[directory]` table (P1, Phase 2): the Discovery/Presence service on the nodes.
+/// Defaults are the Phase 2 Contract's. Same values on all 3 nodes.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DirectoryConfig {
+    /// How long a registration stays valid after it is written (node's clock). A client
+    /// refreshes it by registering again. Contract default: 30 min, a safety net only.
+    pub registration_lease_ms: u64,
+    /// How long a note waits for its recipient (node's clock). Contract default: 120 s.
+    pub note_lifetime_ms: u64,
+    /// Most notes kept per recipient; past this the oldest is dropped. Contract default: 20.
+    pub notes_per_client: usize,
+}
+
+impl Default for DirectoryConfig {
+    fn default() -> Self {
+        DirectoryConfig {
+            registration_lease_ms: 30 * 60 * 1_000,
+            note_lifetime_ms: 120_000,
+            notes_per_client: 20,
+        }
+    }
+}
+
+impl DirectoryConfig {
+    fn check(&self) -> anyhow::Result<()> {
+        if self.registration_lease_ms == 0 || self.note_lifetime_ms == 0 {
+            bail!("directory: registration_lease_ms and note_lifetime_ms must be greater than 0");
+        }
+        if self.notes_per_client == 0 {
+            bail!("directory.notes_per_client must be at least 1");
         }
         Ok(())
     }
@@ -242,6 +281,7 @@ impl ClusterConfig {
 
         self.faults.check()?;
         self.shared_state.check()?;
+        self.directory.check()?;
         Ok(())
     }
 
@@ -481,6 +521,27 @@ mod tests {
         assert!(ClusterConfig::parse(&bad_timing).is_err());
         let bad_load = format!("{THREE_NODES}\n[load]\nqueue_max = 0\n");
         assert!(ClusterConfig::parse(&bad_load).is_err());
+    }
+
+    #[test]
+    fn directory_uses_contract_defaults_and_is_checked() {
+        let cfg = ClusterConfig::parse(THREE_NODES).unwrap();
+        assert_eq!(cfg.directory.registration_lease_ms, 1_800_000);
+        assert_eq!(cfg.directory.note_lifetime_ms, 120_000);
+        assert_eq!(cfg.directory.notes_per_client, 20);
+        let some = format!("{THREE_NODES}\n[directory]\nregistration_lease_ms = 30000\n");
+        let cfg = ClusterConfig::parse(&some).unwrap();
+        assert_eq!(cfg.directory.registration_lease_ms, 30_000);
+        assert_eq!(cfg.directory.notes_per_client, 20); // the others keep their defaults
+        for bad in [
+            "registration_lease_ms = 0",
+            "note_lifetime_ms = 0",
+            "notes_per_client = 0",
+            "note_lifetime = 5",
+        ] {
+            let text = format!("{THREE_NODES}\n[directory]\n{bad}\n");
+            assert!(ClusterConfig::parse(&text).is_err(), "should refuse: {bad}");
+        }
     }
 
     const ONE_CLIENT: &str = r#"
