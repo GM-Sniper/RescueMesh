@@ -4,14 +4,14 @@
 //! Supports exactly what `S3Store` uses:
 //! - `PUT /<bucket>` (create bucket);
 //! - `PUT /<bucket>/<key>` with `If-None-Match: *` (create-if-absent) or `If-Match: <etag>`
-//!   (swap), answering 412 when the condition fails;
+//!   (swap), answering 412 when the condition fails, and 404 for `If-Match` on a missing key
+//!   (as SeaweedFS 4.56 and AWS S3 do);
 //! - `GET /<bucket>/<key>` (with `ETag`), 404 when absent;
 //! - `DELETE /<bucket>/<key>` with optional `If-Match`, 412 on a mismatch, 404 when absent;
 //! - `GET /<bucket>?list-type=2&prefix=..&max-keys=..&continuation-token=..` (keys in order).
 //!
 //! Differences from SeaweedFS, on purpose: one global lock makes every call atomic (the spike
-//! measured SeaweedFS's conditional writes as atomic too); `If-Match` on a missing key answers
-//! 412 (the caller then re-reads, which is what it does for any lost swap).
+//! measured SeaweedFS's conditional writes as atomic too).
 //!
 //! ETags are a hash of the body, as in SeaweedFS (an MD5 there): writing the same bytes again
 //! gives the same ETag. So an `If-Match` taken before an A -> B -> A change still matches, unless
@@ -260,8 +260,10 @@ async fn handle(State(inner): State<Arc<Inner>>, req: Request) -> Response {
                 return status(StatusCode::PRECONDITION_FAILED);
             }
             if let Some(want) = header(&headers, "if-match") {
-                if current.as_deref() != Some(want) {
-                    return status(StatusCode::PRECONDITION_FAILED);
+                match current.as_deref() {
+                    None => return status(StatusCode::NOT_FOUND), // NoSuchKey, as SeaweedFS
+                    Some(have) if have != want => return status(StatusCode::PRECONDITION_FAILED),
+                    Some(_) => {}
                 }
             }
             let etag = content_etag(&body);

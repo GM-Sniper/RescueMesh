@@ -266,6 +266,7 @@ impl S3Store {
         let body =
             serde_json::to_vec(body).map_err(|e| unavailable(format!("encode {key}: {e}")))?;
         let req = self.http.put(self.url(key)).body(body);
+        let if_match = matches!(cond, Cond::IfMatch(_));
         let req = match cond {
             Cond::IfAbsent => req.header("If-None-Match", "*"),
             Cond::IfMatch(etag) => req.header("If-Match", etag),
@@ -273,6 +274,10 @@ impl S3Store {
         let resp = req.send().await.map_err(transport)?;
         match resp.status() {
             StatusCode::PRECONDITION_FAILED => Ok(Put::Lost),
+            // SeaweedFS (like AWS S3) answers 404 NoSuchKey, not 412, to `If-Match` on a key
+            // deleted since we read it. The version we read is gone either way: the swap lost,
+            // and the caller re-reads. (A 404 on a create would mean no bucket: an error.)
+            StatusCode::NOT_FOUND if if_match => Ok(Put::Lost),
             s if s.is_success() => Ok(Put::Done(etag_of(&resp))),
             s => Err(unavailable(format!("PUT {key}: HTTP {s}"))),
         }
@@ -284,8 +289,6 @@ impl S3Store {
         self.try_delete_if_match(key, etag).await.map(|_| ())
     }
 
-    /// Like `delete_if_match`, but says whether the object is gone (`true`: deleted, or not
-    /// there) or changed under us (`false`: 412, someone wrote a newer version first).
     /// P4, Phase 2: unconditional DELETE; absent is fine.
     pub(crate) async fn delete_any(&self, key: &str) -> Result<(), StateUnavailable> {
         let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
@@ -297,6 +300,25 @@ impl S3Store {
         }
     }
 
+    /// Tests: deletes every object, then the bucket, so live test runs do not use up the
+    /// cluster (SeaweedFS gives every bucket its own volumes, and 4.56 refuses to delete a
+    /// non-empty bucket). An error means the bucket is still there.
+    #[cfg(test)]
+    pub(crate) async fn drop_bucket(&self) -> Result<(), StateUnavailable> {
+        let keys = self.list_keys("").await?;
+        for r in join_all(keys.iter().map(|k| self.delete_any(k))).await {
+            r?;
+        }
+        let resp = self.http.delete(&self.base).send().await.map_err(transport)?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(unavailable(format!("DELETE bucket {}: HTTP {}", self.base, resp.status())))
+        }
+    }
+
+    /// Like `delete_if_match`, but says whether the object is gone (`true`: deleted, or not
+    /// there) or changed under us (`false`: 412, someone wrote a newer version first).
     pub(crate) async fn try_delete_if_match(&self, key: &str, etag: &str) -> Result<bool, StateUnavailable> {
         let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
         let resp = self

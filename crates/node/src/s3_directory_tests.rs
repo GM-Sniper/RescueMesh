@@ -290,7 +290,36 @@ async fn check_aba(st: Arc<S3DirectoryStore>) {
     assert!(!st.put(a, Some(etag_a), NOW).await.unwrap(), "the old ETag no longer matches");
 }
 
+/// SeaweedFS answers 404 (not 412) to `If-Match` on a key deleted since it was read. `put` with
+/// that stale version must report a lost swap (`false`: the rules read again), not fail with
+/// `Unavailable`. The store's cache is warm, so it does not read first: the conditional PUT
+/// itself meets the deleted key.
+async fn check_put_on_a_deleted_record_is_a_lost_swap(st: Arc<S3DirectoryStore>) {
+    let d = rules(st.clone());
+    d.register(reg(10_001, 1, 1, 5), NOW).await.unwrap();
+    let (cur, v) = st.get(10_001).await.unwrap().unwrap();
+    st.s3.delete_any(&directory_key(10_001)).await.unwrap();
+    let mut newer = cur.clone();
+    newer.epoch = 6;
+    assert!(!st.put(newer, Some(v), NOW).await.unwrap(), "lost: the version read is gone");
+    // The rules then read again and find no entry: a fresh one.
+    let (_, o) = d.register(reg(10_001, 1, 1, 6), NOW).await.unwrap();
+    assert_eq!(o, Outcome::Created);
+}
+
+/// Live tests: empty and delete the test's bucket, so runs do not use up the cluster's volumes
+/// (SeaweedFS gives every bucket its own). Fails the test if it cannot.
+async fn drop_live(st: &S3DirectoryStore) {
+    st.s3.drop_bucket().await.expect("empty and delete the test bucket");
+}
+
 // ---- fake gateway (always run) -----------------------------------------------------------------
+
+#[tokio::test]
+async fn fake_put_on_a_deleted_record_is_a_lost_swap() {
+    let fake = FakeS3::start().await;
+    check_put_on_a_deleted_record_is_a_lost_swap(s3_at(&fake.endpoint, "gone").await).await;
+}
 
 #[tokio::test]
 async fn fake_register_create_retry_newer_older() {
@@ -441,46 +470,71 @@ async fn memory_register_racing_report_suspect_loses_no_update() {
     check_register_races_report(Arc::new(MemoryDirectoryStore::new()), 200).await;
 }
 
-// ---- live SeaweedFS (ignored until Docker is free) ---------------------------------------------
+// ---- live SeaweedFS (ignored: they need the Docker cluster) -------------------------------------
+// RESCUEMESH_S3=http://127.0.0.1:8333 cargo test -p node s3_directory -- --ignored --test-threads=1
+// One at a time: the first write to a new bucket waits while SeaweedFS creates its volumes, and
+// several new buckets at once can pass the 2.5 s request timeout.
 
 #[tokio::test]
 #[ignore]
 async fn live_register_create_retry_newer_older() {
-    check_register_epochs(s3_at(&live_endpoint(), &live_bucket("epochs")).await).await;
+    let st = s3_at(&live_endpoint(), &live_bucket("epochs")).await;
+    check_register_epochs(st.clone()).await;
+    drop_live(&st).await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn live_stale_report_is_ignored() {
-    check_stale_report_ignored(s3_at(&live_endpoint(), &live_bucket("stale")).await).await;
+    let st = s3_at(&live_endpoint(), &live_bucket("stale")).await;
+    check_stale_report_ignored(st.clone()).await;
+    drop_live(&st).await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn live_query_skips_expired_marks_suspects_last_limits_after_sort() {
-    check_query_rules(s3_at(&live_endpoint(), &live_bucket("query")).await).await;
+    let st = s3_at(&live_endpoint(), &live_bucket("query")).await;
+    check_query_rules(st.clone()).await;
+    drop_live(&st).await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn live_zone_move_and_offer_change() {
-    check_zone_move_and_offer_change(s3_at(&live_endpoint(), &live_bucket("move")).await).await;
+    let st = s3_at(&live_endpoint(), &live_bucket("move")).await;
+    check_zone_move_and_offer_change(st.clone()).await;
+    drop_live(&st).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore]
 async fn live_register_racing_report_suspect_loses_no_update() {
-    check_register_races_report(s3_at(&live_endpoint(), &live_bucket("race")).await, 50).await;
+    let st = s3_at(&live_endpoint(), &live_bucket("race")).await;
+    check_register_races_report(st.clone(), 50).await;
+    drop_live(&st).await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn live_restart_reads_the_same_directory() {
-    check_restart(&live_endpoint(), &live_bucket("restart")).await;
+    let (ep, bucket) = (live_endpoint(), live_bucket("restart"));
+    check_restart(&ep, &bucket).await;
+    drop_live(&*s3_at(&ep, &bucket).await).await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn live_old_etag_never_matches_after_a_b_a() {
-    check_aba(s3_at(&live_endpoint(), &live_bucket("aba")).await).await;
+    let st = s3_at(&live_endpoint(), &live_bucket("aba")).await;
+    check_aba(st.clone()).await;
+    drop_live(&st).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_put_on_a_deleted_record_is_a_lost_swap() {
+    let st = s3_at(&live_endpoint(), &live_bucket("gone")).await;
+    check_put_on_a_deleted_record_is_a_lost_swap(st.clone()).await;
+    drop_live(&st).await;
 }
