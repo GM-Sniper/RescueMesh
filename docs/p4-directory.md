@@ -48,6 +48,7 @@ Used when `[shared_state] backend = "s3"`; otherwise P1's in-memory stand-in is 
 | Register, same epoch, record expired | treated as a fresh registration (P1's rule, kept) | the entry is already gone for every Query; the client is back |
 | Register, lower epoch | reply `stale = true` with `stored_epoch`, nothing written (D-09) | a delayed old message must not undo a newer one; the client retries with `stored_epoch + 1` |
 | Register / ReportSuspect, `If-Match` lost (412) | read again and decide again, at most 8 times, then `Unavailable` (P1's limit) | only the client's own retries and reports race on one record |
+| Any `If-Match` write answered **404** | the same as a 412: a lost swap, read again | SeaweedFS 4.56 (like AWS S3) answers 404 NoSuchKey, not 412, when the key was deleted since it was read. Found live by the D-13 chaos test; fixed in `S3Store::put` on both P4 branches |
 | ReportSuspect | set `suspect` only if `record.epoch == reported epoch`, with `If-Match`; epoch missing or 0 = flag the current record (D-04) | a late report about an old registration must not flag the client's new one |
 | ReportSuspect, already suspect | nothing written; the first report is kept | stable "since when" |
 | Query | list `directory/`, read the records in parallel (at most 32 in flight), filter, sort, limit | — |
@@ -91,8 +92,14 @@ No client code calls the Directory yet, so no client changes are needed. A clien
 
 ## Tests
 
-Each check is written once over `Arc<dyn DirectoryStore>`. It runs on the **fake S3 gateway** (`fake_s3.rs`: in-process, `S3Store`'s real HTTP code, content-hash ETags like SeaweedFS), on **P1's in-memory store** where it applies, and as a **live SeaweedFS** copy marked `#[ignore]` until Docker is free:
-`RESCUEMESH_S3=http://127.0.0.1:8333 cargo test -p node s3_directory -- --ignored`.
+Each check is written once over `Arc<dyn DirectoryStore>`. It runs on the **fake S3 gateway** (`fake_s3.rs`: in-process, `S3Store`'s real HTTP code, content-hash ETags and 404 for `If-Match` on a missing key, like SeaweedFS), on **P1's in-memory store** where it applies, and as a **live SeaweedFS** copy marked `#[ignore]`. With the Docker cluster up (`deploy/seaweedfs-docker`):
+
+```bash
+RESCUEMESH_S3=http://127.0.0.1:8333 cargo test -p node s3_directory -- --ignored --test-threads=1
+```
+
+- `--test-threads=1`: the first write to a new bucket waits while SeaweedFS creates its volumes; with all tests at once, that wait passed the 2.5 s request timeout (1 of 7 failed that way).
+- Each live test empties and deletes its bucket at the end (`S3Store::drop_bucket`), and fails if it cannot. SeaweedFS gives every bucket its own volumes, and about 12 leftover buckets fill the Docker cluster (then every PUT is HTTP 500). A test that panics midway leaves its bucket: `sh scripts/wipe-test-buckets.sh` deletes leftover test buckets (only `t-*`, `rm-dir-test-*`, `d13-live-*`).
 
 | Test (fake / memory / live) | Spec problem |
 |---|---|
@@ -105,18 +112,21 @@ Each check is written once over `Arc<dyn DirectoryStore>`. It runs on the **fake
 | `fake_/live_old_etag_never_matches_after_a_b_a`: write A, change to B, write A again: the old ETag no longer matches; plus the raw case showing identical bytes do give the same ETag | (consistency under retries; the write_id requirement) |
 | `fake_notes_are_create_if_absent_and_acks_are_tombstones` | (notes storage for P3) |
 | `fake_registered_at_follows_the_rules_clock`: set at the rules' `now_ms`, kept by a suspect mark written through another node, reset by a newer epoch | state reconstruction (when the registration began) |
+| `fake_/live_put_on_a_deleted_record_is_a_lost_swap`: the record is deleted after it was read; `put` with that version returns "lost" (not `Unavailable`), and the rules then create it afresh. Fails without the 404 fix (`PUT directory/10001: HTTP 404`) | (consistency under concurrent writers; SeaweedFS's 404 answer) |
 
-Results: `cargo test --workspace` is green. Node: **205 passed, 0 failed, 20 ignored** (7 new live directory tests + 13 existing live S3 tests). The register-vs-report race had no lost update in 200 rounds on each store, with both winners seen:
-- fake S3: report first and cleared by the register 4 + 6, flag left on the new epoch 96, stale report 94;
-- memory: 45 / 55 / 47 / 53.
-
-**Not run:** the live SeaweedFS tests (Docker in use).
+Results:
+- `cargo test --workspace` is green. Node: **206 passed, 0 failed, 21 ignored** (8 live directory tests + 13 live S3 tests).
+- **Live, SeaweedFS 4.56** (3 containers, `deploy/seaweedfs-docker`): **8 / 8 passed**, and no test bucket was left behind.
+- The register-vs-report race had no lost update on any store, with both winners seen. Counts are "report first, then cleared by the register" (reported with epoch 0 / with the epoch seen), then "flag left on the new epoch", then "stale report":
+  - fake S3, 200 rounds: 2 + 2 / 98 / 98;
+  - memory, 200 rounds: 48 + 54 / 52 / 46;
+  - live SeaweedFS, 50 rounds: 18 + 18 / 7 / 7.
 
 ## Notes
 
-- `S3Store` changes: `get`, `put`, `try_delete_if_match`, `Cond` and `Put` are now `pub(crate)`, and there are new `list_keys` and `delete_any`. D-13 (branch `p4/f4-check`) also adds a `list_keys`; merge by keeping one.
-- `fake_s3.rs` is the same file as on `p4/f4-check`, except that ETags are now content hashes.
+- `S3Store` changes: `get`, `put`, `try_delete_if_match`, `Cond` and `Put` are now `pub(crate)`; new `list_keys`, `delete_any` and (tests only) `drop_bucket`; `put` treats 404 on `If-Match` as a lost swap.
+- `fake_s3.rs` is now the same file on this branch and on `p4/f4-check` (content-hash ETags, 404 for `If-Match` on a missing key).
 - **Merge note (p4/directory + p4/f4-check):**
-  - keep the **content-hash** fake gateway from this branch (it matches SeaweedFS's ETags);
+  - `fake_s3.rs`, the `put` 404 fix and `S3Store::drop_bucket` are identical on both branches: keep one copy of each;
   - keep **one** copy of `S3Store::list_keys` (both branches add it; they do the same);
-  - **rerun the D-13 tests** (`cargo test -p node s3_race_tests`) under content-hash ETags. On p4/f4-check they ran with counter ETags; a claim body always holds a fresh `attempt_id` and expiry, so they should pass, but that has not been run.
+  - the D-13 tests already pass under content-hash ETags (rerun on `p4/f4-check`: 6 / 6, 0 violations), and live on SeaweedFS 4.56; rerun `cargo test -p node s3_race_tests` after the merge anyway.
