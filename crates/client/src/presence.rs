@@ -82,14 +82,39 @@ impl std::fmt::Display for PresenceError {
 
 impl std::error::Error for PresenceError {}
 
-/// One node's answer to one Register send.
-enum Answer {
-    Ok(pb::RegisterReply),
+/// One node's answer to one send.
+enum Answer<R> {
+    Ok(R),
     /// Silent, unavailable or unreachable: worth sending again.
     Retry(String),
     /// Refused as invalid: not worth sending again.
     Invalid(String),
 }
+
+/// A directory call that changes state, so it goes to all three nodes (`Presence::multicast`).
+/// One impl per call: Register, AckNotes (later LeaveNote and ReportSuspect).
+trait DirectoryCall: Clone + Send + Sync + 'static {
+    type Reply: Send + 'static;
+    fn send(
+        self,
+        client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send;
+}
+
+impl DirectoryCall for pb::RegisterRequest {
+    type Reply = pb::RegisterReply;
+    fn send(
+        self,
+        mut client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
+        async move { client.register(self).await }
+    }
+}
+
+/// Whether background resends of one call should go on (e.g. "no newer Register yet").
+type StillWanted = Arc<dyn Fn() -> bool + Send + Sync>;
+/// What to do with an OK that arrives after the first one, in the background.
+type LateOk<R> = Arc<dyn Fn(NodeId, R) + Send + Sync>;
 
 pub struct Presence {
     /// Who the client is. Its `zone` is only the starting zone: the current one is `zone` below.
@@ -164,9 +189,37 @@ impl Presence {
         self.send(request).await
     }
 
-    /// Sends `request` to every node at once and returns at the first OK. Nodes that have not
-    /// answered OK by then are followed up in the background.
+    /// Sends one Register to every node; done at the first OK (see `multicast`).
     async fn send(self: &Arc<Self>, request: pb::RegisterRequest) -> Result<Registered, PresenceError> {
+        let this = self.clone();
+        let epoch = request.epoch;
+        let wanted: StillWanted = Arc::new(move || this.epoch() == epoch);
+        let late: LateOk<pb::RegisterReply> = Arc::new(|_, _| {});
+        // If nobody answers, no background resends: `register_until_ok` resends the whole
+        // request itself, so the two never send it twice.
+        let (id, reply) = self.multicast(request.clone(), wanted, late, false).await?;
+        Ok(Registered {
+            request_id: request.request_id,
+            epoch: request.epoch,
+            answered_by: id,
+            expires_in_ms: reply.expires_in_ms,
+            notes: reply.notes,
+        })
+    }
+
+    /// The delivery rule for every directory call that changes state: send `request` to all
+    /// nodes at once and return at the first OK, so a muted or dead node never holds the client
+    /// up. Nodes that have not answered OK by then are followed up in the background
+    /// (`follow_up`); an OK that arrives later goes to `late`. A node that refuses the request
+    /// as invalid ends the call with `Invalid`. If no node answers OK, the result is `NoNode`,
+    /// and the silent nodes are followed up only if `resend_if_none`.
+    async fn multicast<C: DirectoryCall>(
+        self: &Arc<Self>,
+        request: C,
+        wanted: StillWanted,
+        late: LateOk<C::Reply>,
+        resend_if_none: bool,
+    ) -> Result<(NodeId, C::Reply), PresenceError> {
         let mut calls = JoinSet::new();
         for (id, client) in &self.nodes {
             calls.spawn(call(*id, client.clone(), request.clone(), self.cfg));
@@ -179,15 +232,8 @@ impl Presence {
                 Answer::Ok(reply) => {
                     // Done. The calls still running finish in the background.
                     let this = self.clone();
-                    let req = request.clone();
-                    tokio::spawn(async move { this.follow_up(calls, retry, req).await });
-                    return Ok(Registered {
-                        request_id: request.request_id,
-                        epoch: request.epoch,
-                        answered_by: id,
-                        expires_in_ms: reply.expires_in_ms,
-                        notes: reply.notes,
-                    });
+                    tokio::spawn(async move { this.follow_up(calls, retry, request, wanted, late).await });
+                    return Ok((id, reply));
                 }
                 Answer::Retry(why) => {
                     retry.push(id);
@@ -196,8 +242,10 @@ impl Presence {
                 Answer::Invalid(why) => return Err(PresenceError::Invalid(why)),
             }
         }
-        // Nobody said OK. No background resends here: `register_until_ok` resends the whole
-        // request itself, so the two never send it twice.
+        if resend_if_none {
+            let this = self.clone();
+            tokio::spawn(async move { this.follow_up(JoinSet::new(), retry, request, wanted, late).await });
+        }
         Err(PresenceError::NoNode(last_error))
     }
 
@@ -253,26 +301,34 @@ impl Presence {
     /// Background: waits for the calls still running, then resends `request` to every node that
     /// did not answer OK until it does: no fixed count, so a node muted for any length catches up
     /// once its mute ends. The wait starts at `retry_gap` and doubles up to `retry_gap_max`, so a
-    /// node that stays dead costs one small call per that period. Stops for a node once it
-    /// answers (OK or invalid), and for everyone once a newer Register replaced this one or the
-    /// client is disconnected (it registers again on reconnect).
-    async fn follow_up(
+    /// node that stays dead costs one small call per that period. Every OK that arrives here goes
+    /// to `late`. Stops for a node once it answers (OK or invalid), and for everyone once the
+    /// call is no longer `wanted` (e.g. a newer Register replaced it) or the client is
+    /// disconnected (it registers again on reconnect).
+    async fn follow_up<C: DirectoryCall>(
         self: Arc<Self>,
-        mut running: JoinSet<(NodeId, Answer)>,
+        mut running: JoinSet<(NodeId, Answer<C::Reply>)>,
         mut retry: Vec<NodeId>,
-        request: pb::RegisterRequest,
+        request: C,
+        wanted: StillWanted,
+        late: LateOk<C::Reply>,
     ) {
-        while let Some(joined) = running.join_next().await {
-            if let Ok((id, Answer::Retry(_))) = joined {
-                retry.push(id);
+        let sort = |joined: Result<(NodeId, Answer<C::Reply>), tokio::task::JoinError>, retry: &mut Vec<NodeId>| {
+            match joined {
+                Ok((id, Answer::Ok(reply))) => late(id, reply),
+                Ok((id, Answer::Retry(_))) => retry.push(id),
+                _ => {} // refused as invalid, or a panicked task: not resent
             }
+        };
+        while let Some(joined) = running.join_next().await {
+            sort(joined, &mut retry);
         }
         let mut gap = self.cfg.retry_gap();
         while !retry.is_empty() {
             tokio::time::sleep(gap).await;
             gap = self.cfg.next_retry_gap(gap);
-            if self.epoch() != request.epoch || self.faults.is_disconnected() {
-                return; // replaced by a newer Register, or offline: nothing to catch up on
+            if !wanted() || self.faults.is_disconnected() {
+                return; // replaced, or offline: nothing to catch up on
             }
             let mut calls = JoinSet::new();
             for (id, client) in self.nodes.iter().filter(|(id, _)| retry.contains(id)) {
@@ -280,9 +336,7 @@ impl Presence {
             }
             retry.clear();
             while let Some(joined) = calls.join_next().await {
-                if let Ok((id, Answer::Retry(_))) = joined {
-                    retry.push(id);
-                }
+                sort(joined, &mut retry);
             }
         }
     }
@@ -315,14 +369,14 @@ impl Presence {
     }
 }
 
-/// One Register send to one node, limited to `call_timeout`.
-async fn call(
+/// One send to one node, limited to `call_timeout`.
+async fn call<C: DirectoryCall>(
     id: NodeId,
-    mut client: DirectoryClient<Channel>,
-    request: pb::RegisterRequest,
+    client: DirectoryClient<Channel>,
+    request: C,
     cfg: DirectoryConfig,
-) -> (NodeId, Answer) {
-    let answer = match tokio::time::timeout(cfg.call_timeout(), client.register(request)).await {
+) -> (NodeId, Answer<C::Reply>) {
+    let answer = match tokio::time::timeout(cfg.call_timeout(), request.send(client)).await {
         Err(_) => Answer::Retry("no reply in time".into()),
         Ok(Ok(reply)) => Answer::Ok(reply.into_inner()),
         Ok(Err(status)) if status.code() == tonic::Code::InvalidArgument => {
