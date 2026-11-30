@@ -294,12 +294,16 @@ impl DirectoryRules {
                 )));
             }
         };
+        if req.client_id != 0 {
+            need_client_id(req.client_id, "client_id")?; // 0 = any client
+        }
         let mut found: Vec<pb::Registration> = self
             .store
             .list()
             .await?
             .into_iter()
             .filter(|r| r.expires_at_ms > now_ms)
+            .filter(|r| req.client_id == 0 || r.client_id == req.client_id)
             .filter(|r| zone.is_none_or(|z| r.zone.is_some_and(|rz| same_zone(rz, z))))
             .filter(|r| capability.is_none_or(|c| r.offers.iter().any(|o| o.resource_type == c)))
             .filter(|r| !(req.online_only && r.suspect.is_some()))
@@ -553,7 +557,7 @@ mod tests {
     }
 
     fn query_all() -> pb::QueryRequest {
-        pb::QueryRequest { zone: None, capability: 0, online_only: false, limit: 0 }
+        pb::QueryRequest { zone: None, capability: 0, online_only: false, limit: 0, client_id: 0 }
     }
 
     fn ids(found: &[pb::Registration]) -> Vec<ClientId> {
@@ -651,7 +655,16 @@ mod tests {
         let mut q = query_all();
         q.limit = 2;
         assert_eq!(ids(&d.query(&q, NOW).await.unwrap()), vec![10_001, 10_002]);
+        // One client by id (to find its endpoint); an unknown id finds nothing.
+        let mut q = query_all();
+        q.client_id = 10_002;
+        assert_eq!(ids(&d.query(&q, NOW).await.unwrap()), vec![10_002]);
+        q.client_id = 10_077;
+        assert!(d.query(&q, NOW).await.unwrap().is_empty());
         // Bad filters are refused.
+        let mut q = query_all();
+        q.client_id = 42; // not a client id
+        assert!(matches!(d.query(&q, NOW).await, Err(DirectoryError::Invalid(_))));
         let mut q = query_all();
         q.zone = Some(pb::Zone { x: 5, y: 0 });
         assert!(matches!(d.query(&q, NOW).await, Err(DirectoryError::Invalid(_))));
