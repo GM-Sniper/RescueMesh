@@ -7,10 +7,10 @@
 //!
 //! | Owner's answer | What happens |
 //! |---|---|
-//! | Granted | done: the lease is returned |
+//! | Granted | subscribe to that owner for this resource (so it can push EXPIRED / REVOKED), then done: the lease is returned |
 //! | Busy | next candidate (how long it is busy is kept, so the caller can try again later) |
 //! | Unknown resource | next candidate (the directory's offer was out of date) |
-//! | Silent (contact timeout) | ReportSuspect and a NEED_RESOURCE note to that owner, both in the background; next candidate |
+//! | Silent (contact timeout) | ReportSuspect and a NEED_RESOURCE note to that owner, both in the background; its other offers are skipped; next candidate |
 //! | This client is disconnected | stop: nothing can be sent (offline work is P3's local log) |
 //! | Failed (the call itself was rejected) | next candidate |
 //!
@@ -24,6 +24,7 @@
 //! the same order and a run can be repeated. Finding and trying are separate, so a ranked list
 //! from somewhere else (the planner) can be tried the same way.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -33,7 +34,7 @@ use common::domain::Zone;
 use common::pb;
 use uuid::Uuid;
 
-use crate::peer::{PeerCaller, ResourceOutcome, new_message_id};
+use crate::peer::{CallResult, PeerCaller, ResourceOutcome, new_message_id};
 use crate::presence::{Presence, PresenceError};
 
 /// What the client needs.
@@ -84,7 +85,15 @@ pub struct Attempt {
 /// How getting a resource ended. Every variant lists the owners tried, in order.
 #[derive(Debug, Clone)]
 pub enum Acquired {
-    Granted { candidate: Candidate, lease: pb::Lease, tried: Vec<Attempt> },
+    Granted {
+        candidate: Candidate,
+        lease: pb::Lease,
+        /// The owner accepted our Subscribe for this resource, so it will push RENEWED /
+        /// EXPIRED / REVOKED updates. false = it did not answer (the lease logic should not
+        /// count on updates and rely on its own lease timer).
+        subscribed: bool,
+        tried: Vec<Attempt>,
+    },
     /// Every candidate refused or was silent (or there were none).
     NoneAvailable { tried: Vec<Attempt> },
     /// This client is disconnected: nothing more could be sent.
@@ -139,7 +148,14 @@ pub fn rank(candidates: &mut [Candidate]) {
 /// Asks the candidates one at a time, in the given order, until one grants.
 pub async fn try_candidates(presence: &Arc<Presence>, caller: &PeerCaller, need: &Need, candidates: &[Candidate]) -> Acquired {
     let mut tried = Vec::new();
+    // Silence is about the owner (its machine is unreachable), not one resource: once an owner
+    // was silent, its other offers are skipped, so it costs one timeout, one report and one
+    // note. Busy or unknown is about one resource only, so those owners' other offers are tried.
+    let mut silent_owners: HashSet<ClientId> = HashSet::new();
     for c in candidates {
+        if silent_owners.contains(&c.owner) {
+            continue;
+        }
         let request = pb::ResourceRequest {
             message_id: new_message_id(),
             from: presence.client_id(),
@@ -153,7 +169,17 @@ pub async fn try_candidates(presence: &Arc<Presence>, caller: &PeerCaller, need:
         let answer = match caller.request_resource(&c.endpoint, c.owner, request).await {
             ResourceOutcome::Granted(lease) => {
                 tried.push(Attempt { owner: c.owner, resource_id: c.offer.resource_id, answer: Answer::Granted });
-                return Acquired::Granted { candidate: c.clone(), lease, tried };
+                // Granting does not subscribe the borrower (P5's transport), and without a
+                // subscription the owner cannot tell us about EXPIRED / REVOKED: subscribe now,
+                // from the moment the lease starts, so no update is missed. The owner has just
+                // answered, so this normally takes milliseconds (at most the contact timeout).
+                let subscribe = pb::SubscribeRequest {
+                    message_id: new_message_id(),
+                    resource_id: c.offer.resource_id,
+                    from: presence.client_id(),
+                };
+                let subscribed = matches!(caller.subscribe(&c.endpoint, c.owner, subscribe).await, CallResult::Replied(_));
+                return Acquired::Granted { candidate: c.clone(), lease, subscribed, tried };
             }
             ResourceOutcome::Disconnected => return Acquired::Offline { tried },
             ResourceOutcome::RefusedBusy { busy_for_ms } => Answer::Busy { busy_for_ms },
@@ -176,6 +202,7 @@ pub async fn try_candidates(presence: &Arc<Presence>, caller: &PeerCaller, need:
                     created_at_ms: 0, // set by the node
                     expires_at_ms: 0, // set by the node
                 });
+                silent_owners.insert(c.owner);
                 Answer::Silent
             }
         };
@@ -344,7 +371,7 @@ mod tests {
             registration(10_004, grants.endpoint(), vec![offer(10_004, 41, pb::ResourceType::Ambulance, true, 4, 4)], false),
         ])
         .await;
-        let Acquired::Granted { candidate, lease, tried } = acquire(&presence, me.caller(), &need()).await else {
+        let Acquired::Granted { candidate, lease, subscribed, tried } = acquire(&presence, me.caller(), &need()).await else {
             panic!("expected a grant");
         };
         assert_eq!((candidate.owner, lease.resource_id, lease.lease_id.as_str()), (10_004, 41, "lease-41"));
@@ -352,6 +379,36 @@ mod tests {
             answers(&tried),
             vec![(10_002, Answer::Busy { busy_for_ms: 5_000 }), (10_003, Answer::UnknownResource), (10_004, Answer::Granted)]
         );
+        // Subscribed at the grant: the owner will push this lease's updates to us.
+        assert!(subscribed);
+        assert_eq!(grants.subscriptions().subscribers(41), vec![ME]);
+    }
+
+    #[tokio::test]
+    async fn a_silent_owner_costs_one_timeout_but_a_busy_owner_s_other_offer_is_tried() {
+        // 10002 (silent) and 10003 (busy) each list two ambulances; 10004 grants. The silent
+        // owner's second offer is skipped; the busy owner's second offer is still asked.
+        let silent = peer(10_002, Reply::Grant).await;
+        silent.disconnect();
+        let busy = peer(10_003, Reply::Busy).await;
+        let grants = peer(10_004, Reply::Grant).await;
+        let amb = pb::ResourceType::Ambulance;
+        let (presence, me, dir) = requester(vec![
+            registration(10_002, silent.endpoint(), vec![offer(10_002, 21, amb, true, 2, 2), offer(10_002, 22, amb, true, 2, 2)], false),
+            registration(10_003, busy.endpoint(), vec![offer(10_003, 31, amb, true, 2, 3), offer(10_003, 32, amb, true, 2, 3)], false),
+            registration(10_004, grants.endpoint(), vec![offer(10_004, 41, amb, true, 4, 4)], false),
+        ])
+        .await;
+        let started = std::time::Instant::now();
+        let Acquired::Granted { tried, .. } = acquire(&presence, me.caller(), &need()).await else {
+            panic!("expected a grant");
+        };
+        let calls: Vec<(ClientId, u64)> = tried.iter().map(|a| (a.owner, a.resource_id)).collect();
+        assert_eq!(calls, vec![(10_002, 21), (10_003, 31), (10_003, 32), (10_004, 41)], "#22 skipped, #32 still tried");
+        assert!(started.elapsed() < Duration::from_millis(400), "one 200 ms timeout, not two: {:?}", started.elapsed());
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(dir.suspects.lock().unwrap().len(), 1, "one report");
+        assert_eq!(dir.left_notes.lock().unwrap().len(), 1, "one note");
     }
 
     #[tokio::test]
