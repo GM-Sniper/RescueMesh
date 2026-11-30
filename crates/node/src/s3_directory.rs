@@ -47,7 +47,8 @@ pub struct DirectoryRecord {
     pub epoch: u64,
     /// The writing node's clock + the registration lease.
     pub expires_at_ms: u64,
-    /// The writing node's clock when this epoch was first stored (kept by suspect marks).
+    /// The rules' clock (`now_ms`, the node's clock) when this epoch was first stored; kept by
+    /// writes that keep the epoch (suspect marks).
     pub registered_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suspect: Option<SuspectRec>,
@@ -254,13 +255,14 @@ impl S3DirectoryStore {
     }
 
     /// `registered_at_ms` for a write that replaces version `expected`: kept if the epoch is
-    /// unchanged (a suspect mark), else now. `None` = `expected` is no longer the stored version,
-    /// so the conditional write would fail anyway.
+    /// unchanged (a suspect mark), else `now_ms`. `None` = `expected` is no longer the stored
+    /// version, so the conditional write would fail anyway.
     async fn registered_at(
         &self,
         client_id: ClientId,
         epoch: u64,
         expected: &str,
+        now_ms: u64,
     ) -> Result<Option<u64>, DirectoryError> {
         let cached = self.seen.lock().unwrap().get(&client_id).cloned();
         let (etag, old_epoch, old_at) = match cached {
@@ -278,7 +280,7 @@ impl S3DirectoryStore {
         if etag != expected {
             return Ok(None);
         }
-        Ok(Some(if old_epoch == epoch { old_at } else { now_ms() }))
+        Ok(Some(if old_epoch == epoch { old_at } else { now_ms }))
     }
 
     /// D-06: every record, by a full scan of `directory/` (one listing, then the records read in
@@ -327,11 +329,12 @@ impl DirectoryStore for S3DirectoryStore {
         &self,
         reg: pb::Registration,
         expected: Option<Version>,
+        now_ms: u64,
     ) -> Result<bool, DirectoryError> {
         let key = directory_key(reg.client_id);
         let (registered_at_ms, cond) = match &expected {
-            None => (now_ms(), Cond::IfAbsent),
-            Some(v) => match self.registered_at(reg.client_id, reg.epoch, v).await? {
+            None => (now_ms, Cond::IfAbsent),
+            Some(v) => match self.registered_at(reg.client_id, reg.epoch, v, now_ms).await? {
                 Some(at) => (at, Cond::IfMatch(v)),
                 None => return Ok(false), // someone wrote in between: the rules read again
             },
@@ -415,12 +418,6 @@ impl DirectoryStore for S3DirectoryStore {
     }
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 #[cfg(test)]
 #[path = "s3_directory_tests.rs"]

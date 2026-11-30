@@ -277,17 +277,17 @@ async fn check_aba(st: Arc<S3DirectoryStore>) {
         expires_at_ms: NOW + LEASE,
         suspect: None,
     };
-    assert!(st.put(a.clone(), None).await.unwrap());
+    assert!(st.put(a.clone(), None, NOW).await.unwrap());
     let (_, etag_a) = st.get(10_001).await.unwrap().unwrap();
     let mut b = a.clone();
     b.suspect = Some(pb::Suspect { reporter: 10_002, reported_at_ms: NOW, reported_epoch: 1 });
-    assert!(st.put(b, Some(etag_a.clone())).await.unwrap());
+    assert!(st.put(b, Some(etag_a.clone()), NOW).await.unwrap());
     let (_, etag_b) = st.get(10_001).await.unwrap().unwrap();
-    assert!(st.put(a.clone(), Some(etag_b)).await.unwrap(), "back to the same logical record A");
+    assert!(st.put(a.clone(), Some(etag_b), NOW).await.unwrap(), "back to the same logical record A");
     let (back, etag_a2) = st.get(10_001).await.unwrap().unwrap();
     assert_eq!(back, a);
     assert_ne!(etag_a, etag_a2, "same logical record, new bytes (write_id), new ETag");
-    assert!(!st.put(a, Some(etag_a)).await.unwrap(), "the old ETag no longer matches");
+    assert!(!st.put(a, Some(etag_a), NOW).await.unwrap(), "the old ETag no longer matches");
 }
 
 // ---- fake gateway (always run) -----------------------------------------------------------------
@@ -348,6 +348,28 @@ async fn fake_old_etag_never_matches_after_a_b_a() {
         panic!("change back")
     };
     assert_eq!(e1, e3, "identical bytes, identical ETag: an If-Match on e1 would match again");
+}
+
+/// `registered_at_ms` comes from the rules' clock (`now_ms`, which tests control): set when an
+/// epoch is first stored, kept by a suspect mark (same epoch), reset by a newer epoch. Checked
+/// on a store whose cache is warm (it wrote the record) and on a second store with a cold cache.
+#[tokio::test]
+async fn fake_registered_at_follows_the_rules_clock() {
+    let fake = FakeS3::start().await;
+    let (st, other) = (s3_at(&fake.endpoint, "regat").await, s3_at(&fake.endpoint, "regat").await);
+    let stored = |s: Arc<S3DirectoryStore>| async move {
+        s.s3.get::<DirectoryRecord>(&directory_key(10_001)).await.unwrap().unwrap().0.registered_at_ms
+    };
+    let d = rules(st.clone());
+    d.register(reg(10_001, 1, 1, 5), NOW).await.unwrap();
+    d.register(reg(10_002, 1, 1, 5), NOW).await.unwrap();
+    assert_eq!(stored(st.clone()).await, NOW, "first stored at the rules' now_ms");
+    // A suspect mark through the OTHER node (cold cache): same epoch, so kept.
+    rules(other.clone()).report_suspect(&report(10_002, 10_001, 5), NOW + 5).await.unwrap();
+    assert_eq!(stored(st.clone()).await, NOW, "kept by a same-epoch write");
+    // A newer epoch through the first node (its cache is now stale: it re-reads).
+    d.register(reg(10_001, 2, 2, 6), NOW + 10).await.unwrap();
+    assert_eq!(stored(st.clone()).await, NOW + 10, "reset by a newer epoch");
 }
 
 /// Notes on S3 (P3 owns the rules; this is the storage): one note per note_id, an ack leaves a

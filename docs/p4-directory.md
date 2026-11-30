@@ -32,7 +32,7 @@ Used when `[shared_state] backend = "s3"`; otherwise P1's in-memory stand-in is 
 ```
 
 - `expires_at_ms`: the writing node's clock + the registration lease (30 min).
-- `registered_at_ms`: the writing node's clock when this epoch was first stored. A suspect mark keeps it; a new epoch resets it. It is not in the Contract (stored only).
+- `registered_at_ms`: the rules' `now_ms` (the node's clock, the same value that sets `expires_at_ms`) when this epoch was first stored. A suspect mark keeps it; a new epoch resets it. It is not in the Contract (stored only). To get `now_ms` to the store, `DirectoryStore::put` takes a `now_ms` parameter; the memory store ignores it.
 - `suspect`: absent = not suspected (D-04).
 - `write_id`: a fresh UUID on **every** write. SeaweedFS ETags are content hashes, so without it a record changed A → B → A would get A's old ETag back, and a stale `If-Match` would succeed (ABA). With it, no two writes have the same bytes. `NoteRecord` carries one too.
 
@@ -71,7 +71,8 @@ All in `crates/node/src/directory.rs`. They apply to both stores, so the in-memo
 3. **ReportSuspect checks the epoch (D-04).** New `ReportSuspectRequest.epoch`. If set and different from the stored epoch: new outcome `stale_report`, nothing written. 0 = flag the current entry (the old behaviour). The suspect records `reported_epoch`.
 4. **`online_only` no longer hides suspects (D-11).** Suspects are always returned, marked and last. The filter line was removed.
 5. **New trait method `list_candidates(zone)`** with a default (`list()`). Query calls it instead of `list()`, so a store can narrow the scan later (D-06). The memory store is unaffected.
-6. **Unchanged on purpose:** 8 swap attempts, the expiry boundary (`now >= expires_at` = expired), Query's zone = the registration's zone, the order, the limit, the note rules.
+6. **`DirectoryStore::put` takes `now_ms`** (the rules' clock for the call), so the S3 store stamps `registered_at_ms` with the same clock the rules and tests use. The memory store ignores it.
+7. **Unchanged on purpose:** 8 swap attempts, the expiry boundary (`now >= expires_at` = expired), Query's zone = the registration's zone, the order, the limit, the note rules.
 
 P1's tests were updated for 1–4: `higher_epoch_replaces_and_lower_is_ignored` also checks STALE; `same_epoch_is_a_retry_that_only_moves_the_expiry` became `same_epoch_is_a_retry_answered_from_the_stored_entry`; the suspect test is now `suspects_go_last_are_still_returned_when_online_only_and_cleared_by_a_newer_epoch`; and report requests carry `epoch`.
 
@@ -103,8 +104,9 @@ Each check is written once over `Arc<dyn DirectoryStore>`. It runs on the **fake
 | `fake_/live_restart_reads_the_same_directory`: a node's store dropped, a new one on the same bucket gives the same Query answer | server failure; state reconstruction |
 | `fake_/live_old_etag_never_matches_after_a_b_a`: write A, change to B, write A again: the old ETag no longer matches; plus the raw case showing identical bytes do give the same ETag | (consistency under retries; the write_id requirement) |
 | `fake_notes_are_create_if_absent_and_acks_are_tombstones` | (notes storage for P3) |
+| `fake_registered_at_follows_the_rules_clock`: set at the rules' `now_ms`, kept by a suspect mark written through another node, reset by a newer epoch | state reconstruction (when the registration began) |
 
-Results: `cargo test --workspace` is green. Node: **204 passed, 0 failed, 20 ignored** (7 new live directory tests + 13 existing live S3 tests). The register-vs-report race had no lost update in 200 rounds on each store, with both winners seen:
+Results: `cargo test --workspace` is green. Node: **205 passed, 0 failed, 20 ignored** (7 new live directory tests + 13 existing live S3 tests). The register-vs-report race had no lost update in 200 rounds on each store, with both winners seen:
 - fake S3: report first and cleared by the register 4 + 6, flag left on the new epoch 96, stale report 94;
 - memory: 45 / 55 / 47 / 53.
 
@@ -114,4 +116,7 @@ Results: `cargo test --workspace` is green. Node: **204 passed, 0 failed, 20 ign
 
 - `S3Store` changes: `get`, `put`, `try_delete_if_match`, `Cond` and `Put` are now `pub(crate)`, and there are new `list_keys` and `delete_any`. D-13 (branch `p4/f4-check`) also adds a `list_keys`; merge by keeping one.
 - `fake_s3.rs` is the same file as on `p4/f4-check`, except that ETags are now content hashes.
-- `registered_at_ms` comes from the node's real clock (informational only). The rules' `now_ms` decides expiry, as before.
+- **Merge note (p4/directory + p4/f4-check):**
+  - keep the **content-hash** fake gateway from this branch (it matches SeaweedFS's ETags);
+  - keep **one** copy of `S3Store::list_keys` (both branches add it; they do the same);
+  - **rerun the D-13 tests** (`cargo test -p node s3_race_tests`) under content-hash ETags. On p4/f4-check they ran with counter ETags; a claim body always holds a fresh `attempt_id` and expiry, so they should pass, but that has not been run.

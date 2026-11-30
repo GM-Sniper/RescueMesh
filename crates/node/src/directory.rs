@@ -63,10 +63,13 @@ pub trait DirectoryStore: Send + Sync {
 
     /// Writes `reg` only if the stored version is still `expected` (`None` = only if there is no
     /// entry yet). Returns false, writing nothing, if someone else wrote in between.
+    /// `now_ms` is the rules' clock for this call (P4: the S3 store stamps `registered_at_ms` with
+    /// it, so tests control it too); a store may ignore it.
     async fn put(
         &self,
         reg: pb::Registration,
         expected: Option<Version>,
+        now_ms: u64,
     ) -> Result<bool, DirectoryError>;
 
     /// Every stored registration, expired ones included (the rules filter them).
@@ -127,6 +130,7 @@ impl DirectoryStore for MemoryDirectoryStore {
         &self,
         reg: pb::Registration,
         expected: Option<Version>,
+        _now_ms: u64,
     ) -> Result<bool, DirectoryError> {
         let mut inner = self.inner.lock().unwrap();
         let current = inner.registrations.get(&reg.client_id).map(|(_, v)| v.as_str());
@@ -279,7 +283,7 @@ impl DirectoryRules {
                     return Ok((reply, outcome));
                 }
             };
-            if self.store.put(new, expected).await? {
+            if self.store.put(new, expected, now_ms).await? {
                 let reply = pb::RegisterReply {
                     expires_in_ms: lease,
                     notes: self.pending_notes(req.client_id, now_ms).await?,
@@ -368,7 +372,7 @@ impl DirectoryRules {
                 reported_at_ms: now_ms,
                 reported_epoch: cur.epoch,
             });
-            if self.store.put(cur, Some(v)).await? {
+            if self.store.put(cur, Some(v), now_ms).await? {
                 return Ok(Outcome::Marked);
             }
         }
