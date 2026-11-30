@@ -1,0 +1,67 @@
+== 19:45:09 fresh cluster
+ Network rescuemesh-p4_lab  Creating
+ Network rescuemesh-p4_lab  Created
+ Volume "rescuemesh-p4_pc3"  Creating
+ Volume "rescuemesh-p4_pc3"  Created
+ Volume "rescuemesh-p4_pc1"  Creating
+ Volume "rescuemesh-p4_pc1"  Created
+ Volume "rescuemesh-p4_pc2"  Creating
+ Volume "rescuemesh-p4_pc2"  Created
+ Container rescuemesh-p4-pc2-1  Creating
+ Container rescuemesh-p4-pc3-1  Creating
+ Container rescuemesh-p4-pc1-1  Creating
+ Container rescuemesh-p4-pc3-1  Created
+ Container rescuemesh-p4-pc2-1  Created
+ Container rescuemesh-p4-pc1-1  Created
+ Container rescuemesh-p4-pc1-1  Starting
+ Container rescuemesh-p4-pc3-1  Starting
+ Container rescuemesh-p4-pc2-1  Starting
+ Container rescuemesh-p4-pc3-1  Started
+ Container rescuemesh-p4-pc2-1  Started
+ Container rescuemesh-p4-pc1-1  Started
+masters: {"IsLeader":true,"Leader":"pc1:9333.19333","Peers":["pc2:9333.19333","pc3:9333.19333"]}
+== 19:45:43 write 2000 objects
+wrote 2000 objects in 1.7 s, statuses {200: 2000}
+settling 10 s before recording metadata
+metadata present per filer: {'http://pc1:8888': 2000, 'http://pc2:8888': 2000, 'http://pc3:8888': 2000}
+volumes used: {'1': ['pc1:8080', 'pc2:8080'], '2': ['pc2:8080', 'pc3:8080'], '3': ['pc1:8080', 'pc2:8080'], '4': ['pc1:8080', 'pc2:8080'], '5': ['pc1:8080', 'pc3:8080'], '6': ['pc1:8080', 'pc2:8080']}
+wrote results/fix2-cut-pc1-manifest.json
+== 19:46:00 take pc1 down (cut)
+outage_start_utc=2026-11-30T17:46:00.771Z
+rescuemesh-p4-pc1-1 Up 44 seconds
+== 19:46:01 read through the live gateways (4 rounds, 20 s apart)
+{"round": 0, "started": "17:46:02", "seconds": 9.3, "unreadable_per_gateway": {"http://pc2:8333": 10, "http://pc3:8333": 6}, "unreadable_through_every_live_gateway": 0, "unreadable_through_some_live_gateway": 16, "status_counts": {"200": 3984, "-1": 16}}
+{"round": 1, "started": "17:46:32", "seconds": 1.3, "unreadable_per_gateway": {"http://pc2:8333": 0, "http://pc3:8333": 0}, "unreadable_through_every_live_gateway": 0, "unreadable_through_some_live_gateway": 0, "status_counts": {"200": 4000}}
+{"round": 2, "started": "17:46:53", "seconds": 3.2, "unreadable_per_gateway": {"http://pc2:8333": 0, "http://pc3:8333": 0}, "unreadable_through_every_live_gateway": 0, "unreadable_through_some_live_gateway": 0, "status_counts": {"200": 4000}}
+{"round": 3, "started": "17:47:16", "seconds": 1.3, "unreadable_per_gateway": {"http://pc2:8333": 0, "http://pc3:8333": 0}, "unreadable_through_every_live_gateway": 0, "unreadable_through_some_live_gateway": 0, "status_counts": {"200": 4000}}
+wrote results/fix2-cut-pc1-read.json
+== 19:47:18 diagnose the objects the last round could not read
+{
+ "unreadable_objects": 0,
+ "classes": {},
+ "unreadable_by_writing_gateway": {}
+}
+wrote results/fix2-cut-pc1-diagnosis.json
+== 19:47:19 survivors' state
+-- pc2
+/data/logs/filer.log:0
+/data/logs/master.log:0
+/data/logs/s3.log:0
+/data/logs/volume.log:0
+E1130 17:46:07.803303 reader_at.go:270 fetching chunk &{FileId:3,019c88bbd0c3 OffsetInChunk:0 ViewSize:159 ViewOffset:0 ChunkSize:159 CipherKey:[] IsGzipped:false ModifiedTsNs:1796060747898382028}: context canceled
+E1130 17:46:07.805019 reader_at.go:270 fetching chunk &{FileId:4,01ba4bbc69a7 OffsetInChunk:0 ViewSize:163 ViewOffset:0 ChunkSize:163 CipherKey:[] IsGzipped:false ModifiedTsNs:1796060747910759543}: context canceled
+E1130 17:46:07.805727 reader_at.go:270 fetching chunk &{FileId:5,0187ce108097 OffsetInChunk:0 ViewSize:159 ViewOffset:0 ChunkSize:159 CipherKey:[] IsGzipped:false ModifiedTsNs:1796060747888370034}: context canceled
+E1130 17:46:07.813329 reader_at.go:270 fetching chunk &{FileId:5,018d6d9bd666 OffsetInChunk:0 ViewSize:159 ViewOffset:0 ChunkSize:159 CipherKey:[] IsGzipped:false ModifiedTsNs:1796060747890108327}: context canceled
+E1130 17:46:07.826562 reader_at.go:270 fetching chunk &{FileId:5,01bca06cdfa6 OffsetInChunk:0 ViewSize:163 ViewOffset:0 ChunkSize:163 CipherKey:[] IsGzipped:false ModifiedTsNs:1796060747911613021}: context canceled
+E1130 17:46:07.827567 reader_at.go:270 fetching chunk &{FileId:3,01b8d65a4040 OffsetInChunk:0 ViewSize:163 ViewOffset:0 ChunkSize:163 CipherKey:[] IsGzipped:false ModifiedTsNs:1796060747910282987}: context canceled
+E1130 17:46:07.827769 reader_at.go:270 fetching chunk &{FileId:1,01b0e1858e07 OffsetInChunk:0 ViewSize:163 ViewOffset:0 ChunkSize:163 CipherKey:[] IsGzipped:false ModifiedTsNs:1796060747908912602}: context canceled
+E1130 17:46:07.828399 reader_at.go:270 fetching chunk &{FileId:4,041d718309 OffsetInChunk:0 ViewSize:163 ViewOffset:0 ChunkSize:163 CipherKey:[] IsGzipped:false ModifiedTsNs:1796060747105416914}: context canceled
+-- pc3
+/data/logs/filer.log:0
+/data/logs/master.log:0
+/data/logs/s3.log:0
+/data/logs/volume.log:0
+E1130 17:45:32.282220 s3api_server.go:403 Failed to load IAM configuration: no signing key found for STS service; please provide 'signingKey' in IAM config, configure 'jwt.filer_signing.key' in security.toml, or ensure SSE-S3 is initialized
+E1130 17:46:07.827998 reader_at.go:270 fetching chunk &{FileId:4,01917ee8642f OffsetInChunk:0 ViewSize:163 ViewOffset:0 ChunkSize:163 CipherKey:[] IsGzipped:false ModifiedTsNs:1796060747892625919}: context canceled
+E1130 17:46:07.831807 reader_at.go:270 fetching chunk &{FileId:6,077ed57ea0 OffsetInChunk:0 ViewSize:163 ViewOffset:0 ChunkSize:163 CipherKey:[] IsGzipped:false ModifiedTsNs:1796060747116910302}: context canceled
+done: results/fix2-cut-pc1.log

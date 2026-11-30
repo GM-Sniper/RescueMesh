@@ -1,0 +1,3 @@
+# Per-object manifests are ~1.4 MB each and are rebuilt by every `fix2_repro.py write`.
+results/*-manifest.json
+__pycache__/
