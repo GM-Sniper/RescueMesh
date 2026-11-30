@@ -1,3 +1,12 @@
+//! Translation between the wire types and the domain types.
+//!
+//! The wire types (`pb::*`) are generated from `proto/rescuemesh.proto`; the domain types
+//! (`crate::domain`) are what the planner and the store use. Every `*_from_pb` function checks
+//! its input and returns `Err(String)` for a bad enum value or a zone outside the 5x5 grid, so a
+//! malformed request is rejected (the node answers `invalid_argument`) instead of being
+//! silently wrapped into a valid-looking one. The `*_to_pb` functions cannot fail.
+//! `service.rs` calls `incident_from_pb` on the way in and `plan_to_pb` on the way out.
+
 use crate::domain::{
     Assignment, Category, Incident, IncidentStatus, Plan, Resource, ResourceType, Zone,
 };

@@ -1,3 +1,18 @@
+//! The planner: a pure function from (incident, snapshot, weights, now) to a `Plan`.
+//! No clock, no randomness, no I/O, so every node computes the same plan from the same input.
+//!
+//! - `priority = w.severity * severity + w.age * age_in_minutes`.
+//! - Every free resource gets `score = w.capability * match_score - w.distance * distance`.
+//!   The best score wins, ties go to the lowest resource id, and v1 assigns one resource.
+//! - A resource is free (`is_free`) when it is available, has quantity, has no active lease and
+//!   is not already assigned in the snapshot. A resolved incident gets an empty plan.
+//! - `plan_with_workload` first runs configurable deterministic CPU work
+//!   (`perform_matching_workload`) to make planning cost something measurable. It does not
+//!   change the result.
+//!
+//! The planner reserves nothing. The snapshot may be stale, so `SharedState::commit` re-checks
+//! that the chosen resource is still free (see `handle_submit` in `crates/node/src/service.rs`).
+
 use crate::config::PlannerConfig;
 use crate::domain::*;
 use crate::generators::generate_snapshot;

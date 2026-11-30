@@ -1,3 +1,16 @@
+//! Domain types used by the planner and the shared store. These are not the wire types:
+//! those are generated from `proto/rescuemesh.proto` as `common::pb`, and `conversions.rs`
+//! translates between the two.
+//!
+//! - `Zone`: one cell of the 5x5 campus grid; `distance` is the Manhattan distance.
+//! - `Category` (what an incident needs) and `ResourceType` (what a resource is);
+//!   `ResourceType::match_score` says how well they fit: 1.0, 0.5 or 0.0.
+//! - `Incident`, `Resource` (with `lease_expiry`), `Assignment` (one resource given to one
+//!   incident, with a score) and `Plan` (the incident's priority plus its assignments).
+//! - `Snapshot`: a read-only copy of incidents, resources and assignments that the planner reads.
+//! - `Weights`: scoring weights; the defaults are 0.6 severity, 0.4 age, 0.7 capability and
+//!   0.3 distance.
+
 use serde::{Deserialize, Serialize};
 
 pub type IncidentId = u64;
