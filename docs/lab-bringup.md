@@ -180,7 +180,8 @@ RESCUEMESH_S3=http://$IP1:8333 cargo test --release -p node s3_store -- --ignore
 failure is `commit_race_exactly_one_committed_100_times` (`round 0: [Pending, Pending, Pending]`).
 That test commits an empty plan, which since the pending-queue change (`7fdb9b1`, Nov 20) is
 queued (`Pending`) instead of committed, on any SeaweedFS version. The test is stale, not the
-store. Any *other* failure is real: stop and tell P4.
+store; fixed in the D-13 PR (once that is merged, expect 12 passed). Any *other* failure is real:
+stop and tell P4.
 
 ---
 
