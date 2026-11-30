@@ -302,19 +302,27 @@ impl S3Store {
 
     /// Tests: deletes every object, then the bucket, so live test runs do not use up the
     /// cluster (SeaweedFS gives every bucket its own volumes, and 4.56 refuses to delete a
-    /// non-empty bucket). An error means the bucket is still there.
+    /// non-empty bucket). SeaweedFS removes the emptied folders (`directory/`, ...) shortly
+    /// after the last object, answering 409 until then, so the bucket DELETE is retried for up
+    /// to 10 s. An error means the bucket is still there.
     #[cfg(test)]
     pub(crate) async fn drop_bucket(&self) -> Result<(), StateUnavailable> {
         let keys = self.list_keys("").await?;
         for r in join_all(keys.iter().map(|k| self.delete_any(k))).await {
             r?;
         }
-        let resp = self.http.delete(&self.base).send().await.map_err(transport)?;
-        if resp.status().is_success() {
-            Ok(())
-        } else {
-            Err(unavailable(format!("DELETE bucket {}: HTTP {}", self.base, resp.status())))
+        let mut status = StatusCode::CONFLICT;
+        for _ in 0..50 {
+            status = self.http.delete(&self.base).send().await.map_err(transport)?.status();
+            if status.is_success() {
+                return Ok(());
+            }
+            if status != StatusCode::CONFLICT {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
+        Err(unavailable(format!("DELETE bucket {}: HTTP {status}", self.base)))
     }
 
     /// Like `delete_if_match`, but says whether the object is gone (`true`: deleted, or not
