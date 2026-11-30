@@ -114,6 +114,26 @@ trait DirectoryCall: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send;
 }
 
+impl DirectoryCall for pb::LeaveNoteRequest {
+    type Reply = pb::LeaveNoteReply;
+    fn send(
+        self,
+        mut client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
+        async move { client.leave_note(self).await }
+    }
+}
+
+impl DirectoryCall for pb::ReportSuspectRequest {
+    type Reply = pb::ReportSuspectReply;
+    fn send(
+        self,
+        mut client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
+        async move { client.report_suspect(self).await }
+    }
+}
+
 impl DirectoryCall for pb::QueryRequest {
     type Reply = pb::QueryReply;
     fn send(
@@ -277,6 +297,49 @@ impl Presence {
             }
         }
         Err(PresenceError::NoNode(last_error))
+    }
+
+    /// This client's ID.
+    pub fn client_id(&self) -> ClientId {
+        self.identity.client_id
+    }
+
+    /// ReportSuspect: tell the cloud that `target` did not answer within the contact timeout,
+    /// so other clients try it last. Sent in the background (the caller moves on to its next
+    /// candidate at once) to all three nodes with the usual delivery rule; nothing is sent
+    /// while disconnected.
+    pub fn report_suspect(self: &Arc<Self>, target: ClientId) {
+        let request = pb::ReportSuspectRequest {
+            request_id: Uuid::new_v4().to_string(),
+            reporter: self.identity.client_id,
+            target,
+            // TODO(P4's directory PR): also send the target's epoch seen in the Query (D-04).
+        };
+        self.in_background(request);
+    }
+
+    /// LeaveNote: a note for a client that is offline, delivered in its next Register reply.
+    /// The sender fills note_id, to, from, kind and the kind's fields; the node stamps the times.
+    /// Sent in the background, like `report_suspect`.
+    pub fn leave_note(self: &Arc<Self>, note: pb::Note) {
+        let request = pb::LeaveNoteRequest { request_id: Uuid::new_v4().to_string(), note: Some(note) };
+        self.in_background(request);
+    }
+
+    /// Sends a state-changing call to all three nodes without waiting for it (done at the first
+    /// OK, silent nodes resent to for the note lifetime: a suspect report or a note is about
+    /// now, so there is no point delivering it later). Nothing is sent while disconnected.
+    fn in_background<C: DirectoryCall>(self: &Arc<Self>, request: C) {
+        if self.faults.is_disconnected() {
+            return;
+        }
+        let this = self.clone();
+        let started = Instant::now();
+        let lifetime = Duration::from_millis(self.cfg.note_lifetime_ms);
+        tokio::spawn(async move {
+            let wanted: StillWanted = Arc::new(move || started.elapsed() < lifetime);
+            let _ = this.multicast(request, wanted, Arc::new(|_, _| {}), true).await;
+        });
     }
 
     /// The endpoint ("host:port") of `client_id` from the directory. None if it is not
@@ -590,8 +653,9 @@ async fn call<C: DirectoryCall>(
     (id, answer)
 }
 
+/// Test support shared with `acquire`'s tests: fake directory nodes on localhost.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use common::pb::directory_server::{Directory, DirectoryServer};
     use tonic::{Request, Response, Status};
 
@@ -599,7 +663,7 @@ mod tests {
 
     /// How a fake node answers Register.
     #[derive(Clone, Copy)]
-    enum Mode {
+    pub(crate) enum Mode {
         Ok,
         /// Silent for the first `n` Registers (sleeps past the client's timeout), then OK.
         SilentFirst(usize),
@@ -610,7 +674,7 @@ mod tests {
 
     /// A stand-in Directory node: records every Register and AckNotes it receives, and keeps
     /// notes for the client until they are acked, like a real node.
-    struct FakeState {
+    pub(crate) struct FakeState {
         mode: Mode,
         /// The first this many AckNotes are silent.
         ack_silent_first: usize,
@@ -622,10 +686,13 @@ mod tests {
         /// What a Query returns (filtered by client_id), and how many Queries came in.
         listing: Mutex<Vec<pb::Registration>>,
         queries: Mutex<usize>,
+        /// ReportSuspect and LeaveNote calls received.
+        pub(crate) suspects: Mutex<Vec<pb::ReportSuspectRequest>>,
+        pub(crate) left_notes: Mutex<Vec<pb::LeaveNoteRequest>>,
     }
 
     impl FakeState {
-        fn new(mode: Mode) -> Self {
+        pub(crate) fn new(mode: Mode) -> Self {
             FakeState {
                 mode,
                 ack_silent_first: 0,
@@ -635,7 +702,15 @@ mod tests {
                 acks: Mutex::new(Vec::new()),
                 listing: Mutex::new(Vec::new()),
                 queries: Mutex::new(0),
+                suspects: Mutex::new(Vec::new()),
+                left_notes: Mutex::new(Vec::new()),
             }
+        }
+
+        /// This node lists exactly these registrations.
+        pub(crate) fn registrations(self, regs: Vec<pb::Registration>) -> Self {
+            *self.listing.lock().unwrap() = regs;
+            self
         }
 
         /// This node lists these clients, each at "10.0.0.<last 2 digits>:6000".
@@ -726,12 +801,14 @@ mod tests {
         }
         async fn report_suspect(
             &self,
-            _: Request<pb::ReportSuspectRequest>,
+            r: Request<pb::ReportSuspectRequest>,
         ) -> Result<Response<pb::ReportSuspectReply>, Status> {
-            Err(Status::unimplemented("fake"))
+            self.0.suspects.lock().unwrap().push(r.into_inner());
+            Ok(Response::new(pb::ReportSuspectReply {}))
         }
-        async fn leave_note(&self, _: Request<pb::LeaveNoteRequest>) -> Result<Response<pb::LeaveNoteReply>, Status> {
-            Err(Status::unimplemented("fake"))
+        async fn leave_note(&self, r: Request<pb::LeaveNoteRequest>) -> Result<Response<pb::LeaveNoteReply>, Status> {
+            self.0.left_notes.lock().unwrap().push(r.into_inner());
+            Ok(Response::new(pb::LeaveNoteReply {}))
         }
     }
 
@@ -767,7 +844,7 @@ mod tests {
     }
 
     /// Short timings so the tests run fast.
-    fn fast() -> DirectoryConfig {
+    pub(crate) fn fast() -> DirectoryConfig {
         DirectoryConfig { call_timeout_ms: 200, retry_gap_ms: 50, retry_gap_max_ms: 100, ..Default::default() }
     }
 
@@ -776,9 +853,16 @@ mod tests {
     }
 
     /// Starts one fake node per state on a free port, and a Presence over them.
-    async fn start(states: Vec<Arc<FakeState>>, handler: Arc<dyn NoteHandler>) -> (Arc<Presence>, Vec<Arc<FakeState>>, Arc<FaultSwitch>) {
+    pub(crate) async fn start(states: Vec<Arc<FakeState>>, handler: Arc<dyn NoteHandler>) -> (Arc<Presence>, Vec<Arc<FakeState>>, Arc<FaultSwitch>) {
+        let faults = Arc::new(FaultSwitch::new());
+        let p = start_with(&states, handler, faults.clone()).await;
+        (p, states, faults)
+    }
+
+    /// Like `start`, with a given fault switch (e.g. a `PeerNode`'s, so one switch cuts both).
+    pub(crate) async fn start_with(states: &[Arc<FakeState>], handler: Arc<dyn NoteHandler>, faults: Arc<FaultSwitch>) -> Arc<Presence> {
         let mut addrs = Vec::new();
-        for s in &states {
+        for s in states {
             let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             let addr = format!("127.0.0.1:{port}");
             let server = tonic::transport::Server::builder().add_service(DirectoryServer::new(FakeNode(s.clone())));
@@ -787,9 +871,7 @@ mod tests {
         }
         tokio::time::sleep(Duration::from_millis(50)).await; // let them start listening
         let nodes: Vec<(NodeId, &str)> = addrs.iter().enumerate().map(|(i, a)| (i as NodeId + 1, a.as_str())).collect();
-        let faults = Arc::new(FaultSwitch::new());
-        let p = Presence::new(identity(), &nodes, fast(), faults.clone(), handler).unwrap();
-        (p, states, faults)
+        Presence::new(identity(), &nodes, fast(), faults, handler).unwrap()
     }
 
     /// Fake nodes in these modes, no notes, the stand-in handler.
@@ -1113,5 +1195,25 @@ mod tests {
         assert_eq!(resolver.endpoint_of(5).await, None, "not a client id (a real node refuses it as invalid): None");
         faults.disconnect();
         assert_eq!(resolver.endpoint_of(10_042).await, None, "disconnected");
+    }
+
+    // ---- ReportSuspect, LeaveNote ----
+
+    #[tokio::test]
+    async fn suspect_reports_and_notes_go_to_every_node_in_the_background() {
+        let (p, nodes, faults) = presence(&[Mode::Ok, Mode::SilentFirst(0), Mode::Ok]).await;
+        p.report_suspect(10_077);
+        p.leave_note(pb::Note { note_id: "need-1".into(), to: 10_077, from: 10_001, ..Default::default() });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        for f in &nodes {
+            let s = f.suspects.lock().unwrap().clone();
+            assert_eq!(s.len(), 1);
+            assert_eq!((s[0].reporter, s[0].target), (10_001, 10_077));
+            assert_eq!(f.left_notes.lock().unwrap()[0].note.as_ref().unwrap().note_id, "need-1");
+        }
+        faults.disconnect();
+        p.report_suspect(10_078);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(nodes[0].suspects.lock().unwrap().len(), 1, "nothing sent while disconnected");
     }
 }
