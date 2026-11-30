@@ -48,9 +48,6 @@ use uuid::Uuid;
 
 use crate::peer::FaultSwitch;
 
-/// How often the reconnect watch checks whether the client went offline.
-const RECONNECT_POLL: Duration = Duration::from_millis(100);
-
 /// A Register that at least one node accepted.
 #[derive(Debug, Clone)]
 pub struct Registered {
@@ -407,10 +404,9 @@ impl Presence {
         let this = self.clone();
         tokio::spawn(async move {
             loop {
-                // The switch has no "went offline" signal, so check it every 100 ms.
-                while !this.faults.is_disconnected() {
-                    tokio::time::sleep(RECONNECT_POLL).await;
-                }
+                // Woken by the switch itself (any disconnect, including a kill), so even a very
+                // short disconnect is seen.
+                this.faults.wait_until_disconnected().await;
                 this.faults.wait_while_disconnected().await;
                 if let Ok(done) = this.register_until_ok().await {
                     on_registered(done);
