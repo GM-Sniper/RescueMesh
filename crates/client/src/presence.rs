@@ -32,6 +32,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use common::NodeId;
 use common::config::{ClientIdentity, DirectoryConfig};
 use common::conversions::zone_to_pb;
+use common::domain::Zone;
 use common::pb::{self, directory_client::DirectoryClient};
 use tokio::task::JoinSet;
 use tonic::transport::{Channel, Endpoint};
@@ -88,10 +89,13 @@ enum Answer {
 }
 
 pub struct Presence {
+    /// Who the client is. Its `zone` is only the starting zone: the current one is `zone` below.
     identity: ClientIdentity,
     nodes: Vec<(NodeId, DirectoryClient<Channel>)>,
     cfg: DirectoryConfig,
     faults: Arc<FaultSwitch>,
+    /// Where the client is now, published with every Register. Changed by `move_to`.
+    zone: Mutex<Zone>,
     /// What this client offers, published with every Register.
     offers: Mutex<Vec<pb::Offer>>,
     /// The epoch of the latest Register. Background retries of an older one stop once it moves.
@@ -114,6 +118,7 @@ impl Presence {
             clients.push((id, DirectoryClient::new(endpoint.connect_lazy())));
         }
         Ok(Arc::new(Presence {
+            zone: Mutex::new(identity.zone),
             identity,
             nodes: clients,
             cfg,
@@ -126,6 +131,19 @@ impl Presence {
     /// Replaces what this client offers. Takes effect with the next `register`.
     pub fn set_offers(&self, offers: Vec<pb::Offer>) {
         *self.offers.lock().unwrap() = offers;
+    }
+
+    /// Where the client is now.
+    pub fn zone(&self) -> Zone {
+        *self.zone.lock().unwrap()
+    }
+
+    /// Zone move (a Spec case): the client is now in `zone`. Registers right away with a new
+    /// epoch, so the new zone replaces the old one on every node. If the client is disconnected,
+    /// the zone still changes and goes out with the Register on reconnect.
+    pub async fn move_to(self: &Arc<Self>, zone: Zone) -> Result<Registered, PresenceError> {
+        *self.zone.lock().unwrap() = zone;
+        self.register().await
     }
 
     /// The epoch of the latest Register (0 = never registered).
@@ -263,13 +281,13 @@ impl Presence {
         }
     }
 
-    /// A Register for `epoch` with a fresh request_id, from the identity and current offers.
+    /// A Register for `epoch` with a fresh request_id, from the identity, current zone and offers.
     fn request(&self, epoch: u64) -> pb::RegisterRequest {
         pb::RegisterRequest {
             request_id: Uuid::new_v4().to_string(),
             client_id: self.identity.client_id,
             role: self.identity.role.clone(),
-            zone: Some(zone_to_pb(self.identity.zone)),
+            zone: Some(zone_to_pb(self.zone())),
             endpoint: self.identity.listen_addr.clone(),
             offers: self.offers.lock().unwrap().clone(),
             epoch,
@@ -313,7 +331,6 @@ async fn call(
 mod tests {
     use std::time::Duration;
 
-    use common::domain::Zone;
     use common::pb::directory_server::{Directory, DirectoryServer};
     use tonic::{Request, Response, Status};
 
@@ -511,6 +528,31 @@ mod tests {
         assert!(matches!(p.register().await, Err(PresenceError::Invalid(_))));
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(count(&seen[0]), 1);
+    }
+
+    #[tokio::test]
+    async fn a_zone_move_registers_the_new_zone_with_a_new_epoch_on_every_node() {
+        let (p, seen, _) = presence(&[Mode::Ok, Mode::Ok]).await;
+        let first = p.register().await.unwrap();
+        let moved = p.move_to(Zone::new(4, 1)).await.unwrap();
+        assert!(moved.epoch > first.epoch);
+        assert_eq!(p.zone(), Zone::new(4, 1));
+        tokio::time::sleep(Duration::from_millis(100)).await; // the slower node finishes
+        for s in &seen {
+            let last = s.lock().unwrap().last().unwrap().clone();
+            assert_eq!((last.epoch, last.zone), (moved.epoch, Some(pb::Zone { x: 4, y: 1 })));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_zone_move_while_disconnected_goes_out_on_the_next_register() {
+        let (p, seen, faults) = presence(&[Mode::Ok]).await;
+        faults.disconnect();
+        assert_eq!(p.move_to(Zone::new(0, 4)).await.unwrap_err(), PresenceError::Disconnected);
+        assert_eq!(count(&seen[0]), 0);
+        faults.reconnect();
+        p.register().await.unwrap();
+        assert_eq!(seen[0].lock().unwrap()[0].zone, Some(pb::Zone { x: 0, y: 4 }));
     }
 
     #[tokio::test]

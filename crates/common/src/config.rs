@@ -154,7 +154,9 @@ pub struct DirectoryConfig {
     pub call_timeout_ms: u64,
     /// Client side: after a call that changes the directory succeeded on at least one node, how
     /// many more times it is resent, in the background, to each node that did not answer.
-    /// 0 = never.
+    /// 0 = never. Default 8: with a 1 s timeout and a 2 s gap that covers about 25 s, longer
+    /// than the longest node mute (20 s), so a muted node gets one resend after its mute ends
+    /// (a muted node holds calls and drops them, so resends during the mute are lost).
     pub background_retries: u32,
     /// Client side: the wait between those background resends.
     pub retry_gap_ms: u64,
@@ -167,7 +169,7 @@ impl Default for DirectoryConfig {
             note_lifetime_ms: 120_000,
             notes_per_client: 20,
             call_timeout_ms: 1_000,
-            background_retries: 5,
+            background_retries: 8,
             retry_gap_ms: 2_000,
         }
     }
@@ -553,7 +555,7 @@ mod tests {
         assert_eq!(cfg.directory.note_lifetime_ms, 120_000);
         assert_eq!(cfg.directory.notes_per_client, 20);
         assert_eq!(cfg.directory.call_timeout(), Duration::from_secs(1));
-        assert_eq!(cfg.directory.background_retries, 5);
+        assert_eq!(cfg.directory.background_retries, 8);
         assert_eq!(cfg.directory.retry_gap(), Duration::from_secs(2));
         let some = format!("{THREE_NODES}\n[directory]\nregistration_lease_ms = 30000\n");
         let cfg = ClusterConfig::parse(&some).unwrap();
