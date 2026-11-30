@@ -275,6 +275,8 @@ Objects: `resources/<id>` (written once, create-if-absent), `claims/<resource_id
 | `If-Match` on release | Plain DELETE | A plain DELETE could remove another node's newer claim |
 | Muted node: every state call returns `StateUnavailable` at once (`MuteGatedStore`) | Wait until the mute ends | Waiting would commit a plan made from a snapshot up to 20 s old. Failing behaves like a crash |
 
+**D-08: peer copies of committed records, Bayou-style sync; the store stays the referee and the fallback.** (Nov 30, P4: each node keeps an in-memory copy of committed plans and resolutions, numbered (origin, incarnation, seq) with the incarnation claimed by create-if-absent on `incarnations/<node_id>/<n>`; pushed after the store says `Committed`, gaps repaired with `SyncSince`, refilled from the first peer to answer on rejoin, else from the store after 2 s; lookups read through to the store on a miss. Claims stay store-only. S3 backend only. Code `crates/node/src/peer_sync.rs`; hooks and results in docs/p4-peer-sync.md.)
+
 ### Evidence (Oct 31, localhost, SeaweedFS 4.48 on Linux, one gateway)
 
 | Check | Result |

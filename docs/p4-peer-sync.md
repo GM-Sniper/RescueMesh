@@ -1,0 +1,133 @@
+# P4 — Peer copies of committed records, Bayou-style sync (D-08)
+
+Date: 2026-11-30. Branch `p4/peer-sync` (from `origin/p4/f4-check`, which has D-13 and the fake S3 gateway).
+Code: `crates/node/src/peer_sync.rs`. Tests: `crates/node/src/peer_sync_tests.rs`.
+Run with `cargo test -p node peer_sync -- --nocapture`.
+Nothing was run against SeaweedFS or Docker. All tests use the in-process fake S3 gateway (`fake_s3.rs`).
+
+## 1. What it does
+
+Each node keeps its own in-memory copy of the committed records. When a node rejoins, it refills its copy from a live peer.
+
+- **The store stays the referee.** Nothing in `peer_sync.rs` decides a commit. A record enters the copies only after the store returns `Committed` (create-if-absent / the D-13 decision record) or a resolve returns `Ok`.
+- **The store stays the fallback.** A lookup the copy cannot answer goes to the store, exactly as it does today. Correctness never depends on the copy being complete.
+
+### Scope
+
+| Copied | Not copied (store-only) |
+|---|---|
+| Committed plans (`requests/<id>`), with their incident | Claims (`claims/`) |
+| Resolutions (`resolutions/<id>`) | Decision records (`decisions/`), the pending queue (`pending/`, `queued/`) |
+
+Records are keyed by the store key they mirror. Plans and resolutions are written once, so two records with one key must be equal. The merge keeps the first and counts any difference as a conflict, and every test checks that count stays 0. **Directory entries** can be added as a third record kind (field 6 in the proto's `oneof`). Their merge rule would keep the highest epoch; that rule goes in `Copy::apply`.
+
+The copy currently answers `lookup_request`, the duplicate check a Submit makes first. The planner's `snapshot()` still reads the store, because claims are not in the copy.
+
+### Numbering
+
+Every record a node commits gets `(origin node_id, incarnation, seq)`.
+
+- **Incarnation**: claimed once at startup with create-if-absent on `incarnations/<node_id>/<n>`, taking the next free `n`. The node lists the prefix, then tries `max + 1` and moves up on a 412.
+- **seq**: starts at 1 in each incarnation.
+- **Version vector**: for each `(origin, incarnation)`, the highest *contiguous* seq this node holds. Records past a gap are kept, but the vector does not advance past the gap.
+
+A restarted node never reuses a number it may have given out before it died. This holds even when no live peer has that record, which is the case the incarnation test covers.
+
+### Messages (new `PeerSync` gRPC service on the node's port)
+
+| When | What |
+|---|---|
+| After a successful commit or resolve | `PushRecords` to every peer, through **one ordered outbox per peer**. The outbox batches a backlog of up to 500 records per call and has a 1 s timeout per call. Fire-and-forget: the commit reply never waits for it. A full outbox (10,000 records) drops the push, and that loss is repaired like any other lost push. |
+| A receiver sees a gap (12 arrives without 11) | `SyncSince` for that one stream (`only_listed = true`), asked of the sender first and then of the other peers. |
+| Rejoin (startup, or the end of a mute) | `SyncSince` with the full vector **to every peer at once**. The node keeps the first answer. It then pushes back what that peer lacked (from the reply's `has` vector) and runs the same exchange with the other peers in the background. If no first page arrives within **2 s**, the node loads `requests/` and `resolutions/` from the store instead. |
+| Every 10 s | Anti-entropy: the same exchange with one peer, in turn. This repairs a lost *last* push, which no later push would reveal as a gap. |
+| Debug | `SyncSince` with `only_listed = true` and an empty vector returns no records, only `copy_hash` and `copy_records`. To print all three and say MATCH or DIFFER: `cargo run -p node --example peer_copy_hash -- --config config/nodes.lab.toml`. |
+
+`copy_hash` is FNV-1a 64 over the numbered records, sorted by key. Two equal copies give the same hash.
+
+A muted node sends nothing (its outboxes skip) and answers nothing: incoming calls are held until the mute ends, then dropped, like the Node service's gate.
+
+**Backend:** peer sync runs only with the S3 backend. With `backend = "memory"`, each node has its own unshared store, so a copy would answer lookups for plans that the node's own store never saw. With the memory backend nothing changes.
+
+## 2. The hooks in other people's code
+
+Everything else is new files: `peer_sync.rs`, `peer_sync_tests.rs` and `examples/peer_copy_hash.rs`. Each hook line is marked `// P4 peer-sync hook (D-08)`.
+
+| Hook | File (owner) | Lines | What it does |
+|---|---|---|---|
+| (a) push after a successful commit | `main.rs` (P1; the S3 branch is P5's) | `+12 −1` | Wraps the S3 store with `PeerSync::wrap`. The wrapper calls the real store and, only on `Committed` or a successful resolve, numbers the record and queues the push. Also `attach` (mute and readiness handle, anti-entropy) and one `add_optional_service` line to serve the RPCs. Plus the `mod peer_sync;` line. |
+| (b) extra readiness condition | `rejoin.rs` (P3), `state.rs` (P1) | `+4`, `+4` | `rejoin.rs`: one call, `peer_sync::rejoin_condition(state)`, after the store reload and before "a peer was heard". `state.rs`: one `peer_sync` field (a `OnceLock`, empty on the memory backend) so the rule can reach the copy. |
+| (c) the two RPCs | `proto/rescuemesh.proto` (P1) | `+76` | A new `PeerSync` service and new messages at the end of the file. No existing field, message or service changed. |
+
+### Where this differs from the brief, and why
+
+1. **Hook (a) is a store wrapper installed in `main.rs`, not a call inside `handle_submit`.** Three code paths commit: Submit (`service.rs`), the pending-queue dispatcher (`dispatch.rs`) and Resolve (`service.rs`). Read-through also needs a hook on `lookup_request`. All four already go through the `SharedState` store, so one wrapper covers them with **zero lines changed in `service.rs` and `dispatch.rs`**. The push still happens right after the store's `Committed`, in `PeerSyncStore::commit`.
+2. **The RPCs are a new service, not new methods on `Node`.** Adding methods to `Node` would force edits in four implementations of it: `NodeService`, the client's `mock_server`, the client's test `Fake`, and the election test's `UnavailableNode`.
+3. **Two small additions beyond the brief.**
+   - **Push-back on rejoin:** the rejoining node sends the peer what the peer lacks. Without it, a record that only the rejoining node holds never spreads, and the incarnation test does not converge.
+   - **Periodic anti-entropy:** repairs a lost last push.
+
+   Both live inside `peer_sync.rs`.
+
+### Who to brief
+
+- **P1**: the proto section and the `state.rs` field. `main.rs` changes in 4 places, all marked: the mod line, the wrap, attach, and the extra service.
+- **P3**: the one line in `rejoin.rs`. After a mute, readiness waits for the peer sync too. This normally adds about 40 ms (a peer answers, since only one node is muted at a time). If no peer answers, it adds 2 s plus a full store load. **P6** should know this, because it lengthens MUTE_END → READY in that case.
+- **P5**: the S3 branch of `main.rs` now passes the S3 store through `PeerSync::wrap`. The sweeper still uses the bare S3 store, as before.
+
+### Readiness, and a node started alone
+
+The condition is "peer sync done, or the store fallback used". It never blocks forever:
+- With no peers configured, the store fallback runs at once.
+- If peers are configured but none answers, the fallback runs after 2 s.
+- If the store load fails, it is retried every 200 ms. The rule's own step 2 has already proved the store reachable.
+
+A node started alone in a 1-node config becomes ready through the fallback (tested through `rejoin.rs`). In a 3-node config, P3's existing step 3 ("a peer was heard") still keeps a lone node not ready until a second node runs. That is unchanged behaviour, already documented in DESIGN_LOG ("P3: Rejoin readiness rule").
+
+## 3. Test results
+
+Each test runs in-process: 3 nodes, real gRPC between them over localhost, one fake S3 gateway, debug build, Windows 11. The whole set was run 5 times: 40 of 40 passed. The full workspace is green (node: 193 passed, 13 ignored; the ignored ones are the existing live-gateway tests).
+
+| Test | What it shows | Result |
+|---|---|---|
+| `rejoin_after_2000_commits_matches_the_peers` | Nodes 1 and 2 commit 1,000 plans and 1,000 resolves while node 3 is down. Node 3 then starts with an empty copy and rejoins. | Node 3 gets all 2,000 from a peer. Its key set equals node 1's, and the 3 hashes are equal. The store fallback loads the same 2,000 keys. 0 conflicts. |
+| `a_dropped_push_is_detected_as_a_gap_and_filled` | Node 1's push of seq 11 to node 2 is dropped. | Node 2: `gap_requests = 1`, `gaps_filled = 1`. All three copies hold 20 records with the same hash (`1312ef637aeba8ef`, identical in all 5 runs). Node 3 made no gap request. |
+| `a_dropped_last_push_is_repaired_by_anti_entropy` | Seq 20 to node 2 is dropped, and nothing comes after it. | No gap is seen (node 2 holds 19). Anti-entropy brings it to 20, and the hashes match. |
+| `incarnations_let_copies_converge_after_a_restart` | Node 1 pushes record 101 to A (node 2) only. A goes away. Node 1 restarts (incarnation 2) while only B (node 3) answers, then commits 50 more. A returns and rejoins. | All three converge to 151 records with one hash. Each holds `q101`. 0 conflicts. |
+| `naive_renumbering_diverges` | The same run with naive numbering: no incarnation, and the restarted node continues from B's seq. | **Diverges, as expected.** The restarted node numbers its first new record 101 again. A believes it already has 101, so it never gets `q102`, and B never gets the old `q101`. Both hold 150 records but the hashes differ (A `700f4a1b…`, nodes 1 and B `8e6cb475…`). No error is raised anywhere. |
+| `a_commit_never_pushed_is_still_found_through_the_store` | The edge case (section 4). | Passes. The test also checks the debug call: on all 3 nodes, `SyncSince(only_listed, ∅)` returns the same hash as the copy. |
+| `no_peer_answers_so_the_store_is_used_after_2_s` | Peers are configured, none answers. | The copy comes from the store after 2.0–4.0 s (asserted). The restart took the next incarnation (n + 1). |
+| `a_node_started_alone_becomes_ready_through_the_store_fallback` | A 1-node config, run through `rejoin.rs` (hook b). | Ready. Source: Store, 1 record. The lookup is answered from the copy. |
+
+### Rejoin times, 2,000 records (5 runs; the peer path and the store load 3 times per run)
+
+| Path | Time |
+|---|---|
+| **Peer sync** (`SyncSince`, one page of 2,000 records) | **35–64 ms, typically ~42 ms** |
+| Store load alone (list `requests/` + `resolutions/`, 2,000 GETs at 32 in parallel) | 285–332 ms, typically ~300 ms |
+| Whole fallback rejoin (no peer answers: 2 s wait, then the store load) | 2,310–2,412 ms |
+
+So the peer path is about **7× faster than reading the store**. Against the full fallback, which a node only takes when no peer answers, it is about **55× faster**.
+
+These are localhost numbers against an in-process fake, in a debug build. In the lab the store side will be slower: SeaweedFS is behind a real gateway and each GET is a network round trip. The peer side is one gRPC message of about 300 KB. **Neither number has been measured on the lab machines yet.**
+
+## 4. The edge case: a commit that was never pushed
+
+Node 1's commit reaches the store, and node 1 dies before its push leaves. The test commits through node 1's bare S3 store, so nothing is numbered or pushed, and then kills node 1.
+
+- Nodes 2 and 3 do not have the record (`lookup_plan` returns `None`).
+- `lookup_request("edge")` on node 2 and node 3 still returns the plan: the copy misses, and the call reads through to the store.
+- Node 1 restarts and rejoins from a peer. Its copy cannot know about the record either. Its `lookup_request` also returns the plan, through the store.
+
+What this means:
+- A record like this stays **only in the store**. It is never numbered, so no copy will ever hold it, and the three hashes still match (they cover numbered records).
+- A node that loaded from the store fallback does hold it, but in its unnumbered store-loaded map. That map serves lookups and is not part of the hash.
+
+Read-through is what keeps answers correct here.
+
+## 5. Limits
+
+- **The copy is never truncated.** It grows with the committed records, about 150 bytes each. That is fine for lab runs. A long-lived system would need Bayou's truncation, with the store as the base.
+- **Store-loaded records are unnumbered.** They serve lookups at once. They are not in the hash until anti-entropy brings their numbered copies, which takes up to one 10 s round per peer.
+- **The same resolve on two nodes is numbered twice.** It is merged by key, so it is harmless.
+- **Not yet tested:** the real binary with the S3 backend, SeaweedFS, two gateways, and the lab network. Docker was in use by another session.
