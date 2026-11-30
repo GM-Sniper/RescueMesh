@@ -251,6 +251,41 @@ mod tests {
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
     }
 
+    /// Over the network, as in the lab: one server on one port with both services, as main
+    /// builds it. A client registers through `DirectoryClient`, queries back, and the same
+    /// port still answers the Phase 1 `Node` service.
+    #[tokio::test]
+    async fn node_and_directory_share_one_port_over_real_grpc() {
+        use common::pb::directory_client::DirectoryClient;
+        use common::pb::directory_server::DirectoryServer;
+        use common::pb::node_client::NodeClient;
+        use common::pb::node_server::NodeServer;
+
+        use crate::service::NodeService;
+
+        let addr = "127.0.0.1:57391"; // a port no other test uses
+        let cfg = ClusterConfig::parse(&format!("[[nodes]]\nid = 1\naddr = \"{addr}\"\n")).unwrap();
+        let state = Arc::new(NodeState::new(1, cfg.clone(), Peers::new(&cfg, 1).unwrap()));
+        let rules = DirectoryRules::new(Arc::new(MemoryDirectoryStore::new()), cfg.directory);
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(NodeServer::new(NodeService::new(state.clone())))
+                .add_service(DirectoryServer::new(DirectoryService::new(state, Arc::new(rules))))
+                .serve(addr.parse().unwrap()),
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await; // let it start listening
+
+        let mut dir = DirectoryClient::connect(format!("http://{addr}")).await.unwrap();
+        dir.register(register_req(10_001, 100)).await.unwrap();
+        let found = dir.query(pb::QueryRequest::default()).await.unwrap().into_inner().registrations;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].endpoint, "127.0.0.1:60001");
+
+        let mut node = NodeClient::connect(format!("http://{addr}")).await.unwrap();
+        let hb = node.heartbeat(pb::HeartbeatRequest { from_node: 2, seq: 9 }).await.unwrap().into_inner();
+        assert_eq!((hb.node_id, hb.seq), (1, 9));
+    }
+
     #[tokio::test(start_paused = true)] // tokio's fake clock: the 5 s mute passes instantly
     async fn a_muted_node_drops_directory_calls_and_stores_nothing() {
         let svc = service();
