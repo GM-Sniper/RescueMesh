@@ -9,21 +9,29 @@
 //!   `peer_addr` is a client listener or client socket, never a cloud node: this is the
 //!   evidence that the cloud is off the data path.
 //! * `result`: the reply status (`GRANTED`, `REFUSED_BUSY`, `STALE`, `OK`, ...) or, for `out`,
-//!   `SILENT`, `DISCONNECTED`, `FAILED:<code>`.
+//!   `SILENT`, `DISCONNECTED`, `FAILED:<code>`; for `in`, `HANDLER_FAILED` if the handler crashed.
 //! * `repeat`: 1 if the message_id had been seen before (the stored reply was returned).
 //!   For `Forward` rows this is the duplicate count P6 needs.
 //! * `latency_us`: `out` = send to reply (or to the timeout); `in` = time spent handling.
+//!   Measured before the row is written, so writing the log never adds to it.
 //!
 //! One log can be shared by every logical client in a process (`client_id` tells them apart).
+//! Rows go to disk in batches: every `FLUSH_EVERY_ROWS` rows or every `FLUSH_EVERY`, whichever
+//! comes first, and when the log is dropped. A crash can lose at most the last batch.
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const HEADER: &str =
     "run_id,client_id,direction,call,peer_client,peer_addr,message_id,result,repeat,latency_us,wall_ts_us";
+
+/// Write to disk after this many rows...
+pub const FLUSH_EVERY_ROWS: usize = 100;
+/// ...or when this much time has passed since the last write to disk.
+pub const FLUSH_EVERY: Duration = Duration::from_secs(1);
 
 /// One row; see the module comment for the columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,9 +47,24 @@ pub struct PeerLogRow {
     pub latency_us: u64,
 }
 
+struct Writer {
+    out: BufWriter<File>,
+    unflushed: usize,
+    last_flush: Instant,
+}
+
+impl Writer {
+    fn flush(&mut self) {
+        // A full disk must not stop the client; the rows are lost, the calls are not.
+        let _ = self.out.flush();
+        self.unflushed = 0;
+        self.last_flush = Instant::now();
+    }
+}
+
 pub struct PeerLog {
     run_id: String,
-    out: Mutex<Option<BufWriter<File>>>,
+    out: Mutex<Option<Writer>>,
     /// Rows kept in memory too when enabled (tests, and the demo panel's live view).
     memory: Mutex<Option<Vec<PeerLogRow>>>,
 }
@@ -64,7 +87,11 @@ impl PeerLog {
         }
         Ok(PeerLog {
             run_id: run_id.to_string(),
-            out: Mutex::new(Some(out)),
+            out: Mutex::new(Some(Writer {
+                out,
+                unflushed: 0,
+                last_flush: Instant::now(),
+            })),
             memory: Mutex::new(None),
         })
     }
@@ -88,7 +115,7 @@ impl PeerLog {
     }
 
     pub fn record(&self, row: PeerLogRow) {
-        if let Some(out) = self.out.lock().unwrap().as_mut() {
+        if let Some(w) = self.out.lock().unwrap().as_mut() {
             let wall_us = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_micros())
@@ -107,17 +134,33 @@ impl PeerLog {
                 row.latency_us,
                 wall_us
             );
-            // A full disk must not stop the client; the row is lost, the call is not.
-            let _ = writeln!(out, "{line}").and_then(|_| out.flush());
+            let _ = writeln!(w.out, "{line}");
+            w.unflushed += 1;
+            if w.unflushed >= FLUSH_EVERY_ROWS || w.last_flush.elapsed() >= FLUSH_EVERY {
+                w.flush();
+            }
         }
         if let Some(rows) = self.memory.lock().unwrap().as_mut() {
             rows.push(row);
         }
     }
 
+    /// Writes any rows still waiting to disk (call at the end of a run; dropping does it too).
+    pub fn flush(&self) {
+        if let Some(w) = self.out.lock().unwrap().as_mut() {
+            w.flush();
+        }
+    }
+
     /// Rows kept in memory (empty unless created with `in_memory`).
     pub fn rows(&self) -> Vec<PeerLogRow> {
         self.memory.lock().unwrap().clone().unwrap_or_default()
+    }
+}
+
+impl Drop for PeerLog {
+    fn drop(&mut self) {
+        self.flush();
     }
 }
 
@@ -148,18 +191,60 @@ mod tests {
         }
     }
 
-    #[test]
-    fn header_once_then_one_row_per_call() {
+    fn temp_path() -> (std::path::PathBuf, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("peerlog-{}", uuid::Uuid::new_v4()));
         let path = dir.join("peer-calls.csv");
-        PeerLog::open(&path, "r1").unwrap().record(row("m1"));
+        (dir, path)
+    }
+
+    fn lines(path: &Path) -> Vec<String> {
+        std::fs::read_to_string(path).unwrap().lines().map(String::from).collect()
+    }
+
+    #[test]
+    fn header_once_then_one_row_per_call() {
+        let (dir, path) = temp_path();
+        PeerLog::open(&path, "r1").unwrap().record(row("m1")); // dropped at once: flushed
         PeerLog::open(&path, "r1").unwrap().record(row("m,2"));
-        let text = std::fs::read_to_string(&path).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
+        let lines = lines(&path);
         assert_eq!(lines[0], HEADER);
         assert_eq!(lines.len(), 3);
         assert!(lines[1].starts_with("r1,10001,out,RequestResource,10002,127.0.0.1:7000,m1,GRANTED,0,1234,"));
         assert!(lines[2].contains(",\"m,2\","));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rows_reach_the_disk_in_batches_not_one_by_one() {
+        let (dir, path) = temp_path();
+        let log = PeerLog::open(&path, "r1").unwrap();
+        for i in 0..5 {
+            log.record(row(&format!("m{i}")));
+        }
+        assert_eq!(lines(&path).len(), 1, "5 rows are still waiting (only the header is on disk)");
+        log.flush();
+        assert_eq!(lines(&path).len(), 6);
+
+        for i in 0..FLUSH_EVERY_ROWS {
+            log.record(row(&format!("n{i}")));
+        }
+        assert_eq!(lines(&path).len(), 1 + 5 + FLUSH_EVERY_ROWS, "a full batch is written by itself");
+
+        log.record(row("last"));
+        drop(log);
+        assert_eq!(lines(&path).len(), 1 + 5 + FLUSH_EVERY_ROWS + 1, "dropping the log writes the rest");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_quiet_log_is_written_after_a_second() {
+        let (dir, path) = temp_path();
+        let log = PeerLog::open(&path, "r1").unwrap();
+        log.record(row("a"));
+        std::thread::sleep(FLUSH_EVERY + Duration::from_millis(50));
+        log.record(row("b")); // the next row finds the batch older than a second
+        assert_eq!(lines(&path).len(), 3);
+        drop(log);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

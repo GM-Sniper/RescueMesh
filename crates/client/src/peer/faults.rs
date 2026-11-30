@@ -3,6 +3,22 @@
 //! pulled: incoming calls hang (the caller sees silence) and outgoing calls are not sent.
 //! A delay slows every message this client sends or handles, so the demo can make a renewal
 //! arrive after the lease ended and create a conflicting claim.
+//!
+//! **One switch per client, shared with the cloud side (P1's middleware).** A disconnected
+//! client must reach neither its peers nor the cloud. `PeerNode::faults()` hands out this
+//! switch; the middleware uses it like this:
+//!
+//! ```ignore
+//! let faults = peer_node.faults().clone();
+//! // Before every cloud call (Register, Query, Submit, ...):
+//! if faults.is_disconnected() { /* offline: log locally (P3), do not call the cloud */ }
+//! // A background task that re-registers after every disconnect:
+//! loop {
+//!     faults.wait_until_disconnected().await;
+//!     faults.wait_while_disconnected().await; // returns at reconnect (timed or by command)
+//!     // re-register, then deliver the notes left while offline, before anything else
+//! }
+//! ```
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -69,7 +85,8 @@ impl FaultSwitch {
         }
     }
 
-    /// Returns once connected (at once if already connected).
+    /// Returns once connected (at once if already connected). This is the "reconnected"
+    /// signal: it also returns when a timed disconnect runs out on its own.
     pub async fn wait_while_disconnected(&self) {
         loop {
             let notified = self.changed.notified();
@@ -83,6 +100,19 @@ impl FaultSwitch {
                     }
                 }
             }
+        }
+    }
+
+    /// Returns once disconnected (at once if already disconnected), by any command,
+    /// including `PeerNode::kill`.
+    pub async fn wait_until_disconnected(&self) {
+        loop {
+            // Created before the check, so a disconnect between the two still wakes us.
+            let notified = self.changed.notified();
+            if self.is_disconnected() {
+                return;
+            }
+            notified.await;
         }
     }
 
@@ -157,6 +187,35 @@ mod tests {
         let started = std::time::Instant::now();
         f.wait_while_disconnected().await;
         assert!(started.elapsed() >= Duration::from_millis(50));
+    }
+
+    #[tokio::test]
+    async fn the_middleware_loop_sees_every_disconnect_and_reconnect() {
+        let f = Arc::new(FaultSwitch::new());
+        let reconnects = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let watcher = {
+            let (f, reconnects) = (f.clone(), reconnects.clone());
+            tokio::spawn(async move {
+                loop {
+                    f.wait_until_disconnected().await;
+                    f.wait_while_disconnected().await;
+                    reconnects.fetch_add(1, Ordering::SeqCst); // here P1 re-registers
+                }
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(reconnects.load(Ordering::SeqCst), 0, "nothing happens while connected");
+
+        f.disconnect(); // by command...
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        f.reconnect();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(reconnects.load(Ordering::SeqCst), 1);
+
+        f.disconnect_for(Duration::from_millis(40)); // ...and timed, ending on its own
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(reconnects.load(Ordering::SeqCst), 2);
+        watcher.abort();
     }
 
     #[tokio::test]
