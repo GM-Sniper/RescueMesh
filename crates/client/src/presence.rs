@@ -7,7 +7,12 @@
 //! Done rule (meeting list 4.5): the call is done as soon as ONE node answers OK, so a muted or
 //! dead node never holds a client up. Every node that stayed silent (or answered "unavailable")
 //! is sent the very same request again in the background, a few times, so it catches up shortly.
-//! Resending is safe: a node that already has it only moves the expiry.
+//! Resending is safe: a node that already has it only moves the expiry. If no node answers at
+//! all, `register` returns an error; `register_until_ok` (start and reconnect) keeps resending
+//! the same request until one does.
+//!
+//! Reconnect: `spawn_reconnect_watch` registers again, with a new epoch, every time the client
+//! comes back from a disconnect (Ziad's `FaultSwitch`).
 //!
 //! Epoch: a new one (the client's clock in unix ms, always higher than the last) on start, on
 //! reconnect and when the zone or offers change; it replaces the old entry and clears a suspect
@@ -34,6 +39,9 @@ use uuid::Uuid;
 
 use crate::peer::FaultSwitch;
 
+/// How often the reconnect watch checks whether the client went offline.
+const RECONNECT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// A Register that at least one node accepted.
 #[derive(Debug, Clone)]
 pub struct Registered {
@@ -54,7 +62,7 @@ pub enum PresenceError {
     Disconnected,
     /// A node refused the request as invalid; retrying the same request cannot help.
     Invalid(String),
-    /// No node answered OK in time. The silent ones keep being retried in the background.
+    /// No node answered OK in time.
     NoNode(String),
 }
 
@@ -167,11 +175,56 @@ impl Presence {
                 Answer::Invalid(why) => return Err(PresenceError::Invalid(why)),
             }
         }
-        // Nobody said OK. Keep trying the silent ones in the background anyway.
-        let this = self.clone();
-        let req = request.clone();
-        tokio::spawn(async move { this.follow_up(JoinSet::new(), retry, req).await });
+        // Nobody said OK. No background resends here: `register_until_ok` resends the whole
+        // request itself, so the two never send it twice.
         Err(PresenceError::NoNode(last_error))
+    }
+
+    /// For start and reconnect: registers with a new epoch and, while no node answers, resends
+    /// the very same request every `retry_gap` until one does. Gives up only if the client is
+    /// disconnected, a node refuses the request as invalid, or a newer Register replaced it.
+    pub async fn register_until_ok(self: &Arc<Self>) -> Result<Registered, PresenceError> {
+        if self.faults.is_disconnected() {
+            return Err(PresenceError::Disconnected);
+        }
+        let request = self.request(self.next_epoch());
+        loop {
+            match self.send(request.clone()).await {
+                Err(PresenceError::NoNode(why)) => {
+                    tokio::time::sleep(self.cfg.retry_gap()).await;
+                    if self.faults.is_disconnected() {
+                        return Err(PresenceError::Disconnected);
+                    }
+                    if self.epoch() != request.epoch {
+                        return Err(PresenceError::NoNode(format!("{why}; replaced by a newer Register")));
+                    }
+                }
+                done => return done,
+            }
+        }
+    }
+
+    /// Background task: every time the client comes back from a disconnect, registers again
+    /// with a new epoch (`register_until_ok`) and hands the result to `on_registered`, which is
+    /// where the notes in the reply get handled.
+    pub fn spawn_reconnect_watch<F>(self: &Arc<Self>, on_registered: F) -> tokio::task::JoinHandle<()>
+    where
+        F: Fn(Registered) + Send + Sync + 'static,
+    {
+        let this = self.clone();
+        tokio::spawn(async move {
+            loop {
+                // The switch has no "went offline" signal, so check it every 100 ms.
+                while !this.faults.is_disconnected() {
+                    tokio::time::sleep(RECONNECT_POLL).await;
+                }
+                this.faults.wait_while_disconnected().await;
+                if let Ok(done) = this.register_until_ok().await {
+                    on_registered(done);
+                }
+                // Disconnected again before any node answered: the loop waits for the next reconnect.
+            }
+        })
     }
 
     /// Background: waits for the calls still running, then resends `request` to every node that
@@ -385,12 +438,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_node_answering_is_an_error_and_background_retries_are_bounded() {
+    async fn background_resends_are_bounded() {
+        let (p, seen, _) = presence(&[Mode::Ok, Mode::SilentFirst(100)]).await;
+        p.register().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        // Node 2: 1 send + 3 background resends, then it stops.
+        assert_eq!((count(&seen[0]), count(&seen[1])), (1, 4));
+    }
+
+    #[tokio::test]
+    async fn no_node_answering_is_an_error_without_background_resends() {
         let (p, seen, _) = presence(&[Mode::SilentFirst(100), Mode::SilentFirst(100)]).await;
         assert!(matches!(p.register().await, Err(PresenceError::NoNode(_))));
-        tokio::time::sleep(Duration::from_millis(1_500)).await;
-        // 1 send + 3 background retries each, then it stops.
-        assert_eq!((count(&seen[0]), count(&seen[1])), (4, 4));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!((count(&seen[0]), count(&seen[1])), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn register_until_ok_resends_the_same_request_until_a_node_answers() {
+        let (p, seen, _) = presence(&[Mode::SilentFirst(2)]).await;
+        let done = p.register_until_ok().await.unwrap();
+        let got = seen[0].lock().unwrap();
+        assert_eq!(got.len(), 3, "two silent tries, then OK");
+        assert!(got.iter().all(|r| r.request_id == done.request_id && r.epoch == done.epoch));
+    }
+
+    #[tokio::test]
+    async fn coming_back_from_a_disconnect_registers_again_with_a_new_epoch() {
+        let (p, seen, faults) = presence(&[Mode::Ok, Mode::Ok]).await;
+        let first = p.register().await.unwrap();
+        let handled = Arc::new(Mutex::new(Vec::new()));
+        let h = handled.clone();
+        let watch = p.spawn_reconnect_watch(move |done| h.lock().unwrap().push(done.epoch));
+
+        faults.disconnect_for(Duration::from_millis(300));
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let epochs = handled.lock().unwrap().clone();
+        assert_eq!(epochs.len(), 1, "registered once after the reconnect");
+        assert!(epochs[0] > first.epoch, "with a new epoch");
+        for s in &seen {
+            assert_eq!(s.lock().unwrap().last().unwrap().epoch, epochs[0], "on every node");
+        }
+        watch.abort();
     }
 
     #[tokio::test]
