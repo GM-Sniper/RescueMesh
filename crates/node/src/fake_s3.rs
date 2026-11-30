@@ -92,6 +92,9 @@ struct Inner {
 pub struct FakeS3 {
     inner: Arc<Inner>,
     pub endpoint: String,
+    /// One HTTP client for every store a test makes on this fake: connections are reused, so
+    /// 1,000-run tests do not exhaust local ports (Windows keeps closed ones in TIME_WAIT).
+    pub client: reqwest::Client,
 }
 
 impl FakeS3 {
@@ -107,6 +110,11 @@ impl FakeS3 {
         FakeS3 {
             inner,
             endpoint: format!("http://{addr}"),
+            client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_millis(2_500))
+                .no_proxy()
+                .build()
+                .unwrap(),
         }
     }
 

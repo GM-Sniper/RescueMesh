@@ -11,11 +11,11 @@ use common::domain::*;
 use common::shared_state::{CommitOutcome, SharedState};
 
 use crate::fake_s3::FakeS3;
-use crate::s3_store::{Claim, RequestRecord, S3Store};
+use crate::s3_store::{Claim, Decision, RequestRecord, S3Store};
 
 pub(crate) const RUNS: usize = 1_000;
 /// Short, so a run can wait past it quickly. Correctness must not depend on it (D-13).
-pub(crate) const LEASE_MS: u64 = 40;
+pub(crate) const LEASE_MS: u64 = 5;
 
 pub(crate) fn ambulance(id: u64) -> Resource {
     Resource {
@@ -66,7 +66,7 @@ pub(crate) async fn store(fake: &FakeS3, bucket: &str, lease_ms: u64, n_resource
         request_timeout_ms: 2_500,
     };
     Arc::new(
-        S3Store::connect(&cfg, (1..=n_resources).map(ambulance).collect())
+        S3Store::connect_with(&cfg, (1..=n_resources).map(ambulance).collect(), fake.client.clone())
             .await
             .expect("fake gateway"),
     )
@@ -111,6 +111,27 @@ pub(crate) fn violations(fake: &FakeS3, bucket: &str) -> Vec<String> {
     bad
 }
 
+/// Waits (up to 5 s) until `bucket` has an object at `key`.
+async fn until_exists(fake: &FakeS3, bucket: &str, key: &str) {
+    for _ in 0..5_000 {
+        if fake.objects(bucket, key).iter().any(|(k, _)| k == key) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("{key} never appeared");
+}
+
+/// The outcome's variant name, for tallies.
+fn kind(o: &CommitOutcome) -> String {
+    format!("{o:?}").split(['(', ' ', '{']).next().unwrap().to_string()
+}
+
+/// Waits past the lease of every claim written so far.
+async fn past_the_lease() {
+    tokio::time::sleep(Duration::from_millis(LEASE_MS + 3)).await;
+}
+
 /// The scenario of the F4 finding, end to end:
 /// 1. holder A claims R1, R2 and reaches its last write (`requests/<A>`), where the fake
 ///    gateway stalls it;
@@ -119,7 +140,6 @@ pub(crate) fn violations(fake: &FakeS3, bucket: &str) -> Vec<String> {
 /// 4. A's stalled write goes through.
 /// Whatever B gets, no resource may end up in two committed plans.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "fails until D-13 (next commit): 1000 of 1000 runs double-book R2"]
 async fn holder_stalled_past_its_lease_never_shares_a_resource_1000_runs() {
     let fake = FakeS3::start().await;
     let mut bad = Vec::new();
@@ -135,14 +155,35 @@ async fn holder_stalled_past_its_lease_never_shares_a_resource_1000_runs() {
             tokio::spawn(async move { sa.commit(&ra, incident(1), plan(1, &[1, 2])).await })
         };
         let stalled = hold.next().await; // A is at its last write
-        tokio::time::sleep(Duration::from_millis(LEASE_MS + 10)).await; // A's lease is over
-        let b = sb.commit(&rb, incident(2), plan(2, &[2, 3])).await;
+        past_the_lease().await;
+        let mut b_task = {
+            let (sb, rb) = (sb.clone(), rb.clone());
+            tokio::spawn(async move { sb.commit(&rb, incident(2), plan(2, &[2, 3])).await })
+        };
+        // While A stays stalled, B may write A's answer for it (D-13 roll-forward, after
+        // finding A's COMMITTED decision). That write hits the same hold: let it through.
+        let mut rolled_forward = false;
+        let b = loop {
+            tokio::select! {
+                b = &mut b_task => break b.unwrap(),
+                held = hold.next() => {
+                    rolled_forward = true;
+                    held.release();
+                }
+            }
+        };
         stalled.release();
         let a = a.await.unwrap();
         fake.clear_holds();
 
-        let b_kind = format!("{b:?}").split(['(', ' ', '{']).next().unwrap().to_string();
-        *b_outcomes.entry(b_kind).or_default() += 1;
+        *b_outcomes.entry(kind(&b)).or_default() += 1;
+        if rolled_forward {
+            *b_outcomes.entry("B rolled A forward".into()).or_default() += 1;
+        }
+        // D-13: A's COMMITTED decision was written before the stall, so B cannot abort it.
+        if b != (CommitOutcome::ResourceTaken { resource_id: 2 }) {
+            bad.push(format!("run {run}: B ended {b:?}, expected ResourceTaken on R2"));
+        }
         if !matches!(a, CommitOutcome::Committed) {
             bad.push(format!("run {run}: A ended {a:?}, expected Committed"));
         }
@@ -150,4 +191,246 @@ async fn holder_stalled_past_its_lease_never_shares_a_resource_1000_runs() {
     }
     println!("B outcomes: {b_outcomes:?}; violations: {}", bad.len());
     assert!(bad.is_empty(), "{} violations in {RUNS} runs, first: {:?}", bad.len(), bad.first());
+}
+
+/// D-13's arbitration point itself: A (the holder) and B (taking A's expired R2 over) both
+/// reach `decisions/<A>/<attempt>`, and the fake gateway decides who lands first:
+/// - even runs: A's `COMMITTED` first, so B's abort fails and B must leave R2 alone;
+/// - odd runs: B's `ABORTED` first, so A's commit fails, A gives R1 back and plans again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn commit_and_abort_race_on_one_record_both_orders_1000_runs() {
+    let fake = FakeS3::start().await;
+    let mut bad = Vec::new();
+    for run in 0..RUNS {
+        let bucket = format!("order{run}");
+        let (sa, sb) = (store(&fake, &bucket, LEASE_MS, 3).await, store(&fake, &bucket, LEASE_MS, 3).await);
+        let (ra, rb) = (format!("a{run}-x"), format!("b{run}-x"));
+        let mut hold = fake.hold_puts(&format!("decisions/{ra}/"));
+
+        let a = {
+            let (sa, ra) = (sa.clone(), ra.clone());
+            tokio::spawn(async move { sa.commit(&ra, incident(1), plan(1, &[1, 2])).await })
+        };
+        let commit = hold.next().await; // A: claims held, about to write COMMITTED
+        assert!(commit.body_str().contains("COMMITTED"));
+        past_the_lease().await;
+        let b = {
+            let (sb, rb) = (sb.clone(), rb.clone());
+            tokio::spawn(async move { sb.commit(&rb, incident(2), plan(2, &[2, 3])).await })
+        };
+        let abort = hold.next().await; // B: about to abort A's attempt
+        assert!(abort.body_str().contains("ABORTED"));
+        assert_eq!(commit.key, abort.key, "both race on the same record");
+        let key = commit.key.clone();
+
+        let a_first = run % 2 == 0;
+        let (first, second) = if a_first { (commit, abort) } else { (abort, commit) };
+        first.release();
+        until_exists(&fake, &bucket, &key).await;
+        second.release();
+        let (a, b) = (a.await.unwrap(), b.await.unwrap());
+        fake.clear_holds();
+
+        let taken = CommitOutcome::ResourceTaken { resource_id: 2 };
+        let (want_a, want_b) = if a_first {
+            (CommitOutcome::Committed, taken)
+        } else {
+            (taken, CommitOutcome::Committed)
+        };
+        if a != want_a || b != want_b {
+            bad.push(format!("run {run} (A first: {a_first}): A {a:?}, B {b:?}"));
+        }
+        if !a_first && !fake.objects(&bucket, "claims/1").is_empty() {
+            bad.push(format!("run {run}: aborted A did not give R1 back"));
+        }
+        bad.extend(violations(&fake, &bucket).into_iter().map(|v| format!("run {run}: {v}")));
+    }
+    println!("violations: {}", bad.len());
+    assert!(bad.is_empty(), "{} violations in {RUNS} runs, first: {:?}", bad.len(), bad.first());
+}
+
+/// A node crashes after its `COMMITTED` decision but before `requests/<A>`: the fake gateway
+/// fails that write. The commit must be neither lost nor doubled. One recovery path per run,
+/// in turn:
+/// 0. another request B wants R2 after the lease: B must not get it, and A's answer appears;
+/// 1. the client retries A on another node at once: it gets A's original plan back;
+/// 2. the sweeper rolls it forward.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crash_after_committed_before_the_answer_is_finished_not_lost_1000_runs() {
+    let fake = FakeS3::start().await;
+    let mut bad = Vec::new();
+    let a_plan = plan(1, &[1, 2]);
+    for run in 0..RUNS {
+        let bucket = format!("crash{run}");
+        let (sa, sb) = (store(&fake, &bucket, LEASE_MS, 3).await, store(&fake, &bucket, LEASE_MS, 3).await);
+        let ra = format!("a{run}-x");
+        let mut hold = fake.hold_puts(&format!("requests/{ra}"));
+        let a = {
+            let (sa, ra, p) = (sa.clone(), ra.clone(), a_plan.clone());
+            tokio::spawn(async move { sa.commit(&ra, incident(1), p).await })
+        };
+        hold.next().await.fail(); // the "crash": the answer never reaches the gateway
+        let a = a.await.unwrap();
+        fake.clear_holds();
+        if !matches!(a, CommitOutcome::StateUnavailable(_)) {
+            bad.push(format!("run {run}: A ended {a:?}, expected StateUnavailable"));
+        }
+        if sb.lookup_request(&ra).await.unwrap().is_some() {
+            bad.push(format!("run {run}: answer present before recovery"));
+        }
+
+        match run % 3 {
+            0 => {
+                past_the_lease().await;
+                let b = sb.commit(&format!("b{run}-x"), incident(2), plan(2, &[2, 3])).await;
+                if b != (CommitOutcome::ResourceTaken { resource_id: 2 }) {
+                    bad.push(format!("run {run}: B ended {b:?}, expected ResourceTaken on R2"));
+                }
+            }
+            1 => {
+                let retry = sb.commit(&ra, incident(1), a_plan.clone()).await;
+                if retry != CommitOutcome::AlreadyCommitted(a_plan.clone()) {
+                    bad.push(format!("run {run}: retry ended {retry:?}"));
+                }
+            }
+            _ => {
+                sb.sweep_claims().await.unwrap();
+            }
+        }
+        match sb.lookup_request(&ra).await.unwrap() {
+            Some(p) if p == a_plan => {}
+            other => bad.push(format!("run {run} (path {}): lookup gave {other:?}", run % 3)),
+        }
+        bad.extend(violations(&fake, &bucket).into_iter().map(|v| format!("run {run}: {v}")));
+    }
+    println!("violations: {}", bad.len());
+    assert!(bad.is_empty(), "{} violations in {RUNS} runs, first: {:?}", bad.len(), bad.first());
+}
+
+/// Unchanged by D-13: a retry of a committed request gets the stored plan and writes nothing.
+#[tokio::test]
+async fn retry_and_lookup_return_the_stored_plan_as_before() {
+    let fake = FakeS3::start().await;
+    let (s1, s2) = (store(&fake, "retry", 10_000, 3).await, store(&fake, "retry", 10_000, 3).await);
+    let p = plan(1, &[1, 2]);
+    assert_eq!(s1.commit("r1", incident(1), p.clone()).await, CommitOutcome::Committed);
+    let decisions = fake.objects("retry", "decisions/").len();
+    // Another node, even with a different plan: the stored one comes back.
+    assert_eq!(
+        s2.commit("r1", incident(1), plan(1, &[3])).await,
+        CommitOutcome::AlreadyCommitted(p.clone())
+    );
+    assert_eq!(s2.lookup_request("r1").await.unwrap(), Some(p));
+    assert_eq!(fake.objects("retry", "decisions/").len(), decisions, "a retry starts no attempt");
+    assert!(fake.objects("retry", "claims/3").is_empty(), "nor claims anything");
+}
+
+/// Many requests on three nodes, every claim expired at once (1 ms lease): takeovers and
+/// commits interleave as much as they can. Nothing may be booked twice or half-committed, and
+/// every request told `Committed` finds its own plan stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_requests_with_instant_lease_expiry_never_double_book_1000_runs() {
+    let fake = FakeS3::start().await;
+    let mut bad = Vec::new();
+    let mut outcomes: HashMap<String, usize> = HashMap::new();
+    let mut seed: u64 = 0x5eed;
+    let mut next = move |n: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    for run in 0..RUNS {
+        let bucket = format!("chaos{run}");
+        let mut nodes = Vec::new();
+        for _ in 0..3 {
+            nodes.push(store(&fake, &bucket, 1, 5).await);
+        }
+        let mut tasks = Vec::new();
+        for r in 0..6u64 {
+            let size = 1 + next(3);
+            let mut ids: Vec<u64> = Vec::new();
+            while (ids.len() as u64) < size {
+                let id = 1 + next(5);
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            let p = plan(100 + r, &ids);
+            let node = nodes[next(3) as usize].clone();
+            let rid = format!("r{run}-{r}");
+            tasks.push(tokio::spawn(async move {
+                let mut last = CommitOutcome::Pending;
+                for _ in 0..5 {
+                    last = node.commit(&rid, incident(100 + r), p.clone()).await;
+                    if !matches!(last, CommitOutcome::ResourceTaken { .. }) {
+                        break;
+                    }
+                }
+                (rid, p, last)
+            }));
+        }
+        for t in tasks {
+            let (rid, p, outcome) = t.await.unwrap();
+            *outcomes.entry(kind(&outcome)).or_default() += 1;
+            let stored = nodes[0].lookup_request(&rid).await.unwrap();
+            match &outcome {
+                CommitOutcome::Committed if stored.as_ref() != Some(&p) => {
+                    bad.push(format!("run {run}: {rid} Committed but stored {stored:?}"))
+                }
+                CommitOutcome::ResourceTaken { .. } if stored.is_some() => {
+                    bad.push(format!("run {run}: {rid} told ResourceTaken but has an answer"))
+                }
+                CommitOutcome::StateUnavailable(e) => bad.push(format!("run {run}: {rid}: {e}")),
+                _ => {}
+            }
+        }
+        bad.extend(violations(&fake, &bucket).into_iter().map(|v| format!("run {run}: {v}")));
+    }
+    println!("outcomes: {outcomes:?}; violations: {}", bad.len());
+    assert!(bad.is_empty(), "{} violations in {RUNS} runs, first: {:?}", bad.len(), bad.first());
+}
+
+/// Garbage: once a request has its answer and its claims are confirmed, the sweeper deletes
+/// every decision record of that request; an ABORTED record of a request with no answer stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sweeper_collects_decisions_of_answered_requests_only() {
+    let fake = FakeS3::start().await;
+    let (sa, sb) = (store(&fake, "gc", LEASE_MS, 3).await, store(&fake, "gc", LEASE_MS, 3).await);
+    // A is aborted by B at its commit point (the odd case above).
+    let mut hold = fake.hold_puts("decisions/a/");
+    let a = {
+        let sa = sa.clone();
+        tokio::spawn(async move { sa.commit("a", incident(1), plan(1, &[1, 2])).await })
+    };
+    let commit = hold.next().await;
+    past_the_lease().await;
+    let b = {
+        let sb = sb.clone();
+        tokio::spawn(async move { sb.commit("b", incident(2), plan(2, &[2, 3])).await })
+    };
+    let abort = hold.next().await;
+    let key = abort.key.clone();
+    abort.release();
+    until_exists(&fake, "gc", &key).await;
+    commit.release();
+    assert_eq!(b.await.unwrap(), CommitOutcome::Committed);
+    assert_eq!(a.await.unwrap(), CommitOutcome::ResourceTaken { resource_id: 2 });
+    fake.clear_holds();
+
+    sb.sweep_claims().await.unwrap();
+    let left: Vec<String> = fake.objects("gc", "decisions/").into_iter().map(|(k, _)| k).collect();
+    assert_eq!(left, vec![key.clone()], "only A's ABORTED record stays (A has no answer)");
+    let (_, body) = fake.objects("gc", &key).remove(0);
+    assert!(matches!(
+        serde_json::from_slice::<Decision>(&body).unwrap(),
+        Decision::Aborted { .. }
+    ));
+
+    // A plans again (a new attempt) and commits: now A is answered too.
+    assert_eq!(sa.commit("a", incident(1), plan(1, &[1])).await, CommitOutcome::Committed);
+    sb.sweep_claims().await.unwrap();
+    assert!(fake.objects("gc", "decisions/").is_empty(), "every request answered: nothing left");
+    assert!(violations(&fake, "gc").is_empty());
+    assert_eq!(sa.lookup_request("a").await.unwrap(), Some(plan(1, &[1])));
 }

@@ -16,6 +16,7 @@ reqwest.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 futures-util.workspace = true
+uuid.workspace = true  # D-13: one random attempt_id per commit attempt (S3 backend)
 tracing-subscriber = { workspace = true, features = ["env-filter"] }  # RUST_LOG=debug shows more
 
 [dev-dependencies]
