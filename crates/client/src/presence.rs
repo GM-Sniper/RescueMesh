@@ -6,7 +6,10 @@
 //!
 //! Done rule (meeting list 4.5): the call is done as soon as ONE node answers OK, so a muted or
 //! dead node never holds a client up. Every node that stayed silent (or answered "unavailable")
-//! is sent the very same request again in the background, a few times, so it catches up shortly.
+//! is sent the very same request again in the background until it answers, with growing waits
+//! (2 s, 4 s, 8 s, ... up to 30 s), so it catches up whenever it comes back, however long it was
+//! muted. This is the backup for the in-memory stand-in; the SeaweedFS directory has one shared
+//! table, so there a node cannot fall behind.
 //! Resending is safe: a node that already has it only moves the expiry. If no node answers at
 //! all, `register` returns an error; `register_until_ok` (start and reconnect) keeps resending
 //! the same request until one does.
@@ -21,8 +24,8 @@
 //! Notes come from the first OK reply. A note that node did not have stays on the others and
 //! arrives with a later Register (notes are kept until acked).
 //!
-//! Timing is the `[directory]` table of the cluster config: call_timeout_ms, background_retries,
-//! retry_gap_ms.
+//! Timing is the `[directory]` table of the cluster config: call_timeout_ms, retry_gap_ms,
+//! retry_gap_max_ms.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -199,17 +202,19 @@ impl Presence {
     }
 
     /// For start and reconnect: registers with a new epoch and, while no node answers, resends
-    /// the very same request every `retry_gap` until one does. Gives up only if the client is
+    /// the very same request until one does (waits growing from `retry_gap` to `retry_gap_max`). Gives up only if the client is
     /// disconnected, a node refuses the request as invalid, or a newer Register replaced it.
     pub async fn register_until_ok(self: &Arc<Self>) -> Result<Registered, PresenceError> {
         if self.faults.is_disconnected() {
             return Err(PresenceError::Disconnected);
         }
         let request = self.request(self.next_epoch());
+        let mut gap = self.cfg.retry_gap();
         loop {
             match self.send(request.clone()).await {
                 Err(PresenceError::NoNode(why)) => {
-                    tokio::time::sleep(self.cfg.retry_gap()).await;
+                    tokio::time::sleep(gap).await;
+                    gap = self.cfg.next_retry_gap(gap);
                     if self.faults.is_disconnected() {
                         return Err(PresenceError::Disconnected);
                     }
@@ -246,9 +251,11 @@ impl Presence {
     }
 
     /// Background: waits for the calls still running, then resends `request` to every node that
-    /// did not answer OK, up to `background_retries` times each, `retry_gap` apart. Stops early
-    /// for a node once it answers, and for everyone once a newer Register replaced this one or
-    /// the client is disconnected (it registers again on reconnect).
+    /// did not answer OK until it does: no fixed count, so a node muted for any length catches up
+    /// once its mute ends. The wait starts at `retry_gap` and doubles up to `retry_gap_max`, so a
+    /// node that stays dead costs one small call per that period. Stops for a node once it
+    /// answers (OK or invalid), and for everyone once a newer Register replaced this one or the
+    /// client is disconnected (it registers again on reconnect).
     async fn follow_up(
         self: Arc<Self>,
         mut running: JoinSet<(NodeId, Answer)>,
@@ -260,11 +267,10 @@ impl Presence {
                 retry.push(id);
             }
         }
-        for _ in 0..self.cfg.background_retries {
-            if retry.is_empty() {
-                return;
-            }
-            tokio::time::sleep(self.cfg.retry_gap()).await;
+        let mut gap = self.cfg.retry_gap();
+        while !retry.is_empty() {
+            tokio::time::sleep(gap).await;
+            gap = self.cfg.next_retry_gap(gap);
             if self.epoch() != request.epoch || self.faults.is_disconnected() {
                 return; // replaced by a newer Register, or offline: nothing to catch up on
             }
@@ -397,7 +403,7 @@ mod tests {
 
     /// Short timings so the tests run fast.
     fn fast() -> DirectoryConfig {
-        DirectoryConfig { call_timeout_ms: 200, background_retries: 3, retry_gap_ms: 100, ..Default::default() }
+        DirectoryConfig { call_timeout_ms: 200, retry_gap_ms: 50, retry_gap_max_ms: 100, ..Default::default() }
     }
 
     fn identity() -> ClientIdentity {
@@ -455,12 +461,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn background_resends_are_bounded() {
-        let (p, seen, _) = presence(&[Mode::Ok, Mode::SilentFirst(100)]).await;
-        p.register().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(1_500)).await;
-        // Node 2: 1 send + 3 background resends, then it stops.
-        assert_eq!((count(&seen[0]), count(&seen[1])), (1, 4));
+    async fn a_node_silent_for_long_is_resent_to_until_it_answers_then_left_alone() {
+        // Node 2 stays silent for 6 tries (a long mute), then answers.
+        let (p, seen, _) = presence(&[Mode::Ok, Mode::SilentFirst(6)]).await;
+        let done = p.register().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        assert_eq!(count(&seen[1]), 7, "resent until it answered on the 7th try");
+        assert!(seen[1].lock().unwrap().iter().all(|r| r.request_id == done.request_id));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!((count(&seen[0]), count(&seen[1])), (1, 7), "then no more resends");
     }
 
     #[tokio::test]
