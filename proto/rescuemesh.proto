@@ -5,6 +5,7 @@
 // v3 (Tue Oct 27): removes LogEntry, ApplyPlan, Replicate* and FetchLog*: shared state moved to a DFS, nodes no longer replicate.
 // v4 (Sat Nov 21): Phase 2, as in the Phase 2 Contract. Directory service (cloud calls), Peer service
 //   (client to client), Resource gets owner and lease_duration_ms, Assignment gets created_at_ms and expires_at_ms.
+// v5 (Mon Nov 30): P4 peer-sync hook (D-08): new PeerSync service and its messages (end of file). Nothing existing changed.
 // Rule: every state-changing message carries request_id.
 // Rule: never change or reuse a field number once it is merged.
 syntax = "proto3";
@@ -438,3 +439,78 @@ message ForwardMessage {
 }
 
 message ForwardAck {}           // OK
+
+// =====================================================================
+// P4 peer-sync hook (D-08): peer copies of committed records, Bayou-style.
+// New service and new messages only; no existing field or message changed.
+// Served by every cloud node on the same port as Node (crates/node/src/peer_sync.rs).
+// The store stays the referee: a record is pushed only after the store said it committed.
+// =====================================================================
+
+service PeerSync {
+  // After a commit, the winner sends the numbered record to each peer. Fire-and-forget:
+  // the client's reply never waits for it. A receiver that sees a gap asks with SyncSince.
+  rpc PushRecords(PushRecordsRequest) returns (PushRecordsReply);
+
+  // "This is what I hold; send me what I lack." Used on rejoin (full vector), for gap
+  // repair (only_listed = true) and for background anti-entropy.
+  // Debug: only_listed = true with an empty `have` returns no records, only copy_hash.
+  rpc SyncSince(SyncSinceRequest) returns (SyncSinceReply);
+}
+
+// One entry of a version vector.
+message StreamPosition {
+  uint32 origin = 1;       // node that committed the records
+  uint64 incarnation = 2;  // which run of that node (claimed in the store at startup)
+  uint64 seq = 3;          // highest contiguous seq held (records start at 1); 0 = none
+}
+
+// A committed plan (`requests/<request_id>` in the store) with its incident.
+message CommittedPlan {
+  string request_id = 1;
+  Incident incident = 2;
+  Plan plan = 3;
+}
+
+// A resolve (`resolutions/<request_id>` in the store).
+message ResolvedIncident {
+  string request_id = 1;
+  uint64 incident_id = 2;
+}
+
+// One committed record with its number (origin, incarnation, seq).
+message SyncedRecord {
+  uint32 origin = 1;
+  uint64 incarnation = 2;
+  uint64 seq = 3;
+  oneof body {
+    CommittedPlan plan = 4;
+    ResolvedIncident resolution = 5;
+    // Next: directory entries (highest epoch wins) as field 6.
+  }
+}
+
+message PushRecordsRequest {
+  uint32 from_node = 1;
+  repeated SyncedRecord records = 2;  // in seq order per stream
+}
+
+message PushRecordsReply {
+  uint32 node_id = 1;
+}
+
+message SyncSinceRequest {
+  uint32 from_node = 1;
+  repeated StreamPosition have = 2;  // the caller's version vector
+  bool only_listed = 3;              // true: only the streams in `have` (gap repair); false: every stream
+  uint32 max_records = 4;            // 0 = the responder's default page size
+}
+
+message SyncSinceReply {
+  uint32 node_id = 1;
+  repeated SyncedRecord records = 2;  // what the caller lacks, in seq order per stream
+  repeated StreamPosition has = 3;    // the responder's vector, so the caller can push back what it lacks
+  bool more = 4;                      // page was full: ask again with the updated vector
+  string copy_hash = 5;               // hash over the responder's sorted records (the three must match)
+  uint64 copy_records = 6;            // records in the responder's copy
+}
