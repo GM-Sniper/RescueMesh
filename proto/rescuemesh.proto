@@ -221,6 +221,7 @@ message Offer {
 message Suspect {
   uint32 reporter = 1;        // client that reported the silence
   uint64 reported_at_ms = 2;  // cloud node's clock when the report was written
+  uint64 reported_epoch = 3;  // P4 (D-04): the target's epoch the reporter saw; 0 = not given
 }
 
 // One directory entry, stored at directory/<client_id>.
@@ -248,6 +249,10 @@ message RegisterRequest {
 message RegisterReply {
   uint64 expires_in_ms = 1;     // how long this registration lasts (a duration, not a time: clocks differ between PCs)
   repeated Note notes = 2;      // every unexpired note for this client; handle these before anything else
+  // P4 (D-09): true = the request's epoch is lower than the stored one, so nothing was written;
+  // register again with stored_epoch + 1.
+  bool stale = 3;
+  uint64 stored_epoch = 4;      // the epoch stored for this client after this call
 }
 
 message QueryRequest {
@@ -265,6 +270,7 @@ message ReportSuspectRequest {
   string request_id = 1;
   uint32 reporter = 2;          // client that saw the silence
   uint32 target = 3;            // client that did not answer
+  uint64 epoch = 4;             // P4 (D-04): the target's epoch the reporter saw (from Query); 0 = flag the current entry
 }
 
 message ReportSuspectReply {}   // OK. Ignored by the node if the target registered after the report

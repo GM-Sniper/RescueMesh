@@ -72,6 +72,15 @@ pub trait DirectoryStore: Send + Sync {
     /// Every stored registration, expired ones included (the rules filter them).
     async fn list(&self) -> Result<Vec<pb::Registration>, DirectoryError>;
 
+    /// P4 (D-06): the registrations a Query for `zone` must look at; a superset is fine, the
+    /// rules filter. Default: everything (a full scan). A per-zone index replaces only this.
+    async fn list_candidates(
+        &self,
+        _zone: Option<pb::Zone>,
+    ) -> Result<Vec<pb::Registration>, DirectoryError> {
+        self.list().await
+    }
+
     /// Stores `note` unless a note with the same (to, note_id) exists, acked or not. Returns false
     /// if it existed.
     async fn add_note(&self, note: pb::Note) -> Result<bool, DirectoryError>;
@@ -177,9 +186,10 @@ pub enum Outcome {
     Created,
     /// Register: a higher epoch replaced the entry (restart, zone move, offer change).
     Replaced,
-    /// Register: same epoch (a retry); only the expiry moved.
-    Refreshed,
-    /// Register: a lower epoch (an old, delayed message); nothing changed.
+    /// Register: same epoch (a retry); the stored answer is returned, nothing is written (D-09).
+    Retry,
+    /// Register: a lower epoch (an old, delayed message); nothing changed, the reply says STALE
+    /// with the stored epoch (D-09).
     IgnoredOlder,
     /// ReportSuspect: the target is now marked.
     Marked,
@@ -187,6 +197,9 @@ pub enum Outcome {
     AlreadySuspect,
     /// ReportSuspect: no live entry for the target; nothing changed.
     UnknownTarget,
+    /// ReportSuspect: the reporter saw another epoch than the stored one (the target registered
+    /// again since); nothing changed (D-04).
+    StaleReport,
     /// LeaveNote: stored.
     NoteAdded,
     /// LeaveNote: the same note_id was already there (a retry); nothing changed.
@@ -201,11 +214,12 @@ impl Outcome {
         match self {
             Outcome::Created => "created",
             Outcome::Replaced => "replaced",
-            Outcome::Refreshed => "refreshed",
+            Outcome::Retry => "retry",
             Outcome::IgnoredOlder => "ignored_older",
             Outcome::Marked => "marked",
             Outcome::AlreadySuspect => "already_suspect",
             Outcome::UnknownTarget => "unknown_target",
+            Outcome::StaleReport => "stale_report",
             Outcome::NoteAdded => "note_added",
             Outcome::NoteDuplicate => "note_duplicate",
             Outcome::Acked => "acked",
@@ -228,9 +242,13 @@ impl DirectoryRules {
         DirectoryRules { store, cfg }
     }
 
-    /// Register: a higher epoch replaces the entry and clears the suspect flag, the same epoch only
-    /// refreshes the expiry, a lower epoch is ignored. An expired entry with the same epoch counts
-    /// as absent: a fresh entry, without the old suspect flag. The reply carries every unexpired note.
+    /// Register: a higher epoch replaces the entry, clears the suspect flag and sets a new expiry;
+    /// the same epoch is a retry: the stored answer, nothing written (P4, D-09: Register fans out to
+    /// all 3 nodes, and a rewrite per retry made them contend on `If-Match`); a lower epoch is
+    /// STALE: nothing written, and the reply carries the stored epoch so the client can register
+    /// with stored + 1 (D-09). To extend its lease a client registers with a higher epoch. An
+    /// expired entry with the same epoch counts as absent: a fresh entry, without the old suspect
+    /// flag. The reply carries every unexpired note.
     pub async fn register(
         &self,
         req: pb::RegisterRequest,
@@ -247,21 +265,27 @@ impl DirectoryRules {
                 Some((cur, v)) if req.epoch == cur.epoch && cur.expires_at_ms <= now_ms => {
                     (fresh(&req, now_ms + lease), Some(v), Outcome::Created) // was gone: start over
                 }
-                Some((mut cur, v)) if req.epoch == cur.epoch => {
-                    cur.expires_at_ms = now_ms + lease; // a retry: keep the entry, move the expiry
-                    (cur, Some(v), Outcome::Refreshed)
-                }
                 Some((cur, _)) => {
-                    // An older message than what is stored: change nothing.
-                    let left = cur.expires_at_ms.saturating_sub(now_ms);
-                    let notes = self.pending_notes(req.client_id, now_ms).await?;
-                    let reply = pb::RegisterReply { expires_in_ms: left, notes };
-                    return Ok((reply, Outcome::IgnoredOlder));
+                    // Same epoch: a retry, answered from what is stored. Lower: STALE. Either
+                    // way nothing is written.
+                    let stale = req.epoch < cur.epoch;
+                    let reply = pb::RegisterReply {
+                        expires_in_ms: cur.expires_at_ms.saturating_sub(now_ms),
+                        notes: self.pending_notes(req.client_id, now_ms).await?,
+                        stale,
+                        stored_epoch: cur.epoch,
+                    };
+                    let outcome = if stale { Outcome::IgnoredOlder } else { Outcome::Retry };
+                    return Ok((reply, outcome));
                 }
             };
             if self.store.put(new, expected).await? {
-                let notes = self.pending_notes(req.client_id, now_ms).await?;
-                let reply = pb::RegisterReply { expires_in_ms: lease, notes };
+                let reply = pb::RegisterReply {
+                    expires_in_ms: lease,
+                    notes: self.pending_notes(req.client_id, now_ms).await?,
+                    stale: false,
+                    stored_epoch: req.epoch,
+                };
                 return Ok((reply, outcome));
             }
             // Someone wrote in between (a retry of this client racing itself): read again.
@@ -272,9 +296,11 @@ impl DirectoryRules {
         )))
     }
 
-    /// Query: live entries, optionally only in one zone and/or with an offer of one resource type,
-    /// optionally without suspects. Fixed order (not suspected first, then by client_id), so the
-    /// same table gives the same answer on every node.
+    /// Query: live entries, optionally only in one zone (the client's registered zone) and/or with an
+    /// offer of one resource type. Expired entries are always skipped; suspects are returned,
+    /// marked, after everyone else (P4, D-11: `online_only` skips expired entries only, which every
+    /// Query already does). Fixed order (not suspected first, then by client_id), limit applied
+    /// after sorting, so the same table gives the same answer on every node.
     pub async fn query(
         &self,
         req: &pb::QueryRequest,
@@ -296,13 +322,12 @@ impl DirectoryRules {
         };
         let mut found: Vec<pb::Registration> = self
             .store
-            .list()
+            .list_candidates(req.zone)
             .await?
             .into_iter()
             .filter(|r| r.expires_at_ms > now_ms)
             .filter(|r| zone.is_none_or(|z| r.zone.is_some_and(|rz| same_zone(rz, z))))
             .filter(|r| capability.is_none_or(|c| r.offers.iter().any(|o| o.resource_type == c)))
-            .filter(|r| !(req.online_only && r.suspect.is_some()))
             .collect();
         found.sort_by_key(|r| (r.suspect.is_some(), r.client_id));
         if req.limit > 0 {
@@ -312,6 +337,8 @@ impl DirectoryRules {
     }
 
     /// ReportSuspect: mark the target as reported silent. A registration with a newer epoch clears it.
+    /// P4 (D-04): only if the stored epoch is the one the reporter saw (`req.epoch`; 0 = flag the
+    /// current entry), so a report about an old registration cannot flag a new one.
     pub async fn report_suspect(
         &self,
         req: &pb::ReportSuspectRequest,
@@ -330,12 +357,16 @@ impl DirectoryRules {
             if cur.expires_at_ms <= now_ms {
                 return Ok(Outcome::UnknownTarget); // expired: Query already leaves it out
             }
+            if req.epoch != 0 && req.epoch != cur.epoch {
+                return Ok(Outcome::StaleReport); // about another registration than the stored one
+            }
             if cur.suspect.is_some() {
                 return Ok(Outcome::AlreadySuspect); // keep the first report's time
             }
             cur.suspect = Some(pb::Suspect {
                 reporter: req.reporter,
                 reported_at_ms: now_ms,
+                reported_epoch: cur.epoch,
             });
             if self.store.put(cur, Some(v)).await? {
                 return Ok(Outcome::Marked);
@@ -597,23 +628,27 @@ mod tests {
         // Zone move: a newer registration with a higher epoch.
         let (_, o) = d.register(reg(10_001, 4, 4, 200), NOW + 5).await.unwrap();
         assert_eq!(o, Outcome::Replaced);
-        // The old "zone (2,3)" message arrives late: ignored.
+        // The old "zone (2,3)" message arrives late: ignored, and STALE with the stored epoch.
         let (reply, o) = d.register(reg(10_001, 2, 3, 100), NOW + 10).await.unwrap();
         assert_eq!(o, Outcome::IgnoredOlder);
         assert_eq!(reply.expires_in_ms, LEASE - 5); // what is left of the stored entry
+        assert!(reply.stale);
+        assert_eq!(reply.stored_epoch, 200);
         let found = d.query(&query_all(), NOW + 10).await.unwrap();
         assert_eq!(found.len(), 1, "one entry per client");
         assert_eq!(found[0].zone, Some(pb::Zone { x: 4, y: 4 }));
     }
 
     #[tokio::test]
-    async fn same_epoch_is_a_retry_that_only_moves_the_expiry() {
+    async fn same_epoch_is_a_retry_answered_from_the_stored_entry() {
+        // P4, D-09: a retry writes nothing; it gets the stored answer (the expiry does not move).
         let d = rules();
         d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
-        let (_, o) = d.register(reg(10_001, 2, 3, 100), NOW + 1_000).await.unwrap();
-        assert_eq!(o, Outcome::Refreshed);
+        let (reply, o) = d.register(reg(10_001, 2, 3, 100), NOW + 1_000).await.unwrap();
+        assert_eq!(o, Outcome::Retry);
+        assert_eq!((reply.expires_in_ms, reply.stale, reply.stored_epoch), (LEASE - 1_000, false, 100));
         let found = d.query(&query_all(), NOW + 1_000).await.unwrap();
-        assert_eq!(found[0].expires_at_ms, NOW + 1_000 + LEASE);
+        assert_eq!(found[0].expires_at_ms, NOW + LEASE);
     }
 
     #[tokio::test]
@@ -661,30 +696,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn suspects_go_last_are_skipped_when_online_only_and_cleared_by_a_newer_epoch() {
+    async fn suspects_go_last_are_still_returned_when_online_only_and_cleared_by_a_newer_epoch() {
         let d = rules();
         d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
         d.register(reg(10_002, 2, 3, 100), NOW).await.unwrap();
-        let report = pb::ReportSuspectRequest { request_id: "s1".into(), reporter: 10_002, target: 10_001 };
+        let report = pb::ReportSuspectRequest { request_id: "s1".into(), reporter: 10_002, target: 10_001, epoch: 100 };
         assert_eq!(d.report_suspect(&report, NOW + 1).await.unwrap(), Outcome::Marked);
         assert_eq!(d.report_suspect(&report, NOW + 2).await.unwrap(), Outcome::AlreadySuspect);
 
         let found = d.query(&query_all(), NOW + 3).await.unwrap();
         assert_eq!(ids(&found), vec![10_002, 10_001], "the suspect comes last");
         let s = found[1].suspect.unwrap();
-        assert_eq!((s.reporter, s.reported_at_ms), (10_002, NOW + 1), "first report kept");
+        assert_eq!((s.reporter, s.reported_at_ms, s.reported_epoch), (10_002, NOW + 1, 100), "first report kept");
+        // P4, D-11: online_only skips expired entries only; the suspect is still returned, last.
         let mut online = query_all();
         online.online_only = true;
-        assert_eq!(ids(&d.query(&online, NOW + 3).await.unwrap()), vec![10_002]);
+        assert_eq!(ids(&d.query(&online, NOW + 3).await.unwrap()), vec![10_002, 10_001]);
 
         // A retry of the old registration does not clear it; a newer epoch does.
         d.register(reg(10_001, 2, 3, 100), NOW + 4).await.unwrap();
-        assert!(d.query(&online, NOW + 4).await.unwrap().iter().all(|r| r.client_id != 10_001));
+        assert!(d.query(&online, NOW + 4).await.unwrap()[1].suspect.is_some());
         d.register(reg(10_001, 2, 3, 200), NOW + 5).await.unwrap();
-        assert_eq!(ids(&d.query(&online, NOW + 5).await.unwrap()), vec![10_001, 10_002]);
+        let found = d.query(&online, NOW + 5).await.unwrap();
+        assert_eq!(ids(&found), vec![10_001, 10_002]);
+        assert!(found.iter().all(|r| r.suspect.is_none()));
 
         // Unknown or expired targets change nothing.
-        let unknown = pb::ReportSuspectRequest { request_id: "s2".into(), reporter: 10_002, target: 10_077 };
+        let unknown = pb::ReportSuspectRequest { request_id: "s2".into(), reporter: 10_002, target: 10_077, epoch: 0 };
         assert_eq!(d.report_suspect(&unknown, NOW).await.unwrap(), Outcome::UnknownTarget);
         assert_eq!(d.report_suspect(&report, NOW + 5 + LEASE).await.unwrap(), Outcome::UnknownTarget);
     }
@@ -774,7 +812,7 @@ mod tests {
         assert!(d.leave_note(n, NOW).await.is_err());
 
         d.register(reg(10_001, 2, 3, 1), NOW).await.unwrap();
-        let itself = pb::ReportSuspectRequest { request_id: "s".into(), reporter: 10_001, target: 10_001 };
+        let itself = pb::ReportSuspectRequest { request_id: "s".into(), reporter: 10_001, target: 10_001, epoch: 0 };
         assert!(matches!(d.report_suspect(&itself, NOW).await, Err(DirectoryError::Invalid(_))));
     }
 
@@ -818,7 +856,7 @@ mod tests {
         let d = rules();
         d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
         d.register(reg(10_002, 2, 3, 100), NOW).await.unwrap();
-        let report = pb::ReportSuspectRequest { request_id: "s1".into(), reporter: 10_002, target: 10_001 };
+        let report = pb::ReportSuspectRequest { request_id: "s1".into(), reporter: 10_002, target: 10_001, epoch: 0 };
         d.report_suspect(&report, NOW + 1).await.unwrap();
         // 10_001's entry expires, then the same client (same epoch) registers again.
         let (_, o) = d.register(reg(10_001, 2, 3, 100), NOW + LEASE + 1).await.unwrap();
