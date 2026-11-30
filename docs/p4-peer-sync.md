@@ -39,15 +39,37 @@ A restarted node never reuses a number it may have given out before it died. Thi
 |---|---|
 | After a successful commit or resolve | `PushRecords` to every peer, through **one ordered outbox per peer**. The outbox batches a backlog of up to 500 records per call and has a 1 s timeout per call. Fire-and-forget: the commit reply never waits for it. A full outbox (10,000 records) drops the push, and that loss is repaired like any other lost push. |
 | A receiver sees a gap (12 arrives without 11) | `SyncSince` for that one stream (`only_listed = true`), asked of the sender first and then of the other peers. |
-| Rejoin (startup, or the end of a mute) | `SyncSince` with the full vector **to every peer at once**. The node keeps the first answer. It then pushes back what that peer lacked (from the reply's `has` vector) and runs the same exchange with the other peers in the background. If no first page arrives within **2 s**, the node loads `requests/` and `resolutions/` from the store instead. |
+| Rejoin (startup, or the end of a mute) | `SyncSince` with the full vector **to every peer at once**. The node syncs from the first peer whose copy is **READY** (D-08c). It then pushes back what that peer lacked (from the reply's `has` vector) and runs the same exchange with the other peers in the background. If no ready copy answers within **2 s**: wait for a lower-id node that is still starting or loading, else load `requests/` and `resolutions/` from the store and number them (D-08c, below). |
 | Every 10 s | Anti-entropy: the same exchange with one peer, in turn. This repairs a lost *last* push, which no later push would reveal as a gap. |
 | Debug | `SyncSince` with `only_listed = true` and an empty vector returns no records, only `copy_hash` and `copy_records`. To print all three and say MATCH or DIFFER: `cargo run -p node --example peer_copy_hash -- --config config/nodes.lab.toml`. |
 
-`copy_hash` is FNV-1a 64 over the numbered records, sorted by key. Two equal copies give the same hash.
+`copy_hash` is FNV-1a 64 over every record in the copy, sorted by key (`requests/<id>`, `resolutions/<id>`). Two equal copies give the same hash. Since D-08c every record in a copy is numbered, including those loaded from the store, so the hash covers all of them.
 
 A muted node sends nothing (its outboxes skip) and answers nothing: incoming calls are held until the mute ends, then dropped, like the Node service's gate.
 
 **Backend:** peer sync runs only with the S3 backend. With `backend = "memory"`, each node has its own unshared store, so a copy would answer lookups for plans that the node's own store never saw. With the memory backend nothing changes.
+
+### D-08c: records loaded from the store sync like any other (Dec 1)
+
+Before D-08c, a node that loaded from the store kept those records in a separate unnumbered map. They served lookups, but they never travelled to peers and were not in the hash. So after a whole-cluster restart the first node held everything, its peers held nothing, and `peer_copy_hash` still said MATCH (the live fallback run below). D-08c makes these records ordinary.
+
+1. **Store-loaded records are numbered.** The loading node numbers every record it reads as its own, `(self, incarnation, next seq)` in key order: 1..N in a fresh process. Ordinary `SyncSince` then carries them. The loaded records are not pushed through the outboxes. Peers fetch them by `SyncSince`, either on their own rejoin or by anti-entropy.
+2. **Lowest id loads, the others wait.** A rejoining node syncs only from a peer whose copy is READY. If none answers within 2 s, it checks the peers that did answer. If a lower-id one is still STARTING or LOADING, it polls that node every 100 ms until its copy is ready, then syncs from it. Otherwise it loads itself. Each wait is only for a lower id, so waits cannot form a cycle. The total wait is capped at 60 s. The state travels in `SyncSinceReply.copy_state`: STARTING, LOADING or READY. A node without D-08c sends UNSPECIFIED, which counts as READY.
+   - *Beyond the brief:* the brief said to wait for a lower id that is *loading*. Waiting for one that is still *starting* as well is what makes a simultaneous boot of all three load once rather than three times (tested).
+3. **Safety net.** Some records arrive under a number this node doesn't hold, for a key (request id) it already holds. Two loaders produce these, and so does a store load meeting copies of the same commits.
+   - **Identical contents:** the record is not stored again. The number *is* recorded: the stream's entry points at the record already held (the same allocation), so the vector advances and nothing is resent or seen as a gap. Counted in `duplicates`.
+   - **Different contents** (should never happen with write-once records): the copy counts a conflict and re-reads the key from the store, which is the referee.
+4. **Closed streams retire.** A stream `(origin, incarnation)` is closed once a later incarnation of that origin is known: the process that numbered it is gone, so its set of records is final. A node retires the stream when all of these hold:
+   - it holds the stream with no gap;
+   - every peer's vector shows the same position, or a floor past it;
+   - each of those vectors was heard *after* this node knew the stream was closed.
+
+   The stream then leaves the advertised vector, and the origin's **floor** moves past it (`IncarnationFloor`, in `SyncSince` both ways). The records stay, numbers included. A peer with that floor is sent nothing for the stream, but a node without it (one just restarted) still gets all of it and retires it in turn. So the vector holds about one line per live node instead of growing with every restart.
+   - *Why views heard after closure:* a stale view could miss a record that a peer received later, which is the incarnation test's shape (101 held only by A). After closure no holder can gain a record that no holder had, so a view heard after closure cannot miss one.
+   - *Why a floor rather than deleting the line:* a peer that has not retired yet would see the stream missing from the vector and resend all of it every round. And a restarted node could never get the stream at all.
+5. **The hash covers every record by key.** With no unnumbered map left, `copy_hash` and `copy_records` describe the whole copy.
+
+Proto (new fields only): `SyncSinceRequest.floors = 5`; `SyncSinceReply.copy_state = 7` and `floors = 8`; new `enum CopyState` and `message IncarnationFloor`.
 
 ## 2. The hooks in other people's code
 
@@ -57,7 +79,7 @@ Everything else is new files: `peer_sync.rs`, `peer_sync_tests.rs` and `examples
 |---|---|---|---|
 | (a) push after a successful commit | `main.rs` (P1; the S3 branch is P5's) | `+12 −1` | Wraps the S3 store with `PeerSync::wrap`. The wrapper calls the real store and, only on `Committed` or a successful resolve, numbers the record and queues the push. Also `attach` (mute and readiness handle, anti-entropy) and one `add_optional_service` line to serve the RPCs. Plus the `mod peer_sync;` line. |
 | (b) extra readiness condition | `rejoin.rs` (P3), `state.rs` (P1) | `+4`, `+4` | `rejoin.rs`: one call, `peer_sync::rejoin_condition(state)`, after the store reload and before "a peer was heard". `state.rs`: one `peer_sync` field (a `OnceLock`, empty on the memory backend) so the rule can reach the copy. |
-| (c) the two RPCs | `proto/rescuemesh.proto` (P1) | `+76` | A new `PeerSync` service and new messages at the end of the file. No existing field, message or service changed. |
+| (c) the two RPCs | `proto/rescuemesh.proto` (P1) | `+96` | A new `PeerSync` service and new messages at the end of the file (76 lines for D-08, 20 for D-08c's new fields, enum and message). No existing field, message or service changed. |
 
 ### Where this differs from the brief, and why
 
@@ -99,6 +121,16 @@ Each test runs in-process: 3 nodes, real gRPC between them over localhost, one f
 | `no_peer_answers_so_the_store_is_used_after_2_s` | Peers are configured, none answers. | The copy comes from the store after 2.0–4.0 s (asserted). The restart took the next incarnation (n + 1). |
 | `a_node_started_alone_becomes_ready_through_the_store_fallback` | A 1-node config, run through `rejoin.rs` (hook b). | Ready. Source: Store, 1 record. The lookup is answered from the copy. |
 
+**D-08c tests** (after rebasing on `p4/f4-check` 7fc0ec0). All 13 peer-sync tests ran 4 times: 52 of 52 passed. The full workspace is green: node 199 passed, 15 ignored (the live-gateway tests). The other session's SeaweedFS tests were running at the same time, so these timings are about 4× the quiet-machine ones.
+
+| Test | What it shows | Result |
+|---|---|---|
+| `full_restart_sequential_boots_sync_from_the_first_loader` (a) | 200 records committed, then all three nodes die. Node 1 boots alone, then node 2, then node 3. | Node 1 loads 200 from the store (about 2.1 s: the 2 s wait plus the load). Its vector is one line, `(1, new incarnation)` 1..200. Node 2 syncs from node 1 in about 25 ms, and node 3 from a peer in about 20 ms. All three hold every store key, and the hash is **non-zero and equal to the hash before the restart** (`5126935a3bea8559`, 200 records). So the store's version of each record equals the commit path's. 0 conflicts, 0 duplicates. |
+| `two_loaders_store_nothing_twice_and_go_quiet` (b) | Nodes 1 and 2 restart at once and cannot hear each other or node 3, so both load: two loaders. Node 3 kept its copy from the commits. Anti-entropy every 100 ms. | MATCH at 200 records on all three. Each node stores **200 records** (distinct allocations) and recorded **400 second numbers** without storing them. 0 conflicts, 0 gap requests. Traffic goes quiet, and **no record moves** over the next 2 s (about 20 rounds per node). |
+| `simultaneous_boot_lowest_id_loads_and_the_others_wait` (b) | All three boot at once. | Only node 1 loads (Store, 58–132 ms, with no 2 s wait since every peer answered "starting"). Nodes 2 and 3 wait, then sync from a ready peer (115–200 ms). 0 duplicates anywhere, so there was one loader. |
+| `closed_streams_retire_and_the_vector_shrinks` (c) | Node 1 commits 10, restarts, commits 5 more. Then three rounds of exchanges. | Vector lines **[2, 2, 2] → [1, 1, 1]**, floors `{1: 2}` on every node. 15 records still on each. Node 3 is then restarted (no floor): it gets all 15, the retired stream's included, and retires it in turn. |
+| `two_versions_of_one_key_are_a_conflict_and_reread` | Unit test of the safety net. | The same record under a second number is recorded as a duplicate. A different version is a conflict, and the key is queued for a store re-read. Every number is in the vector. |
+
 ### Rejoin times, 2,000 records (5 runs; the peer path and the store load 3 times per run)
 
 | Path | Time |
@@ -126,7 +158,7 @@ An earlier pass of rounds 1 to 3 (its hash output was lost to a script bug) gave
 
 Each restart claimed the next incarnation from the store (3, then 4). No peer-sync warnings and no merge conflicts. The node logs do show 90 claim-write timeouts and three `PUT claims/N: HTTP 404` errors, all retried by the client. These are on the claim path, which D-08 does not touch.
 
-**The fallback MATCH says less than it seems.** After all three nodes died, node 1 reloaded 18,868 records from the store into its *unnumbered* map. Nodes 2 and 3 then synced from node 1 and got nothing, because only numbered records travel between peers. So the copies differ (18,868 records vs 0), yet the hash matches, since it covers numbered records only. Lookups stay correct through read-through to the store. Fixing this would mean letting peers serve store-loaded records too, or putting them in the hash.
+**The fallback MATCH says less than it seems.** After all three nodes died, node 1 reloaded 18,868 records from the store into its *unnumbered* map. Nodes 2 and 3 then synced from node 1 and got nothing, because only numbered records travel between peers. So the copies differ (18,868 records vs 0), yet the hash matches, since it covers numbered records only. Lookups stay correct through read-through to the store. **Fixed by D-08c** (section 1): the loading node now numbers what it loads, so nodes 2 and 3 would get all 18,868 records from node 1, and the hash would cover them. The in-process test of exactly this case passes (`full_restart_sequential_boots_sync_from_the_first_loader`). It has not been re-run live yet.
 
 ## 4. The edge case: a commit that was never pushed
 
@@ -137,14 +169,16 @@ Node 1's commit reaches the store, and node 1 dies before its push leaves. The t
 - Node 1 restarts and rejoins from a peer. Its copy cannot know about the record either. Its `lookup_request` also returns the plan, through the store.
 
 What this means:
-- A record like this stays **only in the store**. It is never numbered, so no copy will ever hold it, and the three hashes still match (they cover numbered records).
-- A node that loaded from the store fallback does hold it, but in its unnumbered store-loaded map. That map serves lookups and is not part of the hash.
+- A record like this stays **only in the store** while the copies are fed by peers. Since none of them ever got it, the three hashes still match.
+- Once any node loads from the store (D-08c), it numbers this record with the rest, and from then on it syncs to every copy like any other.
 
 Read-through is what keeps answers correct here.
 
 ## 5. Limits
 
 - **The copy is never truncated.** It grows with the committed records, about 150 bytes each. That is fine for lab runs. A long-lived system would need Bayou's truncation, with the store as the base.
-- **Store-loaded records are unnumbered.** They serve lookups at once. They are not in the hash until anti-entropy brings their numbered copies, which takes up to one 10 s round per peer.
+- **A store load numbers records the peers may already hold** (two loaders, or a load while other copies survive). The safety net records those numbers without storing anything twice, but each number still crosses the network once. That is the price of making a store load ordinary. It is paid only on the fallback path.
+- **Retirement needs every node.** A stream retires only after this node hears every configured peer's vector following the closure. While a node is down, closed streams stay in the vector. That is correct, just not compact.
+- **A record past a gap that no node can fill** stays out of the retired stream's numbers on the nodes that lack it. The store still has it, and the next store load numbers it again.
 - **The same resolve on two nodes is numbered twice.** It is merged by key, so it is harmless.
 - **Not yet tested:** the real binary with the S3 backend, SeaweedFS, two gateways, and the lab network. Docker was in use by another session.

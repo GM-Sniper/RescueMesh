@@ -9,8 +9,12 @@ Reviewers:
 1. Each node keeps an in-memory copy of committed plans (`requests/`) and resolutions. Claims are not copied. The store stays the referee and the fallback: a lookup the copy can't answer reads through to the store.
 2. Each record is numbered `(origin, incarnation, seq)`. The incarnation is claimed with create-if-absent on `incarnations/<node>/<n>`. `seq` starts at 1 in each incarnation. Each node keeps a version vector of the highest contiguous seq per stream.
 3. After a commit, `PushRecords` is fire-and-forget, through one ordered outbox per peer. A receiver that sees a gap sends `SyncSince` for that stream. Anti-entropy with one peer runs every 10 s and repairs a lost last push.
-4. On rejoin, the node sends `SyncSince` to all peers and keeps the first answer, then pushes back what that peer lacks. If no peer answers within 2 s, it loads `requests/` and `resolutions/` from the store.
+4. On rejoin, the node sends `SyncSince` to all peers and syncs from the first whose copy is READY, then pushes back what that peer lacks. With no ready copy, the lowest id loads `requests/` and `resolutions/` from the store and numbers them as its own records, so they sync like any other (D-08c). The others wait for it.
 5. **Only active with `backend = "s3"`.** The memory backend is unchanged.
+
+D-08c also adds a safety net and stream retirement:
+- **Safety net:** a record arriving under a second number for a key the node already holds is not stored again, but the number is recorded. If the contents differ, the node counts a conflict and re-reads the store.
+- **Retirement:** streams of dead incarnations leave the vector once every node holds them whole. Their records stay.
 
 Code: `crates/node/src/peer_sync.rs`. Tests: `peer_sync_tests.rs`. Debug call: `cargo run -p node --example peer_copy_hash -- --config <cluster.toml>` prints MATCH or DIFFER. Full write-up: `docs/p4-peer-sync.md`.
 
@@ -58,9 +62,9 @@ Hook (a) is a store wrapper rather than a call in `handle_submit`. It covers all
              faults: Default::default(),
 +            peer_sync: Default::default(), // P4 peer-sync hook (D-08)
 ```
-`proto/rescuemesh.proto`: 76 lines added; no existing field, message or service changed. It adds `service PeerSync { PushRecords; SyncSince }` and the messages `StreamPosition`, `CommittedPlan`, `ResolvedIncident`, `SyncedRecord` (a `oneof` body, with field 6 reserved for directory entries), `PushRecordsRequest/Reply` and `SyncSinceRequest/Reply`.
+`proto/rescuemesh.proto`: 96 lines added; no existing field, message or service changed. It adds `service PeerSync { PushRecords; SyncSince }` and the messages `StreamPosition`, `CommittedPlan`, `ResolvedIncident`, `SyncedRecord` (a `oneof` body, with field 6 reserved for directory entries), `PushRecordsRequest/Reply` and `SyncSinceRequest/Reply`. D-08c adds `enum CopyState`, `message IncarnationFloor`, `SyncSinceRequest.floors = 5`, `SyncSinceReply.copy_state = 7` and `SyncSinceReply.floors = 8`.
 
-## Tests (in-process: 3 nodes, real gRPC, fake S3; 5 runs, 40/40 passed; workspace green after rebasing on `p4/f4-check` 7fc0ec0, node crate 194 passed / 15 ignored, the ignored ones being the live-gateway tests)
+## Tests (in-process: 3 nodes, real gRPC, fake S3; 13 tests × 4 runs, 52/52 passed; workspace green on `p4/f4-check` 7fc0ec0, node crate 199 passed / 15 ignored, the ignored ones being the live-gateway tests)
 | Test | Result |
 |---|---|
 | Rejoin after 2,000 commits | All 2,000 from a peer, key set equal to the peers', 3 equal hashes, 0 conflicts |
@@ -71,6 +75,10 @@ Hook (a) is a store wrapper rather than a call in `handle_submit`. It covers all
 | Commit stored but never pushed | Not in any copy, yet found on every node through the store |
 | No peer answers | Store fallback after 2 s; next incarnation claimed |
 | Node started alone (1-node config) | Ready through the fallback, via `rejoin.rs` |
+| D-08c (a): full restart, sequential boots | Node 1 loads 200 from the store and numbers them; nodes 2 and 3 sync from it. All hold every record; MATCH with a **non-zero count (200)**, and the same hash as before the restart |
+| D-08c (b): two loaders (1 and 2 cut off at boot, 3 kept its copy) | MATCH; 200 records stored per node, the 400 second numbers recorded but not stored; 0 conflicts; **no record moves** in the 2 s after going quiet |
+| D-08c (b): all three boot at once | Only node 1 loads; nodes 2 and 3 wait and then sync from it (0 duplicates) |
+| D-08c (c): closed stream retirement | Vector lines [2, 2, 2] → [1, 1, 1], floor `{1: 2}`; records stay; a node restarted afterwards still receives the retired stream |
 
 ## Rejoin times
 In-process, 2,000 records: peer sync **about 42 ms** (35–64); store load alone about 300 ms; full fallback about 2.35 s.
@@ -87,7 +95,7 @@ Live: 3 release binaries on one laptop, SeaweedFS 4.56 (one gateway per node), l
 There were no peer-sync warnings and no merge conflicts. Claim-write timeouts and three `PUT claims/N: HTTP 404` errors did occur; the client retried them all, and they are not on the D-08 path. The live run predates the rebase: a 404 on an `If-Match` PUT is the case `e1f4606` ("a lost swap, not an error") now handles.
 
 ## Mute-to-ready effect (P3, P6)
-Readiness now also waits for the copy refill. With a live peer that adds about **+40 ms** (live: 6–67 ms). If no peer answers it adds **+2 s plus a store load** (live: about 1.1 s for 18.9k records). This lengthens P6's MUTE_END → READY only in that case.
+Readiness now also waits for the copy refill. With a live peer that adds about **+40 ms** (live: 6–67 ms). If no peer answers it adds **+2 s plus a store load** (live: about 1.1 s for 18.9k records). This lengthens P6's MUTE_END → READY only in that case. With D-08c, a node that finds no ready copy but a lower-id node already loading also waits for that load to finish.
 
-## Known limit
-Store-loaded records are unnumbered: they serve lookups but don't travel between peers and aren't in the hash. After a whole-cluster restart, the restarted node holds them and its peers don't, yet `peer_copy_hash` still says MATCH (in the live fallback run, 0 numbered records on each node). Answers stay correct through read-through. A follow-up could let peers serve store-loaded records, or hash them.
+## Fixed in this PR (D-08c): records loaded from the store now sync
+In the first live fallback run, the node that reloaded from the store kept those records unnumbered. So its peers never received them, and the hash MATCHed over 0 numbered records. Now the loading node numbers everything it loads as its own, `(self, incarnation, 1..N)` in key order, and the lowest id loads while the others wait. Test (a) above is exactly that live scenario: all three end with every record and a non-zero MATCH. The live run has not been repeated since the fix.
