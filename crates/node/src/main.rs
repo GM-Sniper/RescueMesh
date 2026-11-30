@@ -36,6 +36,9 @@ mod s3_store;
 // One INFO line every 5 s with what the node did (activity.rs).
 mod activity;
 mod dispatch;
+// P4, Fix 4 check: multi-resource commit tests (docs/p4-f4-check.md).
+#[cfg(test)]
+mod f4_check;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
