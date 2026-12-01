@@ -91,6 +91,16 @@ Times are the Contract defaults: lease `[directory].registration_lease_ms` = 30 
 `[shared_state].directory_tombstone_ms` = 60 000, anti-entropy `[shared_state].directory_sync_ms`
 = 30 000.
 
+## Guarantees and limits (memory-first directory, Dec 1)
+
+| Part | Guarantee | Limit |
+|---|---|---|
+| Registration | The highest epoch wins on every node; copies agree once the same Register (or heartbeat UNKNOWN -> re-register, or one anti-entropy round) has reached each node | A node that missed a Register shows the older entry until the client's next heartbeat (<= 10 s) or the next anti-entropy round (<= 30 s) |
+| Directory with the storage down | Queries, new Registrations, heartbeats, flags and Deregisters are answered from memory and never wait on the storage; the backup queue writes them when the storage returns | Changes made while the storage is down are lost if all three nodes restart before it returns |
+| Storage copy after an expiry (the sweep) | A node that sees a client expire deletes the storage copy only if it is not newer | A node that missed 30 s of a live client's heartbeats can delete that client's storage copy while the other nodes still list it. If all three nodes then restart, the client is missing until its next heartbeat gets UNKNOWN and it registers again (<= 10 s). Left as is (Dec 1): it needs both rare events, and it heals itself |
+| Notes with the storage down | Each node keeps its notes in memory and backs them up when it can | Notes are not synced between nodes: a note left on one node is not seen by a client that registers on another while the storage is down |
+| Assignment records | Each node keeps the highest version per lease_id and backs it up | A node that restarts while the storage is down misses the records until each owner's next update |
+
 ## Changes to P1's rules and why (for P1's review)
 
 All in `crates/node/src/directory.rs`. They apply to both stores, so the in-memory stand-in and SeaweedFS still behave identically.
