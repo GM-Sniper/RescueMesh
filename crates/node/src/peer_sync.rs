@@ -744,6 +744,9 @@ impl PeerSync {
     }
 
     /// Hook (a): the store every handler uses, with the copy in front of it.
+    // NOTE(P4 -> P1, P3, P5): main.rs wraps the S3 store with this, so commits and resolves are
+    // pushed to peers. state.rs gets one field, rejoin.rs one call, the proto a new PeerSync service;
+    // nothing existing changes. Only active with the S3 backend.
     pub fn wrap(self: &Arc<Self>, inner: Arc<dyn SharedState>) -> Arc<dyn SharedState> {
         Arc::new(PeerSyncStore {
             inner,
@@ -1456,6 +1459,8 @@ impl SharedState for PeerSyncStore {
 
 /// Hook (b): the extra readiness condition, "peer sync done or store fallback used".
 /// Returns at once on a node without a copy (memory backend).
+// NOTE(P4 -> P3, P6): after a mute, readiness also waits for this sync: usually about +40 ms, or
+// +2 s plus a store load if no peer answers. This lengthens mute-end-to-ready times.
 pub async fn rejoin_condition(state: &NodeState) {
     if let Some(sync) = state.peer_sync.get() {
         sync.rejoin_sync().await;
