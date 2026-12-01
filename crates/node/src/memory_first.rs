@@ -291,6 +291,7 @@ impl MemoryFirstStore {
         self.ready.load(Ordering::Acquire)
     }
 
+    #[allow(dead_code)] // tests and logs
     pub fn has_backup(&self) -> bool {
         self.backup.is_some()
     }
@@ -325,6 +326,7 @@ impl MemoryFirstStore {
     }
 
     /// Pending storage writes (directory + notes), for tests and the logs.
+    #[allow(dead_code)] // tests and logs
     pub fn pending_backup(&self) -> usize {
         self.queue.lock().unwrap().len() + self.note_queue.lock().unwrap().len()
     }

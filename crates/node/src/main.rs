@@ -43,6 +43,7 @@ mod directory;
 mod s3_directory;
 // P4 (D-17..D-19): the memory-first directory (both backends), its sync and the assignments.
 mod memory_first;
+mod directory_sync;
 #[cfg(test)]
 mod fake_s3;
 mod directory_log;
@@ -223,17 +224,37 @@ async fn main() -> anyhow::Result<()> {
     };
     let memory_first = Arc::new(memory_first::MemoryFirstStore::unready(directory_backup, times));
     memory_first.spawn_background(std::time::Duration::from_millis(backend.directory_sweep_ms));
+    // D-19: the other nodes' directory sync addresses (same port as Node).
+    let sync_peers: Vec<(NodeId, String)> = state
+        .config
+        .nodes
+        .iter()
+        .filter(|n| n.id != args.id)
+        .map(|n| (n.id, n.addr.clone()))
+        .collect();
+    let syncer = Arc::new(directory_sync::Syncer::new(memory_first.clone(), args.id, &sync_peers)?);
     {
-        // D-19: rebuild before answering: the storage copy (one lease from now), then a peer.
-        // Until then every directory call answers Unavailable.
+        // D-19: rebuild before answering: the storage copy (one lease from now), then one round
+        // with the first peer that answers within 2 s. Until then every directory call answers
+        // Unavailable. Then anti-entropy every directory_sync_ms with a random live peer.
         let store = memory_first.clone();
+        let syncer = syncer.clone();
+        let alive_state = state.clone();
+        let every = std::time::Duration::from_millis(backend.directory_sync_ms);
         tokio::spawn(async move {
+            let t = std::time::Instant::now();
             match store.load_backup(directory_service::now_ms()).await {
                 Ok((regs, notes)) => tracing::info!(regs, notes, "directory: loaded the storage copy"),
                 Err(e) => tracing::warn!(?e, "directory: storage not reachable at start; peers only"),
             }
+            match syncer.startup().await {
+                Some(s) => tracing::info!(peer = s.peer, differing = s.buckets_differing, pulled = s.pulled,
+                    pushed = s.pushed, "directory: synced with a peer at start"),
+                None => tracing::info!("directory: no peer answered in 2 s; the storage copy alone"),
+            }
             store.set_ready();
-            tracing::info!("directory: ready");
+            tracing::info!(took_ms = t.elapsed().as_millis() as u64, "directory: ready");
+            syncer.spawn_periodic(every, move || alive_state.alive_peers());
         });
     }
     let directory_store: Arc<dyn DirectoryStore> = memory_first.clone();
@@ -247,6 +268,9 @@ async fn main() -> anyhow::Result<()> {
     tonic::transport::Server::builder()
         .add_service(NodeServer::new(NodeService::new(state)))
         .add_service(DirectoryServer::new(directory))
+        .add_service(common::pb::directory_sync_server::DirectorySyncServer::new(
+            directory_sync::SyncService::new(memory_first.clone(), args.id),
+        ))
         .serve(listen)
         .await
         .with_context(|| format!("server on {listen} stopped"))?;

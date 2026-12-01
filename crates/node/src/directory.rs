@@ -131,6 +131,7 @@ pub const DEFAULT_TOMBSTONE_MS: u64 = 60_000;
 
 /// The in-memory stand-in: P4 (D-17, Dec 1) the memory-first store without a storage backup, so
 /// both backends run the same table, presence, tombstone, sweep and sync code.
+#[allow(dead_code)] // the node builds the memory-first store directly; P1's tests use this name
 pub type MemoryDirectoryStore = crate::memory_first::MemoryFirstStore;
 
 /// What a call did. Goes into the node's directory log, so convergence can be measured.
