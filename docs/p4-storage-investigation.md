@@ -19,6 +19,8 @@ The commands to rerun it in the lab on Wednesday are in [Rerun in the lab](#reru
 - **Mid-write power cut on 4.56, with a measured read and write stall**: Section 7.
 - **Rerun commands**: Section 5. The pinned lab setup is in `scripts/lab-seaweedfs.sh`, `deploy/seaweedfs-docker/` and `docs/lab-bringup.md`.
 
+**Update (Dec 1): step B, the ~18 s write hang, is in [Section 8](#8-step-b-the-write-hang-when-the-master-leaders-pc-dies-dec-1).** The hang is the Raft election (3–6 s) plus a fixed, untunable 15 s warm-up of the new leader. A leader PC crash costs 17.5–18.3 s; a leader PC network or power cut costs 24–27 s. Shorter election timeouts save at most 2.3 s but turn a 1–1.5 s stall of the leader PC into a 15 s outage. Recommendation: keep `-electionTimeout=3s`; decide the D-14 deadline (25 s vs about 35 s) on the cut case.
+
 **Results of the first round, on 4.48** (commit `530be3e37`):
 - **Conditional PUTs are routed to one owner filer.** In 4.48, an S3 PUT with `If-None-Match: *` or a single `If-Match: <etag>` goes to one owner filer chosen by a lock ring that the master hands out. That filer checks the condition under its own per-path lock, against its own local metadata.
 - **Steady-state races: no double winners.** 1,000 three-way races per mode, one writer per gateway, gave **0 double successes** for create-if-absent and **0** for compare-and-swap. The 95% upper bound is 0.3% per trial, by the rule of three.
@@ -516,15 +518,124 @@ The probe's own writes (2 s timeout) agree: every probe write on both live gatew
 **Interpretation:**
 - **Reads: 4.56 fixes the read stall.** 4.48 gives intermittent read failures for over a minute and a half after a power cut; 4.56 gives none.
 - **Writes: 4.56 does not fix the write stall.** After the master leader's PC is power-cut, every write waits about 18 s on both versions.
-- **Why the writes wait (a guess):** this is the master failover. New writes need a volume assignment from the Raft leader, so they wait for a new election (`-electionTimeout=3s`) and for the volume servers to register with the new leader. `scripts/lab-seaweedfs.sh` describes this pause in its comment on `-electionTimeout`.
-- **Not tested:** whether killing a non-leader PC stalls writes as long. In the race-across-failures runs (Section 6) writes slow down sharply during every 20 s outage, on both versions; see "No-winner trials" there.
+- **Why the writes wait:** the master failover, confirmed in Section 8. That is the election (3–6 s at `-electionTimeout=3s`) plus a fixed 15 s warm-up of the new leader, which refuses assigns until every volume server has reported.
+- **A non-leader PC:** killing it stalls writes for about 6 s, not 18 s (Section 8).
 - **Data:** no acknowledged write was lost on either version. Writes that timed out may still have landed (16 did on 4.48), which our commit path handles: same `request_id`, then `AlreadyCommitted`.
 
 ---
 
-## 8. Next steps (P4)
+## 8. Step B: the write hang when the master leader's PC dies (Dec 1)
+
+**Question.** After a power cut of the PC that holds the Raft master leader, every write hangs for about 18 s (Section 7). How much of that is the master failover, how much is the filer and volume server, and should we shorten the failover by tuning the masters? The client side is already decided (D-14: P1 adds a 25 s overall deadline with backoff). So this section only decides whether to change the master flags as well. **The pinned flags are unchanged**; this is a report.
+
+### Where the time goes
+
+Source of 4.56 (`604d39101`) and the measurements below agree. A write after a leader failure waits for two things in a row:
+
+1. **The Raft election: 1–2 × `-electionTimeout`.** The masters use `seaweedfs/raft` v1.2.4. A follower that hears nothing from the leader starts an election after a random time in `[electionTimeout, 2 × electionTimeout)` (`followerLoop`, `afterBetween(ElectionTimeout, 2·ElectionTimeout)`). With our pinned `-electionTimeout=3s`, that is 3–6 s; measured: 3.1–5.2 s.
+2. **The new leader's warm-up: a fixed 15 s.** A master that has just become leader answers every assign with HTTP 503 `master is warming up, topology is still loading` for `pulse × WarmupPulseMultiplier` = 5 s × 3 = **15 s** (`weed/topology/topology.go`, `IsWarmingUp`). It waits that long so every volume server can report its volumes first. `pulse` is hard-coded to 5 (`NewTopology(..., 5, ...)` in `master_server.go`; the old `-pulseSeconds` flag is commented out in 4.56). **No flag changes these 15 s.**
+
+So the hang is at least `election + 15 s`. Only the election part can be tuned.
+
+### The master flags for election and heartbeat timing (4.56)
+
+| Flag | Default | Lab (pinned) | What it does |
+|---|---|---|---|
+| `-electionTimeout` | `10s` | **`3s`** | A follower starts an election after `[1, 2) ×` this with no word from the leader. The leader also steps down if it cannot reach a quorum for this long (`checkQuorumActive`). A candidate's vote round also times out after `[1, 2) ×` this. |
+| `-heartbeatInterval` | `300ms` | default | Leader → follower heartbeat, multiplied by a random `[1, 1.25)` per master. |
+| `-raftHashicorp` | `false` | default | Switches to the hashicorp Raft library (its own `ElectionTimeout` / `HeartbeatTimeout` from the two flags above). Not tested: it changes the on-disk Raft state, so it means wiping all 3 PCs. |
+| `-resumeState` | `true` | default | Only affects a single-master restart (it shortens the first election); no effect on failover in a 3-master cluster. |
+| (none) | 15 s | 15 s | The leader warm-up above: `pulse` (5 s, hard-coded) × 3. |
+
+Built-in safety in `seaweedfs/raft` v1.2.4: **PreVote** (Raft thesis §9.6). A follower that was briefly stalled first asks "would you vote for me?". The others say no while they still hear a live leader, so a stalled *follower* cannot depose a healthy leader (confirmed below).
+
+### How it was measured
+
+`spike/seaweedfs/lab-topology/failover/`: one Python process inside the Docker network (`failover.py`) both drives the load and triggers the failure through the Docker socket, so all timestamps come from one clock. Every run is on a **fresh cluster** built from `deploy/seaweedfs-docker` (pinned 4.56). The only change is `failover/pc.sh`, a copy of `deploy/seaweedfs-docker/pc.sh` that adds `MASTER_EXTRA` (extra master flags, last one wins) and hold files, so one process can be killed on its own.
+
+During each run:
+- **Writes:** a create-if-absent PUT of a fresh key through every gateway every 0.2 s (our commit path), 40 s client timeout.
+- **Load:** plain PUTs at 200/s overall, the "mid-write" part.
+- **Reads:** 5 objects per gateway every 0.5 s.
+- **Master path alone:** `POST /dir/assign` on every master every 0.2 s, which checks the master path without the filer and gateway.
+- **Leader:** `/cluster/status` on every master every 0.2 s.
+
+"**Writes OK from**" is the time after the failure from which every write *issued* succeeds within 1 s. That is the outage a client sees.
+
+Five failures, 3 runs each, to separate the master from the filer and volume server:
+
+| Failure (pinned flags, `-electionTimeout=3s`) | New leader after | Assign OK from | **Writes OK from** (min / median / max) | Reads OK from |
+|---|---|---|---|---|
+| Leader PC power-cut (`docker kill`: all 4 processes SIGKILLed) | 3.1–4.0 s | 18.3–19.2 s | **17.5 / 17.6 / 18.3 s** | 0–2.8 s |
+| Only the leader's **master** killed (volume, filer, gateway stay up) | 3.8–5.2 s | 18.8–20.2 s | **17.9 / 18.8 / 19.4 s** | 0 s |
+| Only the leader PC's **volume, filer and gateway** killed (master stays) | no change | 0 s | **5.5 / 5.7 / 5.8 s** | 0 s |
+| A **follower** PC power-cut | no change | 0 s | **5.7 / 6.0 / 6.1 s** | 0 s |
+| Leader PC **network cut** (cable pulled: no TCP reset ever arrives) | 4.4–4.9 s | 23.9–27.3 s | **24.1 / 24.4 / 27.2 s** | 17.0–18.3 s |
+
+What this shows:
+- **The ~18 s is the master failover.** Killing only the leader's master gives the same hang as killing its whole PC. The filer and volume server alone cost about 6 s, which is the filer lock-ring change, so writes return 503 for those 6 s.
+- **A network cut is worse than a crash: 24–27 s.** The election and warm-up are the same. But after the warm-up, the new leader answers assigns with HTTP 406 `failed to find writable volumes for collection: replication:001` for another 5–8 s (run 2: from 19.7 s to 27.3 s). No TCP reset ever arrives from the cut PC, so its volume server is presumably still counted as alive, and every `001` volume has a replica that cannot be written. The leader grows new volumes on the 2 live PCs before writes resume. **Reads** also stall for 17–18 s in this case (not after a crash). A real power cut gives no TCP reset either, so it presumably behaves like the network cut, not like `docker kill`.
+- **Some single writes hang much longer than the outage.** When a PC dies, a few conditional writes that were routed to its filer hang 10–29 s and then return 503. This happens even when a follower dies. A per-call timeout plus a retry avoids it: the node's `request_timeout_ms = 2500` cuts these, and its retries succeed once "writes OK from" is reached.
+
+### Two shorter election timeouts
+
+Same leader-PC power cut, 3 runs each, plus one network cut each:
+
+| Setting | New leader after | **Leader PC power-cut: writes OK from** (min / median / max) | Leader PC network cut (1 run) |
+|---|---|---|---|
+| Pinned: `-electionTimeout=3s` | 3.1–4.0 s | **17.5 / 17.6 / 18.3 s** | 24.1 / 24.4 / 27.2 s (3 runs) |
+| `-electionTimeout=1500ms` | 1.6–2.2 s | **15.9 / 16.3 / 16.3 s** | 24.6 s |
+| `-electionTimeout=1s -heartbeatInterval=200ms` | 1.0–1.4 s | **15.3 / 15.3 / 15.8 s** | 27.9 s |
+
+As expected from the code: about **1.3 s saved at 1500 ms, about 2.3 s at 1 s**. The 15 s warm-up stays. The network-cut case does not improve, because its extra 5–8 s come after the warm-up.
+
+### Side effects: false failovers when nothing died
+
+The same three settings, each on a fresh cluster with the write load running:
+- **Quiet:** 4 min with nothing happening.
+- **Leader freeze:** the leader PC frozen with `docker pause` (all its processes stop, like a CPU stall or a long GC pause) for 0.5, 1, 1.5, 2, 3 and 4 s, 25 s apart.
+- **Follower freeze:** the same on a follower.
+
+| Setting | Quiet 4 min: failovers | Leader freeze: smallest that causes a failover | Follower freeze 0.5–4 s: failovers |
+|---|---|---|---|
+| Pinned `3s` | 0 | **3 s** (2 s: none) | 0 |
+| `1500ms` | 0 | **1.5 s** (1 s: none) | 0 |
+| `1s` + `200ms` heartbeat | 0 | **1 s** (0.5 s: none) | 0 |
+
+- **Every false failover costs a full outage: writes hang 15–22 s afterwards** (warm-up included), even though nothing died. The 1500 ms case is a re-election of the *same* leader (new term, so it also gets the warm-up). In the master log, pc1 "becomes leader" again at the 1.5 s freeze.
+- **A frozen follower never caused a failover** (PreVote works). Writes hang about as long as the freeze minus 1 s, through that follower's filer.
+- **Not measured: network jitter and packet loss.** The plan was 3 min of `tc netem` delay 20 ms ± 20 ms with 1% loss, then 150 ms ± 100 ms with 5% loss, on all PCs. Docker Desktop's WSL2 kernel has no `netem` qdisc ("Specified qdisc kind is unknown"), so these soaks did not run. This needs a Linux host or the lab.
+
+### Options for D-14 (to decide tomorrow)
+
+The hang has a floor of `election + 15 s`, set by the leader warm-up, which no flag changes. The table compares the client deadline with what we measured.
+
+| Option | Leader PC crash (SIGKILL) | Leader PC power or network cut | Leader stall that causes a false failover (with a 15–22 s outage) |
+|---|---|---|---|
+| **A. Keep `-electionTimeout=3s` (pinned), 25 s client deadline** | 17.5–18.3 s: inside 25 s | 24.1–27.2 s: **at or over 25 s** (1 of 3 runs over) | ≥ 3 s |
+| B. `-electionTimeout=1500ms`, 25 s deadline | 15.9–16.3 s | 24.6 s (1 run): at the edge | ≥ 1.5 s |
+| C. `-electionTimeout=1s -heartbeatInterval=200ms`, 25 s deadline | 15.3–15.8 s | 27.9 s (1 run): over | ≥ 1 s |
+| D. Keep `3s`, client deadline about 35 s instead of 25 s | inside | inside, with about 8 s to spare | ≥ 3 s |
+
+**Recommendation: keep `-electionTimeout=3s` (option A, or D if the network-cut case must be covered).**
+- **Against shortening:** it saves at most 2.3 s on a real crash and nothing on a power or network cut. In exchange, a 1–1.5 s stall of the leader PC (GC, CPU spike, a busy laptop during the demo) becomes a 15+ s write outage although nothing died.
+- **The deadline:** 25 s covers a crashed leader PC with about 7 s to spare. A leader PC that loses power or its network is at or just over 25 s; we measured it in Docker, not on the lab LAN. If D-14 must also cover a pulled cable or a power cut of the leader PC, the deadline should be about 35 s, not the election shorter.
+- **Lab check on Wednesday:** pull the leader PC's network cable once and time the write outage; the rerun commands are in Section 5.
+
+Results: `spike/seaweedfs/lab-topology/failover/results/` (summary in `results/summary.md`; raw streams gzipped). Rerun one case:
+```bash
+cd spike/seaweedfs/lab-topology/failover
+MSYS_NO_PATHCONV=1 ./run_failover.sh base run pc-kill leader 1          # pinned flags
+MASTER_EXTRA="-electionTimeout=1500ms" ./run_failover.sh et1500 run pc-cut leader 1
+./run_failover.sh base soak freeze-leader --pause-ladder 0.5,1,1.5,2,3,4 --pause-target leader --duration 0
+python summarize.py                                                       # the tables above
+```
+
+---
+
+## 9. Next steps (P4)
 
 1. **Upgrade the lab to 4.56 on Wednesday**, using the checklist in `docs/lab-bringup.md`, "Upgrading from 4.48". Then run Section 5 steps 1, 1b and 3 in the lab.
-2. **The write stall after a power cut** (Section 7): after the master leader's PC dies, every write waits about 18 s, on 4.56 as on 4.48. Our `request_timeout_ms = 2500` turns each into `StateUnavailable` and a client retry, and the client's 3 × 2 s attempts cover about 6 s, which is less than that. Decide whether the client should retry for longer after a PC failure.
+2. **The write stall after a power cut**: measured and explained in Section 8 (step B, Dec 1). The client side is decided (D-14: a 25 s overall deadline with backoff). Still to decide: whether 25 s is enough for a power or network cut of the leader PC (24–27 s in Docker), and whether to shorten the election (not recommended). See Section 8, "Options for D-14".
 3. **The ~1 s loser penalty.** Decide whether the nodes' retry budget (`MAX_PLAN_ATTEMPTS = 3`, `request_timeout_ms = 2500`, client attempts of 2 s) should assume about 1 s per contended store write. This is unchanged in 4.56; see the 1,000-trial runs.
 4. **Stale integration test.** `commit_race_exactly_one_committed_100_times` in `crates/node/src/s3_store.rs` fails on any SeaweedFS version: it commits empty plans, which have been queued (`Pending`) since `7fdb9b1` (Nov 20). The other 11 ignored S3 tests pass against 4.56. Fixed in the D-13 PR; not changed here, to avoid a conflict. `docs/lab-bringup.md` lists it as the known failure until that PR is merged.
