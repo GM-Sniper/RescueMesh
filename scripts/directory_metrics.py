@@ -11,6 +11,7 @@ lab clocks synced (as for P5's and P6's logs).
 
   python scripts/directory_metrics.py logs/                     # one folder
   python scripts/directory_metrics.py pc1/logs pc2/logs pc3/logs [--run-id RUN]
+  python scripts/directory_metrics.py --self-test               # checks itself on a hand-worked fixture
 
 Prints:
 1. Discovery latency on the node side: Query handling time (p50/p95/p99/max), all nodes and per
@@ -63,17 +64,80 @@ def line(label, values_us):
             f"p99 {ms(pct(values_us, .99)):.2f} ms, max {ms(max(values_us)):.2f} ms")
 
 
+SELF_TEST_EXPECTED = [
+    # Worked by hand from write_fixture().
+    "registrations: 3; reached all 3 nodes: 2; fewer nodes: 1",            # client 10003 never reached node 3
+    "spread first -> last node: n=2 p50 2.00 ms",                          # 10001: 2 ms, 10002: 1 ms
+    "all 3 nodes equal and ready at 4 (33.3%)",                            # node 3 agrees from t = 10 s
+    "Register -> all digests equal: n=3 p50 7999.50 ms, p95 9999.00 ms",   # 10 s minus 1 ms, 2.0005 s, 3 s
+    "node 1: rounds 2 (ok 1, start 1), moved entries in 1, pulled 1, pushed 0",
+    "query: n=30 p50 0.15 ms",
+]
+
+
+def write_fixture(d):
+    """3 nodes; 3 Registers (client 10003 never reaches node 3); 10 Queries per node; digests every
+    5 s, node 3's differing until t = 10 s; one start and one periodic sync round per node."""
+    base = 1_000_000_000_000_000
+    regs = {"1": [("a", 10001, 5, "created", 1000), ("b", 10002, 7, "created", 2000500), ("c", 10003, 9, "created", 3000000)],
+            "2": [("a", 10001, 5, "created", 2000), ("b", 10002, 7, "created", 2001000), ("c", 10003, 9, "created", 3000000)],
+            "3": [("a", 10001, 5, "created", 3000), ("b", 10002, 7, "retry", 2001500)]}
+    for n in ("1", "2", "3"):
+        with open(os.path.join(d, f"directory-node{n}.csv"), "w", newline="", encoding="utf-8") as f:
+            f.write("run_id,node_id,call,request_id,client_id,epoch,outcome,duration_us,wall_ts_us\n")
+            for req, client, epoch, outcome, t in regs[n]:
+                dur = {"a": 40, "b": 50, "c": 30}[req]
+                f.write(f"r,{n},register,{req},{client},{epoch},{outcome},{dur},{base + t}\n")
+            for i in range(10):
+                f.write(f"r,{n},query,,0,,found:2,{100 + 10 * i},{base + 4000000 + i}\n")
+        with open(os.path.join(d, f"directory-digest-node{n}.csv"), "w", newline="", encoding="utf-8") as f:
+            f.write("run_id,node_id,digest,entries,tombstones,ready,wall_ts_us\n")
+            for k in range(4):
+                dg = "aaaa" if n == "3" and k < 2 else "bbbb"
+                f.write(f"r,{n},{dg},2,0,true,{base + k * 5000000 + int(n)}\n")
+        with open(os.path.join(d, f"directory-sync-node{n}.csv"), "w", newline="", encoding="utf-8") as f:
+            f.write("run_id,node_id,kind,peer,buckets_compared,buckets_differing,pulled,pushed,duration_us,outcome,wall_ts_us\n")
+            f.write(f"r,{n},start,0,0,0,0,0,0,no_peer,{base}\n")
+            f.write(f"r,{n},periodic,1,256,1,1,0,1500,ok,{base + 9000000}\n")
+
+
+def self_test():
+    import contextlib
+    import io
+    import tempfile
+    buf = io.StringIO()
+    with tempfile.TemporaryDirectory() as d:
+        write_fixture(d)
+        with contextlib.redirect_stdout(buf):
+            analyze([d], None)
+    out = buf.getvalue()
+    print(out)
+    missing = [e for e in SELF_TEST_EXPECTED if e not in out]
+    if missing:
+        sys.exit("SELF-TEST FAILED, expected but not printed:\n  " + "\n  ".join(missing))
+    print(f"self-test passed ({len(SELF_TEST_EXPECTED)} checks)")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("dirs", nargs="+", help="folders with the nodes' directory-*.csv files")
+    ap.add_argument("dirs", nargs="*", help="folders with the nodes' directory-*.csv files")
     ap.add_argument("--run-id", default=None, help="only rows of this run_id")
+    ap.add_argument("--self-test", action="store_true", help="check the numbers on a small hand-worked fixture")
     a = ap.parse_args()
+    if a.self_test:
+        self_test()
+    elif not a.dirs:
+        ap.error("give at least one logs folder, or --self-test")
+    else:
+        analyze(a.dirs, a.run_id)
 
-    calls = read(a.dirs, "directory", a.run_id)
-    syncs = read(a.dirs, "directory-sync", a.run_id)
-    digests = read(a.dirs, "directory-digest", a.run_id)
+
+def analyze(dirs, run_id):
+    calls = read(dirs, "directory", run_id)
+    syncs = read(dirs, "directory-sync", run_id)
+    digests = read(dirs, "directory-digest", run_id)
     if not calls and not digests:
-        sys.exit("no directory-node*.csv or directory-digest-node*.csv found in " + ", ".join(a.dirs))
+        sys.exit("no directory-node*.csv or directory-digest-node*.csv found in " + ", ".join(dirs))
     nodes = sorted({r["node_id"] for r in calls} | {r["node_id"] for r in digests})
     print(f"nodes: {', '.join(nodes)}; call rows {len(calls)}, sync rows {len(syncs)}, digest rows {len(digests)}")
 

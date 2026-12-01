@@ -276,19 +276,86 @@ Same conventions as the other node logs: one file per node under `logs/`, a `run
 `wall_ts_us` (microseconds since 1970) so rows join by time, the header written once, columns
 found by name. No agreed format for the sync and digest rows existed; these columns are P4's.
 
-| File | Columns | One row per |
-|---|---|---|
-| `directory-node<ID>.csv` (P1's) | `run_id,node_id,call,request_id,client_id,epoch,outcome,duration_us,wall_ts_us` | Directory call: register, heartbeat, deregister, query, report_suspect, leave_note, ack_notes; P4 adds `assignment_update` (client_id = holder, epoch = the lease version), `active_assignments`, `audit_assignments` |
-| `directory-sync-node<ID>.csv` | `run_id,node_id,kind,peer,buckets_compared,buckets_differing,pulled,pushed,duration_us,outcome,wall_ts_us` | anti-entropy round: `kind` = start / periodic; `outcome` = ok / no_peer / error:<reason> |
-| `directory-digest-node<ID>.csv` | `run_id,node_id,digest,entries,tombstones,ready,wall_ts_us` | 5 s: the digest over the 256 buckets (hex), entry and tombstone counts, ready |
+Every node writes three files into `logs/` (relative to where it runs), appended to, never
+rotated. A new run of the node adds rows under a new `run_id`.
 
-`scripts/directory_metrics.py <logs folders...> [--run-id RUN]` (standard library only) prints:
-discovery latency on the node side (Query handling time, p50/p95/p99/max, per node); the other
-calls' times; Register propagation (per client and epoch, the first node's row to the last's, and
-how many reached all three); presence-table convergence (each Register to the first 5 s sample
-where all digests are equal and ready); and the anti-entropy rounds. Example, the 1,000-client
-10 s churn run: Query p50 6.4 ms, p99 39.0 ms on the nodes; 13,000 of 13,000 registrations
-reached all 3 nodes, first-to-last spread p50 3.2 ms, p99 502 ms.
+| File | Written by | One row per |
+|---|---|---|
+| `directory-node<ID>.csv` | P1's `directory_log.rs` (format unchanged); P4 adds the AssignmentUpdate rows | Directory or Assignments call |
+| `directory-sync-node<ID>.csv` | P4, `directory_metrics.rs` (new) | anti-entropy round (D-19): the start-up round, then one every 30 s |
+| `directory-digest-node<ID>.csv` | P4, `directory_metrics.rs` (new), a 5 s task in `main.rs` | 5 s sample of the node's presence table |
+
+Columns common to all three: `run_id` (the node run's id, the same in all the node's logs),
+`node_id` (this node), `wall_ts_us` (wall clock when the row was written, microseconds since
+1970; across PCs it is only as good as the lab's clock sync).
+
+**`directory-node<ID>.csv`** (P1's):
+`run_id,node_id,call,request_id,client_id,epoch,outcome,duration_us,wall_ts_us`
+
+| Column | Meaning |
+|---|---|
+| `call` | `register`, `heartbeat`, `deregister`, `query`, `report_suspect`, `leave_note`, `ack_notes`; P4 adds `assignment_update`, `active_assignments`, `audit_assignments` |
+| `request_id` | the request's id, empty when the call has none (query, the assignment reads) |
+| `client_id` | the client the call is about: register / heartbeat / deregister / ack_notes = the client, report_suspect = the target, leave_note = the recipient, `assignment_update` = the holder; 0 for query and the assignment reads |
+| `epoch` | register, heartbeat, deregister: the client's epoch; `assignment_update`: the lease's version; empty otherwise |
+| `outcome` | register: `created`, `replaced`, `retry` (same epoch; was `refreshed`), `ignored_older`; heartbeat: `alive`, `heartbeat_ignored`, `unknown`; deregister: `deregistered`, `already_gone`; report_suspect: `marked`, `already_suspect`, `unknown_target`, `stale_report` (new: the reporter saw another epoch); leave_note: `note_added`, `note_duplicate`; ack_notes: `acked`; query and the assignment reads: `found:<n>`; `assignment_update`: `taken` or `kept_higher_or_same`; any call: `error:<code>` |
+| `duration_us` | time spent handling the call on this node |
+
+**`directory-sync-node<ID>.csv`**:
+`run_id,node_id,kind,peer,buckets_compared,buckets_differing,pulled,pushed,duration_us,outcome,wall_ts_us`
+
+| Column | Meaning |
+|---|---|
+| `kind` | `start` (the start-up round, before the node answers) or `periodic` (every `directory_sync_ms`, 30 s) |
+| `peer` | the node synced with; 0 when there was none (see `outcome`) |
+| `buckets_compared` | 256 when the peer's bucket hashes came back, else 0 |
+| `buckets_differing` | buckets whose hashes differed |
+| `pulled` | entries (and tombstones) taken from the peer |
+| `pushed` | entries (and tombstones) the peer took from this node |
+| `duration_us` | the round's time, digest exchange to the last entry moved |
+| `outcome` | `ok`; `no_peer` (start-up: no peer answered within 2 s, so the storage copy alone is the node's copy); `error:<reason>` (commas and line breaks replaced by spaces) |
+
+**`directory-digest-node<ID>.csv`**: `run_id,node_id,digest,entries,tombstones,ready,wall_ts_us`
+
+| Column | Meaning |
+|---|---|
+| `digest` | one 64-bit value (16 hex digits) over the 256 bucket hashes. Equal on all three nodes = the same presence table |
+| `entries` | live entries in the node's memory |
+| `tombstones` | Deregister tombstones still held (60 s each) |
+| `ready` | `true` once the start-up rebuild is done; `false` while the node still answers UNAVAILABLE |
+
+**The script.** `scripts/directory_metrics.py` (Python 3, standard library only) reads the three
+files from one or more folders and finds columns by header name, so added columns do not break it.
+Copy each node's `logs/` off its PC, then:
+
+```
+python scripts/directory_metrics.py pc1/logs pc2/logs pc3/logs [--run-id RUN]
+python scripts/directory_metrics.py --self-test
+```
+
+`--run-id` keeps one run when the files hold several. It prints four parts:
+
+1. **Call handling time on the nodes**: per call, n, p50 / p95 / p99 / max in ms; for `query`
+   (discovery latency on the node side) also per node; and the count of each `error:` outcome.
+2. **Register propagation**: per (client_id, epoch) with a `created`, `replaced` or `retry` row,
+   how many reached all 3 nodes and how many fewer, and the spread from the first node's row to
+   the last node's (p50 / p95 / p99 / max). This is how far apart one write arrived on the nodes.
+3. **Presence-table convergence**: the share of 5 s samples at which all nodes are ready with the
+   same digest, and per Register, the time from its first row to the first later sample where all
+   agree (resolution: the 5 s sample period, so it is an upper bound). Registers with no later
+   agreeing sample are counted.
+4. **Anti-entropy rounds** per node: rounds (ok and start), rounds that moved entries, totals
+   pulled and pushed, duration p50 and max, and the outcome of every round that was not `ok`.
+
+`--self-test` writes a small fixture (3 nodes; 3 Registers, one that never reached node 3; node
+3's digest differing for the first two samples) into a temporary folder and checks the printed
+values against ones worked out by hand: 2 of 3 registrations on all nodes, spread p50 2 ms, 4 of
+12 samples agreeing, convergence p50 7,999.5 ms and max 9,999 ms. It exits non-zero if any differ.
+
+Example, the logs of the clean 1,000-client run with re-registration every 10 s (434,643 rows,
+`D:\Temp\storage-scratch\d7b\run-1796136244-1000-open`): Query p50 6.4 ms, p99 39.0 ms on the
+nodes; 13,000 of 13,000 registrations reached all 3 nodes, first-to-last spread p50 3.2 ms, p99
+502 ms.
 
 ## Before and after: Query under load (D-17, Dec 1)
 
@@ -324,8 +391,16 @@ SeaweedFS column; the nodes' other background work, source not broken down).
 | After | 118,181 of 120,000 (1,805 timed out at 1 s, 14 open at the end) | 67.7 / 548.6 / 837.4 ms | 11,534 of 12,000 (466 timed out) | 337 |
 
 At 1,000 clients with heavy churn the one laptop (3 nodes, the 1,000-client harness and
-SeaweedFS) is near its limit: the 1,000 closed run and the 10 s churn run show timeouts. Where
-the time goes (node CPU or the harness) was not measured.
+SeaweedFS) is near its limit: the 1,000 closed run and the 10 s churn run show timeouts.
+
+**Note on the timeouts in the 10 s churn run.** They were seen once: 1.5% of Queries (1,805 of
+120,000) and 3.9% of Registers (466 of 12,000). A clean rerun of the same settings with CPU
+sampling of every process had none: 119,968 of 120,000 Queries answered (the other 32 open at the
+end, 0 timeouts), 12,000 of 12,000 Registers answered, Query p50 / p95 / p99 6.5 / 37.9 / 158.6
+ms, and no process pegged (1.0 = one logical core busy: each node mean 1.8, max 3.3; the harness
+mean 0.8, max 1.65; each SeaweedFS container mean 0.6–0.7, max 1.1). So the cause of the first run's timeouts is unconfirmed; most likely contention on the
+single laptop. Raw: `D:\Temp\storage-scratch\d7b\` (`out-after-1000-open-reg10.txt` for the first
+run; `out-cpu-1000-open-reg10.txt`, `cpu-*.csv` and `cpu-analysis.txt` for the rerun).
 
 **Ramp, 300 clients, no churn, no heartbeats, open loop, 1 min per step** (the same settings as
 the baseline ramp):
