@@ -36,6 +36,14 @@ mod s3_store;
 // One INFO line every 5 s with what the node did (activity.rs).
 mod activity;
 mod dispatch;
+// P4, Fix 4 check: multi-resource commit tests (docs/p4-f4-check.md).
+#[cfg(test)]
+mod f4_check;
+// Tests only: an in-process fake S3 gateway, and D-13's commit-vs-takeover tests on it.
+#[cfg(test)]
+mod fake_s3;
+#[cfg(test)]
+mod s3_race_tests;
 // P1, Phase 2: Discovery/Presence directory: the rules and the in-memory store, its gRPC
 // service (served next to Node on the same port) and its CSV log.
 mod directory;

@@ -265,6 +265,8 @@ Objects: `resources/<id>` (written once, create-if-absent), `claims/<resource_id
 2. Claim each planned resource, lowest id first (create-if-absent). An existing claim is taken over with `If-Match` (compare-and-swap, 1 of 24 racing swaps won in testing) only if it has the same `request_id` (an earlier attempt of this request, so a client retry does not wait) or it has expired and its request never committed with that resource. Otherwise release ours and return `ResourceTaken`.
 3. Create `requests/<id>`. Won: mark the claims `confirmed`. Lost to another node: release the claims its plan does not use, confirm the rest, return its plan.
 
+**D-13: commit vs takeover arbitrated by a per-attempt decision record; no timing assumption.** (Nov 30, P4: `decisions/<request_id>/<attempt_id>` is the commit point; replaces the half-lease row below; details in docs/p4-f4-check.md.)
+
 | Decision | Alternatives | Why |
 |---|---|---|
 | Claims are leases with an expiry | Claims without expiry; rollback only | A node muted between steps 2 and 3 cannot roll back. Without expiry its resources would be held forever |

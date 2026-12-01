@@ -12,7 +12,8 @@
 //! |------------------------|--------------------------------------------------|--------------------------|
 //! | `resources/<id>`       | `Resource`                                       | create-if-absent, once   |
 //! | `claims/<resource_id>` | `Claim { request_id, assignment, expires_at_ms, confirmed }` | create-if-absent, or swap with `If-Match` |
-//! | `requests/<request_id>`| `RequestRecord { incident, plan }`               | create-if-absent: **the commit point** |
+//! | `decisions/<request_id>/<attempt_id>` | `Decision`: `COMMITTED { incident, plan }` or `ABORTED { by_request, by_attempt, resource_id, reason, at_ms }` | create-if-absent: **the commit point** (D-13) |
+//! | `requests/<request_id>`| `RequestRecord { incident, plan, attempt_id }`   | create-if-absent: the answer, written right after `COMMITTED` |
 //! | `pending/<since_ms>-<request_id>` | `PendingIncident { request_id, incident, since_ms }` | create-if-absent; deleted once served |
 //! | `queued/<request_id>`  | the same `PendingIncident`                       | create-if-absent: "this request is waiting" |
 //!
@@ -25,29 +26,49 @@
 //! incidents through the normal commit below, so serving the queue is exactly as safe as
 //! serving a client: one plan per request_id, one holder per resource.
 //!
-//! # Commit, step by step
+//! # Commit, step by step (D-13)
+//! Every call to `commit` is one *attempt* with a fresh random `attempt_id`.
 //! 1. `requests/<id>` exists: `AlreadyCommitted` with that plan.
-//! 2. Claim every planned resource, lowest id first. A claim is a lease: it says "request X
-//!    holds this resource until `expires_at_ms`, unless X's record gets written first".
-//!    A claim already there is taken over (with `If-Match`, so two nodes cannot both take it)
-//!    only if it is ours (same `request_id`, an earlier attempt of the same request), or it
-//!    has expired and its request never committed with this resource. Otherwise the resource
-//!    is taken: release what we claimed and return `ResourceTaken`.
-//! 3. Create `requests/<id>`. Won: mark the claims confirmed (best effort) and return
-//!    `Committed`. Lost (another node committed this request_id meanwhile): release the claims
-//!    its plan does not use and return `AlreadyCommitted` with its plan.
+//! 2. Claim every planned resource, lowest id first. A claim names `(request_id, attempt_id)`.
+//!    A claim already there may be taken over only after its holder attempt is **aborted**
+//!    (see "Takeover"). If it cannot be: release what we claimed and return `ResourceTaken`.
+//! 3. Create `decisions/<id>/<attempt_id>` as `COMMITTED` (create-if-absent). **This is the
+//!    commit point.** 412 means someone aborted this attempt first: release our claims and
+//!    return `ResourceTaken`, so the handler plans again as a new attempt.
+//! 4. Create `requests/<id>` (create-if-absent) from the decision, as before. Won: confirm the
+//!    claims (best effort) and return `Committed`. Lost to another attempt of the same request:
+//!    release our claims and return `AlreadyCommitted` with the stored plan.
 //!
-//! # Why claims are leases
-//! A node can be muted or crash between step 2 and step 3. Its claims would then hold
-//! resources forever for a request that never committed. With a lease they come free after
-//! `lease_ms`. A client retry of the same request on another node does not even have to wait:
-//! it may reuse a claim with its own `request_id` at once.
+//! # Takeover (D-13)
+//! A claim of another attempt is free only if that attempt can never commit with it:
+//! - its incident is resolved; or `requests/<its request>` exists and names another attempt
+//!   (or does not use this resource): that attempt lost for good; or
+//! - we create its decision record as `ABORTED` (create-if-absent). If that succeeds, the
+//!   holder's step 3 will fail, so the resource is ours to swap (`If-Match` on the claim's
+//!   ETag, as before). If it fails because the record says `COMMITTED`, the holder won: the
+//!   resource is held, and we write its `requests/` record for it if it is missing.
 //!
-//! # Clocks
-//! Expiry compares the claimer's wall clock (`expires_at_ms`) with the reader's. That is the
-//! one place wall clocks matter. It is safe as long as the clock offset between machines (P1
-//! measures it in Step D) is far below `lease_ms` (10 s), and the commit gives up if half the
-//! lease has passed before step 3, so a claim cannot expire under a commit that is still going.
+//! Holder and taker race on ONE create-if-absent key, so exactly one of "the holder commits"
+//! and "the taker aborts it" happens, however slow either of them is.
+//!
+//! # What the lease still does
+//! Only **when** another request may try to abort the holder: before `expires_at_ms` it leaves
+//! the claim alone, so a live commit is not disturbed. No correctness decision depends on time
+//! or on clocks agreeing. A claim of an earlier attempt of the **same** request may be settled
+//! at once (a client retry after a crash need not wait for the lease).
+//!
+//! # Crash after `COMMITTED`, before `requests/`
+//! The decision record holds the incident and the plan, so anyone can finish the commit: a
+//! takeover that meets one of its claims, a retry of the same request that meets one, or the
+//! sweeper (every 5 s), writes `requests/<id>` from it (create-if-absent, so at most once).
+//!
+//! # Garbage
+//! The sweeper deletes decision records once `requests/<id>` exists (an answer is final, so no
+//! other attempt of that request matters again), keeping the winner's own record until none
+//! of its claims is unconfirmed. `ABORTED` records of requests that never got an answer are
+//! kept: deleting one would let a stalled attempt commit later. There is one per takeover,
+//! which only follows a crash or a stall, and the bucket is reset between runs. Claims of
+//! aborted attempts are removed by the sweeper (or taken over) like any free claim.
 
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -63,12 +84,15 @@ use reqwest::{Client, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::sync::RwLock;
-use tokio::time::Instant;
 
 /// One resource held by one request (see the module docs).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Claim {
     pub request_id: String,
+    /// D-13: which attempt of `request_id` holds it; that attempt's decision record decides
+    /// whether the claim can be taken over. (Empty in claims written before D-13.)
+    #[serde(default)]
+    pub attempt_id: String,
     pub assignment: Assignment,
     /// Claimer's wall clock, Unix ms. Ignored once `confirmed`.
     pub expires_at_ms: u64,
@@ -81,6 +105,50 @@ pub struct Claim {
 pub struct RequestRecord {
     pub incident: Incident,
     pub plan: Plan,
+    /// D-13: the attempt whose `COMMITTED` decision this record answers. Claims naming any
+    /// other attempt of this request are free.
+    #[serde(default)]
+    pub attempt_id: String,
+}
+
+/// D-13: the fate of one commit attempt, `decisions/<request_id>/<attempt_id>`. Written once
+/// (create-if-absent), by the attempt itself (`Committed`) or by a request taking one of its
+/// claims over (`Aborted`): whichever comes first is final.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Decision {
+    Committed {
+        incident: Incident,
+        plan: Plan,
+    },
+    Aborted {
+        /// The request and attempt that aborted it ("sweeper" when the sweeper did).
+        by_request: String,
+        by_attempt: String,
+        /// The claim that was wanted.
+        resource_id: ResourceId,
+        reason: String,
+        /// The aborter's clock, for the logs only.
+        at_ms: u64,
+    },
+}
+
+/// What a claim's holder attempt turned out to be (see "Takeover" in the module docs).
+enum Holder {
+    /// It can never commit with this resource: the claim may be swapped or deleted.
+    Gone,
+    /// It committed with this resource. Carries that request's stored plan.
+    Committed(Plan),
+}
+
+/// What `claim()` got for one resource.
+enum Claimed {
+    /// Ours now; the claim's ETag.
+    Mine(String),
+    /// Another request holds it.
+    Held,
+    /// An earlier attempt of the same request already committed: here is its plan.
+    AlreadyCommitted(Plan),
 }
 /// Persistent record of a successful resolve operation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,6 +222,16 @@ impl S3Store {
             .no_proxy()
             .build()
             .map_err(|e| unavailable(format!("http client: {e}")))?;
+        Self::connect_with(cfg, starting, http).await
+    }
+
+    /// `connect` with a given HTTP client. Tests share one client between many stores, so
+    /// thousands of short-lived stores reuse connections instead of exhausting local ports.
+    pub(crate) async fn connect_with(
+        cfg: &SharedStateConfig,
+        starting: Vec<Resource>,
+        http: Client,
+    ) -> Result<Self, StateUnavailable> {
         let store = S3Store {
             http,
             base: format!("{}/{}", cfg.endpoint.trim_end_matches('/'), cfg.bucket),
@@ -266,6 +344,7 @@ impl S3Store {
         let body =
             serde_json::to_vec(body).map_err(|e| unavailable(format!("encode {key}: {e}")))?;
         let req = self.http.put(self.url(key)).body(body);
+        let if_match = matches!(cond, Cond::IfMatch(_));
         let req = match cond {
             Cond::IfAbsent => req.header("If-None-Match", "*"),
             Cond::IfMatch(etag) => req.header("If-Match", etag),
@@ -273,6 +352,10 @@ impl S3Store {
         let resp = req.send().await.map_err(transport)?;
         match resp.status() {
             StatusCode::PRECONDITION_FAILED => Ok(Put::Lost),
+            // SeaweedFS (like AWS S3) answers 404 NoSuchKey, not 412, to `If-Match` on a key
+            // deleted since we read it. The version we read is gone either way: the swap lost,
+            // and the caller re-reads. (A 404 on a create would mean no bucket: an error.)
+            StatusCode::NOT_FOUND if if_match => Ok(Put::Lost),
             s if s.is_success() => Ok(Put::Done(etag_of(&resp))),
             s => Err(unavailable(format!("PUT {key}: HTTP {s}"))),
         }
@@ -351,15 +434,20 @@ impl S3Store {
             // taken (see `snapshot`), so an abandoned one must be removed here, by the same
             // rule `claim()` uses to take one over.
             if !claim.confirmed && now >= claim.expires_at_ms {
-                if self.committed_with(&claim.request_id, id).await? {
-                    // Its request did commit with it; the confirm step was lost. Repair it.
-                    let fixed = Claim { confirmed: true, ..claim };
-                    let _ = self.put(&key, &fixed, Cond::IfMatch(&etag)).await;
-                    return Ok(false);
-                }
-                if self.try_delete_if_match(&key, &etag).await? {
-                    tracing::debug!(resource = id, incident, "sweeper: freed an abandoned claim (lease over, never committed)");
-                    return Ok(true);
+                // D-13: same rule as a takeover. Abort its attempt first, unless it committed.
+                match self.settle(&claim, id, "sweeper", "sweeper", "sweeper: lease over").await? {
+                    Holder::Committed(_) => {
+                        // Its attempt did commit with it; the confirm step was lost. Repair it.
+                        let fixed = Claim { confirmed: true, ..claim };
+                        let _ = self.put(&key, &fixed, Cond::IfMatch(&etag)).await;
+                        return Ok(false);
+                    }
+                    Holder::Gone => {
+                        if self.try_delete_if_match(&key, &etag).await? {
+                            tracing::debug!(resource = id, incident, "sweeper: freed an abandoned claim (its attempt cannot commit)");
+                            return Ok(true);
+                        }
+                    }
                 }
             }
             Ok(false)
@@ -370,7 +458,62 @@ impl S3Store {
                 released += 1;
             }
         }
+        self.sweep_decisions().await?;
         Ok(released)
+    }
+
+    /// D-13 housekeeping on `decisions/`, run by the sweeper after the claims:
+    /// - a request with no `requests/` record but a `COMMITTED` decision (its node crashed
+    ///   between the two writes): write the record from the decision (roll forward);
+    /// - a request with a `requests/` record: delete the decisions of every other attempt,
+    ///   and the winner's own once none of its claims is still unconfirmed;
+    /// - `ABORTED` decisions of requests with no answer are kept ("Garbage", module docs).
+    ///
+    /// Returns how many decision records it deleted.
+    pub async fn sweep_decisions(&self) -> Result<usize, StateUnavailable> {
+        let mut by_request: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for key in self.list_keys("decisions/").await? {
+            let Some(rest) = key.strip_prefix("decisions/") else { continue };
+            let Some((req, att)) = rest.split_once('/') else { continue };
+            by_request.entry(req.to_string()).or_default().push(att.to_string());
+        }
+        let mut deleted = 0;
+        for (req_seg, attempts) in by_request {
+            let request_id = percent_decode(&req_seg);
+            let Some((record, _)) = self.get::<RequestRecord>(&request_key(&request_id)).await?
+            else {
+                // No answer yet: roll the first COMMITTED attempt found forward.
+                for att_seg in &attempts {
+                    let attempt_id = percent_decode(att_seg);
+                    if let Some((Decision::Committed { incident, plan }, _)) = self
+                        .get::<Decision>(&decision_key(&request_id, &attempt_id))
+                        .await?
+                    {
+                        self.roll_forward(&request_id, &attempt_id, incident, plan).await?;
+                        tracing::debug!(%request_id, %attempt_id, "sweeper: rolled a committed attempt forward");
+                        break;
+                    }
+                }
+                continue;
+            };
+            for att_seg in attempts {
+                let attempt_id = percent_decode(&att_seg);
+                if attempt_id == record.attempt_id {
+                    let mut unconfirmed = false;
+                    for a in &record.plan.assignments {
+                        if let Some((c, _)) = self.get::<Claim>(&claim_key(a.resource_id)).await? {
+                            unconfirmed |= c.attempt_id == attempt_id && !c.confirmed;
+                        }
+                    }
+                    if unconfirmed {
+                        continue;
+                    }
+                }
+                self.delete_any(&decision_key(&request_id, &attempt_id)).await?;
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
     }
 
     /// The known resources that have a claim object right now, from ONE listing of `claims/`
@@ -387,10 +530,29 @@ impl S3Store {
     /// and the node plans again), and a claim a resolve misses this way is freed by the
     /// commit's own resolved check or by the sweeper.
     async fn claimed_resource_ids(&self) -> Result<Vec<ResourceId>, StateUnavailable> {
-        let mut ids = Vec::new();
+        let mut ids: Vec<ResourceId> = self
+            .list_keys("claims/")
+            .await?
+            .iter()
+            .filter_map(|key| key.strip_prefix("claims/").and_then(|s| s.parse().ok()))
+            .collect();
+        let known: HashSet<ResourceId> = self.known_resources().iter().map(|r| r.id).collect();
+        ids.retain(|id| known.contains(id));
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
+    }
+
+    /// Every key under `prefix` (ListObjectsV2, following continuation tokens).
+    async fn list_keys(&self, prefix: &str) -> Result<Vec<String>, StateUnavailable> {
+        let mut keys = Vec::new();
         let mut token: Option<String> = None;
         loop {
-            let mut url = format!("{}?list-type=2&prefix=claims%2F&max-keys=1000", self.base);
+            let mut url = format!(
+                "{}?list-type=2&prefix={}&max-keys=1000",
+                self.base,
+                percent_encode(prefix)
+            );
             if let Some(t) = &token {
                 url.push_str("&continuation-token=");
                 url.push_str(&percent_encode(t));
@@ -399,103 +561,192 @@ impl S3Store {
                 let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
                 let resp = self.http.get(&url).send().await.map_err(transport)?;
                 if !resp.status().is_success() {
-                    return Err(unavailable(format!("LIST claims/: HTTP {}", resp.status())));
+                    return Err(unavailable(format!("LIST {prefix}: HTTP {}", resp.status())));
                 }
                 resp.text().await.map_err(transport)?
             };
-            for key in xml_values(&body, "Key") {
-                if let Some(id) = key.strip_prefix("claims/").and_then(|s| s.parse().ok()) {
-                    ids.push(id);
-                }
-            }
+            keys.extend(xml_values(&body, "Key"));
             let truncated = xml_values(&body, "IsTruncated").first().is_some_and(|v| v == "true");
             match xml_values(&body, "NextContinuationToken").into_iter().next() {
                 Some(t) if truncated => token = Some(t),
                 _ => break,
             }
         }
-        let known: HashSet<ResourceId> = self.known_resources().iter().map(|r| r.id).collect();
-        ids.retain(|id| known.contains(id));
-        ids.sort_unstable();
-        ids.dedup();
-        Ok(ids)
+        Ok(keys)
+    }
+
+    /// Tests: deletes every object, then the bucket, so live test runs do not use up the
+    /// cluster (SeaweedFS gives every bucket its own volumes, and 4.56 refuses to delete a
+    /// non-empty bucket). SeaweedFS removes the emptied folders (`directory/`, ...) shortly
+    /// after the last object (one per prefix level, so thousands in a big test bucket),
+    /// answering 409 until then, so the bucket DELETE is retried for up to 60 s. An error means the bucket is still there.
+    #[cfg(test)]
+    pub(crate) async fn drop_bucket(&self) -> Result<(), StateUnavailable> {
+        let keys = self.list_keys("").await?;
+        for r in join_all(keys.iter().map(|k| self.delete_any(k))).await {
+            r?;
+        }
+        let mut status = StatusCode::CONFLICT;
+        for _ in 0..300 {
+            // A big bucket can take longer than the usual request timeout to delete.
+            let req = self.http.delete(&self.base).timeout(Duration::from_secs(30));
+            status = req.send().await.map_err(transport)?.status();
+            if status.is_success() {
+                return Ok(());
+            }
+            if status != StatusCode::CONFLICT {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Err(unavailable(format!("DELETE bucket {}: HTTP {status}", self.base)))
+    }
+
+    /// Unconditional DELETE; absent is fine.
+    async fn delete_any(&self, key: &str) -> Result<(), StateUnavailable> {
+        let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
+        let resp = self.http.delete(self.url(key)).send().await.map_err(transport)?;
+        match resp.status() {
+            StatusCode::NOT_FOUND => Ok(()),
+            s if s.is_success() => Ok(()),
+            s => Err(unavailable(format!("DELETE {key}: HTTP {s}"))),
+        }
     }
 
     // ---- claims ---------------------------------------------------------------------------
 
-    fn new_claim(&self, request_id: &str, a: &Assignment, confirmed: bool) -> Claim {
+    fn new_claim(&self, request_id: &str, attempt_id: &str, a: &Assignment, confirmed: bool) -> Claim {
         Claim {
             request_id: request_id.to_string(),
+            attempt_id: attempt_id.to_string(),
             assignment: a.clone(),
             expires_at_ms: now_ms() + self.lease.as_millis() as u64,
             confirmed,
         }
     }
 
-    /// Does `request_id`'s committed plan use `resource`? (Decides whether an expired claim
-    /// is really free.)
-    async fn committed_with(
+    /// Writes `requests/<request_id>` from a `COMMITTED` decision (create-if-absent: an answer
+    /// already there stays the answer).
+    async fn roll_forward(
         &self,
         request_id: &str,
-        resource: ResourceId,
-    ) -> Result<bool, StateUnavailable> {
-        Ok(self
-            .get::<RequestRecord>(&request_key(request_id))
-            .await?
-            .is_some_and(|(rec, _)| {
-                rec.plan
-                    .assignments
-                    .iter()
-                    .any(|a| a.resource_id == resource)
-            }))
+        attempt_id: &str,
+        mut incident: Incident,
+        plan: Plan,
+    ) -> Result<(), StateUnavailable> {
+        incident.status = IncidentStatus::Assigned;
+        let record = RequestRecord {
+            incident,
+            plan,
+            attempt_id: attempt_id.to_string(),
+        };
+        self.put(&request_key(request_id), &record, Cond::IfAbsent).await?;
+        Ok(())
     }
 
-    /// Claims one resource for `request_id`. `Ok(Some(etag))` = held by us now;
-    /// `Ok(None)` = another request holds it.
+    /// D-13: can `claim`'s holder attempt still commit with `resource`? Aborts it if it has
+    /// not decided yet. Called only when the caller may take the claim over (its lease is
+    /// over, or it is an earlier attempt of the caller's own request).
+    async fn settle(
+        &self,
+        claim: &Claim,
+        resource: ResourceId,
+        by_request: &str,
+        by_attempt: &str,
+        reason: &str,
+    ) -> Result<Holder, StateUnavailable> {
+        // A resolved incident's claim is free even if its request committed (as before).
+        if self.incident_is_resolved(claim.assignment.incident_id).await? {
+            return Ok(Holder::Gone);
+        }
+        for _ in 0..3 {
+            // 1. The request has its answer, which is final: only the answering attempt holds.
+            if let Some((rec, _)) = self.get::<RequestRecord>(&request_key(&claim.request_id)).await? {
+                let uses = rec.plan.assignments.iter().any(|a| a.resource_id == resource);
+                return Ok(if rec.attempt_id == claim.attempt_id && uses {
+                    Holder::Committed(rec.plan)
+                } else {
+                    Holder::Gone
+                });
+            }
+            // 2. No answer yet: race the holder on its decision record.
+            let key = decision_key(&claim.request_id, &claim.attempt_id);
+            let abort = Decision::Aborted {
+                by_request: by_request.to_string(),
+                by_attempt: by_attempt.to_string(),
+                resource_id: resource,
+                reason: reason.to_string(),
+                at_ms: now_ms(),
+            };
+            if let Put::Done(_) = self.put(&key, &abort, Cond::IfAbsent).await? {
+                return Ok(Holder::Gone);
+            }
+            match self.get::<Decision>(&key).await? {
+                Some((Decision::Aborted { .. }, _)) => return Ok(Holder::Gone),
+                // It committed: finish its commit if its node did not, then look again (1.).
+                Some((Decision::Committed { incident, plan }, _)) => {
+                    self.roll_forward(&claim.request_id, &claim.attempt_id, incident, plan)
+                        .await?;
+                }
+                // Deleted by the sweeper between our two calls, which it only does once the
+                // request has its answer: (1.) decides on the next round.
+                None => {}
+            }
+        }
+        Err(unavailable(format!(
+            "decision of {}/{} kept changing",
+            claim.request_id, claim.attempt_id
+        )))
+    }
+
+    /// Claims one resource for this attempt (see "Takeover" in the module docs).
     async fn claim(
         &self,
         request_id: &str,
+        attempt_id: &str,
         a: &Assignment,
-    ) -> Result<Option<String>, StateUnavailable> {
+    ) -> Result<Claimed, StateUnavailable> {
         let key = claim_key(a.resource_id);
         // A few rounds: the claim can change between our GET and our swap.
         for _ in 0..4 {
-            let mine = self.new_claim(request_id, a, false);
+            let mine = self.new_claim(request_id, attempt_id, a, false);
             if let Put::Done(etag) = self.put(&key, &mine, Cond::IfAbsent).await? {
-                return Ok(Some(etag));
+                return Ok(Claimed::Mine(etag));
             }
             let Some((existing, etag)) = self.get::<Claim>(&key).await? else {
                 continue; // released between our PUT and GET: try to create again
             };
-            match classify_claim(&existing, request_id, now_ms()) {
-                ClaimView::Held => return Ok(None),
-                ClaimView::Expired
-                    if !self
-                        .incident_is_resolved(existing.assignment.incident_id)
-                        .await?
-                        && self
-                            .committed_with(&existing.request_id, a.resource_id)
-                            .await? =>
-                {
-                    // (A resolved incident's claim is free even if its request committed: it
-                    // falls through to the takeover below instead of being confirmed for good.)
-                    // Its request did commit with it; the confirm step was lost. Repair it.
-                    let fixed = Claim {
-                        confirmed: true,
-                        ..existing
-                    };
-                    let _ = self.put(&key, &fixed, Cond::IfMatch(&etag)).await;
-                    return Ok(None);
+            let view = classify_claim(&existing, request_id, now_ms());
+            if view == ClaimView::Held {
+                return Ok(Claimed::Held);
+            }
+            // Ours (an earlier attempt of this request) or Expired: can its attempt still
+            // commit? The lease only decided that we may ask.
+            match self
+                .settle(&existing, a.resource_id, request_id, attempt_id, "claim takeover")
+                .await?
+            {
+                Holder::Committed(plan) => {
+                    if !existing.confirmed {
+                        // Its confirm step was lost. Repair it (best effort).
+                        let fixed = Claim { confirmed: true, ..existing };
+                        let _ = self.put(&key, &fixed, Cond::IfMatch(&etag)).await;
+                    }
+                    return Ok(if view == ClaimView::Ours {
+                        Claimed::AlreadyCommitted(plan)
+                    } else {
+                        Claimed::Held
+                    });
                 }
-                ClaimView::Ours | ClaimView::Expired => {
+                Holder::Gone => {
                     if let Put::Done(new) = self.put(&key, &mine, Cond::IfMatch(&etag)).await? {
-                        return Ok(Some(new));
+                        return Ok(Claimed::Mine(new));
                     }
                     // Lost the swap: someone else changed it. Look again.
                 }
             }
         }
-        Ok(None)
+        Ok(Claimed::Held)
     }
 
     async fn release(&self, held: &[(ResourceId, String)]) {
@@ -509,10 +760,10 @@ impl S3Store {
 
     /// After a successful commit: mark claims confirmed so readers need not check expiry.
     /// Best effort: if it fails, `classify` + `committed_with` reach the same answer.
-    async fn confirm(&self, request_id: &str, plan: &Plan, held: &[(ResourceId, String)]) {
+    async fn confirm(&self, request_id: &str, attempt_id: &str, plan: &Plan, held: &[(ResourceId, String)]) {
         join_all(held.iter().map(|(id, etag)| async move {
             if let Some(a) = plan.assignments.iter().find(|a| a.resource_id == *id) {
-                let done = self.new_claim(request_id, a, true);
+                let done = self.new_claim(request_id, attempt_id, a, true);
                 let _ = self.put(&claim_key(*id), &done, Cond::IfMatch(etag)).await;
             }
         }))
@@ -604,31 +855,31 @@ impl SharedState for S3Store {
 
         // Step 2: claims, lowest resource id first, so two requests wanting the same
         // resources meet on the first one instead of each holding half.
-        let started = Instant::now();
+        // D-13: the old "half the lease is gone, give up" guard is removed. A slow attempt is
+        // safe: if someone aborted it meanwhile, its COMMITTED create below fails (412).
+        let attempt_id = uuid::Uuid::new_v4().to_string();
         let mut order: Vec<&Assignment> = plan.assignments.iter().collect();
         order.sort_by_key(|a| a.resource_id);
         let mut held: Vec<(ResourceId, String)> = Vec::new();
         for a in order {
-            match self.claim(request_id, a).await {
-                Ok(Some(etag)) => held.push((a.resource_id, etag)),
-                Ok(None) => {
+            match self.claim(request_id, &attempt_id, a).await {
+                Ok(Claimed::Mine(etag)) => held.push((a.resource_id, etag)),
+                Ok(Claimed::Held) => {
                     self.release(&held).await;
                     return CommitOutcome::ResourceTaken {
                         resource_id: a.resource_id,
                     };
+                }
+                // An earlier attempt of this request (a crashed node, a retry) committed.
+                Ok(Claimed::AlreadyCommitted(stored)) => {
+                    self.release(&held).await;
+                    return CommitOutcome::AlreadyCommitted(stored);
                 }
                 Err(e) => {
                     self.release(&held).await;
                     return CommitOutcome::StateUnavailable(e);
                 }
             }
-        }
-        if started.elapsed() > self.lease / 2 {
-            // Our claims could expire before the record lands; do not risk a double booking.
-            self.release(&held).await;
-            return CommitOutcome::StateUnavailable(unavailable(
-                "claims took over half the lease; retry",
-            ));
         }
 
         // Check again because the incident may have been resolved
@@ -645,55 +896,71 @@ impl SharedState for S3Store {
             }
         }
 
-        // Step 3: the commit point. (An empty plan never gets here: it was queued above.)
+        // Step 3: the commit point (D-13). An empty plan never gets here: it was queued above.
         incident.status = IncidentStatus::Assigned;
+        let incident_id = incident.id;
+        let decision = Decision::Committed {
+            incident: incident.clone(),
+            plan: plan.clone(),
+        };
+        let key = decision_key(request_id, &attempt_id);
+        match self.put(&key, &decision, Cond::IfAbsent).await {
+            Ok(Put::Done(_)) => {}
+            // Someone took one of our claims over and aborted this attempt first. Nothing of
+            // it can ever commit: give the rest back and plan again as a new attempt.
+            Ok(Put::Lost) => {
+                self.release(&held).await;
+                let resource_id = match self.get::<Decision>(&key).await {
+                    Ok(Some((Decision::Aborted { resource_id, .. }, _))) => resource_id,
+                    _ => held.first().map_or(0, |(id, _)| *id),
+                };
+                return CommitOutcome::ResourceTaken { resource_id };
+            }
+            // Unknown whether it landed. Keep the claims: if it landed they are right (anyone
+            // can roll it forward); if not, they are freed once their lease ends. The client
+            // retries with the same request_id either way.
+            Err(e) => return CommitOutcome::StateUnavailable(e),
+        }
+
+        // Step 4: the answer, from the decision. Same key as before D-13, so
+        // `lookup_request` and client retries see exactly what they saw before.
         let record = RequestRecord {
             incident,
             plan: plan.clone(),
+            attempt_id: attempt_id.clone(),
         };
-        let incident_id = record.incident.id;
         match self
             .put(&request_key(request_id), &record, Cond::IfAbsent)
             .await
         {
-            Ok(Put::Done(_)) => {
-                // The client may already have resolved this incident (it can get the plan from
-                // another node during a failover, and resolves ~1 s later). Confirming after
-                // that would hold the resources for good, so give them back instead.
-                if matches!(self.incident_is_resolved(incident_id).await, Ok(true)) {
+            Ok(Put::Done(_)) => {}
+            Ok(Put::Lost) => match self.get::<RequestRecord>(&request_key(request_id)).await {
+                // Someone rolled OUR decision forward first: still our commit.
+                Ok(Some((stored, _))) if stored.attempt_id == attempt_id => {}
+                // Another attempt of this request answered first: its plan is the answer, and
+                // none of our claims is part of it (its claims name its own attempt).
+                Ok(Some((stored, _))) => {
                     self.release(&held).await;
-                } else {
-                    self.confirm(request_id, &plan, &held).await;
+                    return CommitOutcome::AlreadyCommitted(stored.plan);
                 }
-                CommitOutcome::Committed
-            }
-            Ok(Put::Lost) => match self.lookup_request(request_id).await {
-                Ok(Some(stored)) => {
-                    let used: HashSet<ResourceId> =
-                        stored.assignments.iter().map(|a| a.resource_id).collect();
-                    let (kept, spare): (Vec<_>, Vec<_>) =
-                        held.into_iter().partition(|(id, _)| used.contains(id));
-                    self.release(&spare).await;
-                    // Two nodes that both thought they won share the same claims ("Ours"), and
-                    // our swap changed their ETag, so the winner's confirm failed. We hold the
-                    // latest version: confirm the ones the stored plan uses (seen Oct 31 e2e).
-                    // But this is the slower node: if the client already resolved the
-                    // incident, our claims were re-created after the resolve deleted them,
-                    // so release them rather than confirm them for good.
-                    if matches!(self.incident_is_resolved(incident_id).await, Ok(true)) {
-                        self.release(&kept).await;
-                    } else {
-                        self.confirm(request_id, &stored, &kept).await;
-                    }
-                    CommitOutcome::AlreadyCommitted(stored)
+                Ok(None) => {
+                    return CommitOutcome::StateUnavailable(unavailable("request record vanished"));
                 }
-                Ok(None) => CommitOutcome::StateUnavailable(unavailable("request record vanished")),
-                Err(e) => CommitOutcome::StateUnavailable(e),
+                Err(e) => return CommitOutcome::StateUnavailable(e),
             },
-            // Unknown whether it landed. Keep the claims: if it landed they are right, if not
-            // they expire. The client retries with the same request_id either way.
-            Err(e) => CommitOutcome::StateUnavailable(e),
+            // COMMITTED is durable, so this attempt did commit; the record is written by
+            // whoever meets it next (a retry, a takeover, the sweeper). Keep the claims.
+            Err(e) => return CommitOutcome::StateUnavailable(e),
         }
+        // The client may already have resolved this incident (it can get the plan from
+        // another node during a failover, and resolves ~1 s later). Confirming after that
+        // would hold the resources for good, so give them back instead.
+        if matches!(self.incident_is_resolved(incident_id).await, Ok(true)) {
+            self.release(&held).await;
+        } else {
+            self.confirm(request_id, &attempt_id, &plan, &held).await;
+        }
+        CommitOutcome::Committed
     }
 
     async fn lookup_request(&self, request_id: &str) -> Result<Option<Plan>, StateUnavailable> {
@@ -890,6 +1157,43 @@ fn queued_key(request_id: &str) -> String {
     key
 }
 
+/// D-13: `decisions/<request_id>/<attempt_id>`, each part kept to one path segment.
+fn decision_key(request_id: &str, attempt_id: &str) -> String {
+    let attempt = if attempt_id.is_empty() { "-" } else { attempt_id };
+    format!("decisions/{}/{}", segment(request_id), segment(attempt))
+}
+
+fn segment(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Inverse of `segment`, for keys read back from a listing.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn resolved_incident_key(incident_id: IncidentId) -> String {
     format!("resolved/{incident_id}")
 }
@@ -978,6 +1282,7 @@ mod tests {
     fn claim(request_id: &str, expires_at_ms: u64, confirmed: bool) -> Claim {
         Claim {
             request_id: request_id.into(),
+            attempt_id: String::new(),
             assignment: Assignment {
                 incident_id: 1,
                 resource_id: 1,
@@ -1128,19 +1433,24 @@ mod tests {
         format!("t-{tag}-{}", now_ms())
     }
 
-    /// Deletes the test's bucket (SeaweedFS allows deleting a non-empty one by default),
-    /// so the gateway's volumes are not used up by old test buckets.
+    /// Empties and deletes the test's bucket, so old test buckets do not use up the gateway's
+    /// volumes (SeaweedFS 4.56 refuses to delete a non-empty bucket). Fails the test if it can't.
     async fn drop_bucket(s: &S3Store) {
-        let _ = s.http.delete(&s.base).send().await;
+        s.drop_bucket().await.expect("empty and delete the test bucket");
     }
 
     /// Three stores on one bucket = three nodes sharing the DFS.
     async fn three(tag: &str, lease_ms: u64) -> Vec<Arc<S3Store>> {
+        three_with(tag, lease_ms, 5).await
+    }
+
+    /// `three` with resources 1..=n.
+    async fn three_with(tag: &str, lease_ms: u64, n: u64) -> Vec<Arc<S3Store>> {
         let c = cfg(&fresh_bucket(tag), lease_ms);
         let mut v = Vec::new();
         for _ in 0..3 {
             v.push(Arc::new(
-                S3Store::connect(&c, resources(5))
+                S3Store::connect(&c, resources(n))
                     .await
                     .expect("is the gateway running?"),
             ));
@@ -1262,7 +1572,9 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn commit_race_exactly_one_committed_100_times() {
-        let n = three("race", 10_000).await;
+        // Every plan holds a resource of its own: an empty plan is queued (`Pending`) since
+        // 7fdb9b1, and resources stay held after a round (its incident is never resolved).
+        let n = three_with("race", 10_000, 300).await;
         for round in 0..100 {
             let id = format!("race-{round}");
             // Different plans per node: the losers must get the winner's plan, not their own.
@@ -1271,7 +1583,10 @@ mod tests {
                     let s = n[i].clone();
                     let id = id.clone();
                     tokio::spawn(
-                        async move { s.commit(&id, incident(round), plan(round, &[])).await },
+                        async move {
+                            let mine = round * 3 + i as u64 + 1;
+                            s.commit(&id, incident(round), plan(round, &[mine])).await
+                        },
                     )
                 })
                 .collect();
@@ -1289,6 +1604,12 @@ mod tests {
                 o,
                 CommitOutcome::Committed | CommitOutcome::AlreadyCommitted(_)
             )));
+            let stored = n[0].lookup_request(&id).await.unwrap().expect("the winner's plan is stored");
+            for o in &outcomes {
+                if let CommitOutcome::AlreadyCommitted(p) = o {
+                    assert_eq!(p, &stored, "round {round}: a loser gets the winner's plan");
+                }
+            }
         }
         drop_bucket(&n[0]).await;
     }
@@ -1341,7 +1662,7 @@ mod tests {
             resource_id: 1,
             score: 0.5,
         };
-        assert!(n[0].claim("dead-request", &a).await.unwrap().is_some());
+        assert!(matches!(n[0].claim("dead-request", "dead-attempt", &a).await.unwrap(), Claimed::Mine(_)));
 
         assert_eq!(
             n[1].commit("r-live", incident(1), plan(1, &[1])).await,
@@ -1379,7 +1700,7 @@ mod tests {
             score: 0.5,
         };
         // Node 0 claimed for r1, then was muted before writing the record.
-        assert!(n[0].claim("r1", &a).await.unwrap().is_some());
+        assert!(matches!(n[0].claim("r1", "muted-attempt", &a).await.unwrap(), Claimed::Mine(_)));
         // The client's retry lands on node 1, which plans the same resource: no waiting.
         assert_eq!(
             n[1].commit("r1", incident(1), plan(1, &[1])).await,
