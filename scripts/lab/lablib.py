@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -556,7 +557,43 @@ def reset_bucket(lab, bucket, run):
     r = run_on(pc, "reset test bucket %s" % bucket, cmd, run)
     time.sleep(3)
     ensure_bucket(lab.cloud[0].gateway, bucket)
+    warm_up_bucket(lab, bucket, run)
     return r
+
+
+def warm_up_bucket(lab, bucket, run=None, max_s=120.0, every=1.0):
+    """After a bucket reset: waits until a test write AND a read of it succeed through EVERY cloud
+    PC's gateway, so the test's first writes are not refused. (Seen on 4.56: for a few seconds after
+    the bucket is created through PC1, PC2's and PC3's gateways answer 403 until the new bucket
+    reaches their filers.) Each gateway writes and reads its own key under _warmup/; no test reads
+    or lists that prefix. Exits with a clear error if a gateway never manages it within max_s."""
+    t0 = time.time()
+    waited = {}
+    for p in lab.cloud:
+        key = "/%s/_warmup/%s-%s" % (bucket, p.name, uuid.uuid4().hex[:8])
+        body = ("warm-up %s %s" % (p.name, key)).encode()
+        last = None
+        while True:
+            st, _, _, err = http_call(p.gateway + key, "PUT", body=body,
+                                      headers={"Content-Type": "application/octet-stream"}, timeout=5.0)
+            if 200 <= st < 300:
+                st2, data, _, err2 = http_call(p.gateway + key, "GET", timeout=5.0)
+                if st2 == 200 and data == body:
+                    break
+                last = "read: HTTP %s %s" % (st2, err2 or data[:80])
+            else:
+                last = "write: HTTP %s %s" % (st, err or "")
+            if time.time() - t0 > max_s:
+                if run:
+                    run.event("bucket_warm_up_failed", bucket=bucket, pc=p.name, last=last, waited_s=round(time.time() - t0, 1))
+                raise SystemExit("warm-up of bucket %s: %s's gateway (%s) still refuses a test write+read %.0f s "
+                                 "after the reset (last: %s). Check that PC's SeaweedFS (filer and S3 gateway) "
+                                 "and run the test again." % (bucket, p.name, p.gateway, max_s, last))
+            time.sleep(every)
+        waited[p.name] = round(time.time() - t0, 2)
+    if run:
+        run.event("bucket_warm", bucket=bucket, ready_after_s=waited)
+    return waited
 
 
 # ---------------------------------------------------------------- DirTool (Rust, scripts/lab/dirtool)

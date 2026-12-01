@@ -12,8 +12,9 @@ Parallel batches (--parallel K, default 5): K independent rounds run at once, ea
 each a full 24-writer race (24 x K writer connections). SeaweedFS's conditional-write lock is per
 key, so the rounds do not wait on each other. Results stay per round.
 
-Every writer's final answer is collected: the per-PUT --timeout (default 20 s) is longer than the
-last loser's 412 (about 1 s per loser on 4.56, so about 12 s for 24 writers). A round ends when its
+Every writer's final answer is collected: the per-PUT --timeout (default 30 s) is longer than the
+last loser's 412 (losers answer in 1 s steps on 4.56; slowest seen 12.1 s with --parallel 5, past 20 s
+with --parallel 1). A round ends when its
 last writer answers. A writer that still times out (or whose connection broke after it sent) has an
 UNKNOWN outcome: it may have got a 2xx that we never saw, i.e. a hidden second winner. Writers aimed
 at the stopped PC in the one-down phase are not unknown: that SeaweedFS was confirmed down before
@@ -626,8 +627,8 @@ def main():
     ap.add_argument("--stop-pc", help="override [n1] stop_pc")
     ap.add_argument("--settle-s", type=float, default=10.0,
                     help="wait after a SeaweedFS kill or start before racing again (default 10)")
-    ap.add_argument("--timeout", type=float, default=20.0,
-                    help="per-PUT timeout, seconds (default 20: longer than the last loser's 412, so every "
+    ap.add_argument("--timeout", type=float, default=30.0,
+                    help="per-PUT timeout, seconds (default 30: longer than the last loser's 412, so every "
                          "writer's final answer is seen; a writer that still times out is an unknown outcome)")
     ap.add_argument("--readback-s", type=float, default=5.0,
                     help="how long the read-back retries a 404 / the initial object before giving up (default 5)")
