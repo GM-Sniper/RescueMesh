@@ -10,32 +10,45 @@
 //!
 //! * **One answer per message_id.** A repeated `message_id` returns the stored reply and the
 //!   handler is not called again, even if the repeat arrives while the first is still running
-//!   ([`ReplyCache`]). Replies are kept for 120 s (the Contract's seen-message memory).
-//!   `Forward` keeps the same message_id on every hop, so this also suppresses duplicate
-//!   forwards; the log's `repeat` column is the duplicate count.
-//! * **Every call is logged** with its latency, on both sides ([`PeerLog`]).
-//! * **Client fault injection** ([`FaultSwitch`]): disconnect, delay.
+//!   ([`ReplyCache`]). `Forward` keeps the same message_id on every hop, so this also
+//!   suppresses duplicate forwards; the log's `repeat` column is the duplicate count.
+//!   A handler that crashes fails that one call; a retry with the same ID runs it again.
+//! * **Silence is not an error.** An outgoing call waits at most the contact timeout;
+//!   no answer, or nobody listening, is [`CallResult::Silent`], distinct from a refusal
+//!   (which is a normal reply, e.g. `REFUSED_BUSY`), so P1's fallback can tell them apart.
+//! * **Subscriptions** cover only the two parties: the owner keeps who subscribed to which
+//!   resource, pushes `Update`s, and drops a subscriber after a few failed pushes in a row.
+//! * **Every call is logged** with its latency, on both sides ([`PeerLog`]): the proof that the
+//!   cloud is off the path is that every row's address is a client listener.
+//! * **Client fault injection** ([`PeerNode::disconnect_for`], `kill`, `rejoin`, `set_delay`),
+//!   so the demo can take any client offline and create a conflicting claim. The same
+//!   [`FaultSwitch`] is shared with P1's middleware, so a disconnected client also stops
+//!   reaching the cloud.
 //!
-//! PR 1 holds these building blocks; the listener, the outgoing calls and the subscriptions
-//! build on them (PR 2), then the per-client fault commands (PR 3).
+//! The contact timeout, the reply memory and the push limit come from the cluster file's
+//! `[peer]` table (`common::config::PeerSettings`; defaults 1 s, 120 s and 2).
+//!
+//! Works the same whether a process hosts one client or hundreds (Contract decision 5):
+//! each logical client is one [`PeerNode`] with its own port; they can share one [`PeerLog`].
 
+mod caller;
 mod dedup;
 mod faults;
 mod handler;
 mod log;
+mod node;
+mod server;
+mod subscriptions;
 
-pub use dedup::ReplyCache;
+#[cfg(test)]
+mod review_tests;
+#[cfg(test)]
+mod tests;
+
+pub use caller::{CallResult, PeerCaller, ResourceOutcome, new_message_id};
+pub use dedup::{ReplyCache, WorkFailed};
 pub use faults::FaultSwitch;
 pub use handler::{PeerHandler, StandInHandler};
-pub use log::{PeerLog, PeerLogRow};
-
-use std::time::Duration;
-
-/// How long a caller waits for a peer before treating it as silent (Contract default).
-pub const CONTACT_TIMEOUT: Duration = Duration::from_millis(1_000);
-
-/// How long a reply is kept for a repeated message_id (Contract: seen-message memory).
-pub const REPLY_MEMORY: Duration = Duration::from_millis(120_000);
-
-/// Failed pushes in a row before a subscriber is dropped (Contract default).
-pub const MAX_FAILED_PUSHES: u32 = 2;
+pub use log::{FLUSH_EVERY, FLUSH_EVERY_ROWS, PeerLog, PeerLogRow};
+pub use node::{PeerConfig, PeerNode};
+pub use subscriptions::{EndpointResolver, PushReport, StaticResolver, Subscriptions};
