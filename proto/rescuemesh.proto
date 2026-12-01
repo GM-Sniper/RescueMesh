@@ -204,6 +204,13 @@ service Directory {
 
   // The client has handled these notes: delete them.
   rpc AckNotes(AckNotesRequest) returns (AckNotesReply);
+
+  // Presence (Contract, "Presence: heartbeat and lease"): a client says it is still here, every
+  // 10 s, to all three nodes. Not the node-to-node Heartbeat of Phase 1.
+  rpc Heartbeat(PresenceHeartbeat) returns (PresenceReply);
+
+  // A clean exit: every node removes the client's entry. A later Register brings it back.
+  rpc Deregister(DeregisterRequest) returns (DeregisterReply);
 }
 
 // A resource offer inside a registration. The directory shows that the offer exists and was
@@ -305,6 +312,34 @@ message AckNotesRequest {
 }
 
 message AckNotesReply {}        // OK. Handled notes are deleted
+
+// A client's presence heartbeat. Each node sets the entry's expiry to its own receipt time plus
+// the registration lease (30 s), in memory only (never written to the storage).
+message PresenceHeartbeat {
+  uint32 client_id = 1;
+  uint64 epoch = 2;             // the epoch of the client's current registration
+  uint64 seq = 3;               // counts up per heartbeat; a lower one is a late copy
+}
+
+enum PresenceStatus {
+  PRESENCE_STATUS_UNSPECIFIED = 0;
+  PRESENCE_STATUS_OK = 1;       // the entry's expiry moved
+  PRESENCE_STATUS_IGNORED = 2;  // an older epoch or a seq not above the last one: a late copy, nothing changed
+  PRESENCE_STATUS_UNKNOWN = 3;  // no live entry for this epoch here (expired, deregistered, or this node missed the Register): register again
+}
+
+message PresenceReply {
+  PresenceStatus status = 1;
+  uint64 expires_in_ms = 2;     // OK: how long the entry lasts now (a duration: clocks differ between PCs)
+}
+
+message DeregisterRequest {
+  string request_id = 1;
+  uint32 client_id = 2;
+  uint64 epoch = 3;             // only removes this registration or an older one; a late Deregister cannot remove a newer one
+}
+
+message DeregisterReply {}      // OK. Repeating it is harmless
 
 // ---- Peer (client to client, owner of the schema: P1) ----
 // Every client runs a listener at its endpoint. After discovery these calls go directly to the

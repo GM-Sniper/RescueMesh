@@ -193,6 +193,16 @@ pub enum Outcome {
     NoteDuplicate,
     /// AckNotes: the listed notes are marked handled and never delivered again.
     Acked,
+    /// Heartbeat: the entry's in-memory expiry moved.
+    Alive,
+    /// Heartbeat: an older epoch or a seq not above the last one (a late copy); nothing changed.
+    HeartbeatIgnored,
+    /// Heartbeat: no live entry for this epoch on this node; the client registers again.
+    Unknown,
+    /// Deregister: the entry is gone (until a later Register).
+    Deregistered,
+    /// Deregister: there was no live entry anyway; nothing changed.
+    AlreadyGone,
 }
 
 impl Outcome {
@@ -209,6 +219,11 @@ impl Outcome {
             Outcome::NoteAdded => "note_added",
             Outcome::NoteDuplicate => "note_duplicate",
             Outcome::Acked => "acked",
+            Outcome::Alive => "alive",
+            Outcome::HeartbeatIgnored => "heartbeat_ignored",
+            Outcome::Unknown => "unknown",
+            Outcome::Deregistered => "deregistered",
+            Outcome::AlreadyGone => "already_gone",
         }
     }
 }
@@ -217,15 +232,51 @@ impl Outcome {
 /// client retry. With one entry per client, only the client's own retries race, so 8 is plenty.
 const MAX_SWAP_ATTEMPTS: usize = 8;
 
+/// A client's presence on this node, in memory only (Contract: a heartbeat is never written to
+/// the storage). Each node counts it from its own receipt time, so no clocks are compared.
+#[derive(Debug, Clone, Copy)]
+struct Live {
+    /// The registration it belongs to: a heartbeat for another epoch does not count.
+    epoch: u64,
+    /// The highest heartbeat seq seen for this epoch (0 = only the Register so far).
+    seq: u64,
+    /// This node's clock, unix ms: the entry is live until then.
+    until_ms: u64,
+}
+
 /// The Contract's rules, on top of any [`DirectoryStore`].
 pub struct DirectoryRules {
     store: Arc<dyn DirectoryStore>,
     cfg: DirectoryConfig,
+    /// client_id -> presence on this node (see `Live`). The stored `expires_at_ms` is only the
+    /// fallback, for an entry this node has not seen a Register or heartbeat for (e.g. read back
+    /// from the storage after a restart).
+    presence: Mutex<HashMap<ClientId, Live>>,
 }
 
 impl DirectoryRules {
     pub fn new(store: Arc<dyn DirectoryStore>, cfg: DirectoryConfig) -> Self {
-        DirectoryRules { store, cfg }
+        DirectoryRules { store, cfg, presence: Mutex::new(HashMap::new()) }
+    }
+
+    /// When `reg` stops being live on this node: the in-memory presence for its epoch if there is
+    /// one, otherwise the stored expiry.
+    fn expiry(&self, reg: &pb::Registration) -> u64 {
+        match self.presence.lock().unwrap().get(&reg.client_id) {
+            Some(live) if live.epoch == reg.epoch => live.until_ms,
+            _ => reg.expires_at_ms,
+        }
+    }
+
+    /// The entry is live (as Register or a heartbeat said) until `until_ms`. A newer epoch starts
+    /// over at seq 0; the same epoch keeps its highest seq.
+    fn set_live(&self, client_id: ClientId, epoch: u64, until_ms: u64) {
+        let mut presence = self.presence.lock().unwrap();
+        let seq = match presence.get(&client_id) {
+            Some(live) if live.epoch == epoch => live.seq,
+            _ => 0,
+        };
+        presence.insert(client_id, Live { epoch, seq, until_ms });
     }
 
     /// Register: a higher epoch replaces the entry and clears the suspect flag, the same epoch only
@@ -244,7 +295,7 @@ impl DirectoryRules {
                 Some((cur, v)) if req.epoch > cur.epoch => {
                     (fresh(&req, now_ms + lease), Some(v), Outcome::Replaced)
                 }
-                Some((cur, v)) if req.epoch == cur.epoch && cur.expires_at_ms <= now_ms => {
+                Some((cur, v)) if req.epoch == cur.epoch && self.expiry(&cur) <= now_ms => {
                     (fresh(&req, now_ms + lease), Some(v), Outcome::Created) // was gone: start over
                 }
                 Some((mut cur, v)) if req.epoch == cur.epoch => {
@@ -253,13 +304,14 @@ impl DirectoryRules {
                 }
                 Some((cur, _)) => {
                     // An older message than what is stored: change nothing.
-                    let left = cur.expires_at_ms.saturating_sub(now_ms);
+                    let left = self.expiry(&cur).saturating_sub(now_ms);
                     let notes = self.pending_notes(req.client_id, now_ms).await?;
                     let reply = pb::RegisterReply { expires_in_ms: left, notes };
                     return Ok((reply, Outcome::IgnoredOlder));
                 }
             };
             if self.store.put(new, expected).await? {
+                self.set_live(req.client_id, req.epoch, now_ms + lease);
                 let notes = self.pending_notes(req.client_id, now_ms).await?;
                 let reply = pb::RegisterReply { expires_in_ms: lease, notes };
                 return Ok((reply, outcome));
@@ -304,6 +356,10 @@ impl DirectoryRules {
         };
         let mut found: Vec<pb::Registration> = candidates
             .into_iter()
+            .map(|mut r| {
+                r.expires_at_ms = self.expiry(&r); // this node's view, heartbeats included
+                r
+            })
             .filter(|r| r.expires_at_ms > now_ms)
             .filter(|r| zone.is_none_or(|z| r.zone.is_some_and(|rz| same_zone(rz, z))))
             .filter(|r| capability.is_none_or(|c| r.offers.iter().any(|o| o.resource_type == c)))
@@ -332,7 +388,7 @@ impl DirectoryRules {
             let Some((mut cur, v)) = self.store.get(req.target).await? else {
                 return Ok(Outcome::UnknownTarget);
             };
-            if cur.expires_at_ms <= now_ms {
+            if self.expiry(&cur) <= now_ms {
                 return Ok(Outcome::UnknownTarget); // expired: Query already leaves it out
             }
             if cur.suspect.is_some() {
@@ -349,6 +405,85 @@ impl DirectoryRules {
         Err(DirectoryError::Unavailable(format!(
             "client {}: entry kept changing during report",
             req.target
+        )))
+    }
+
+    /// Presence heartbeat (Contract, "Presence: heartbeat and lease"). Moves this node's in-memory
+    /// expiry to its own receipt time plus the lease; nothing is written to the storage.
+    ///
+    /// | Heartbeat | Answer |
+    /// |---|---|
+    /// | live entry, same epoch, seq above the last one | OK: the expiry moves |
+    /// | older epoch, or seq not above the last one (a late or repeated copy) | IGNORED |
+    /// | no entry, an expired one, or a newer epoch than stored (this node missed the Register) | UNKNOWN: the client registers again |
+    pub async fn heartbeat(
+        &self,
+        req: &pb::PresenceHeartbeat,
+        now_ms: u64,
+    ) -> Result<(pb::PresenceReply, Outcome), DirectoryError> {
+        need_client_id(req.client_id, "client_id")?;
+        let reply = |status: pb::PresenceStatus, expires_in_ms: u64| pb::PresenceReply {
+            status: status as i32,
+            expires_in_ms,
+        };
+        let Some((cur, _)) = self.store.get(req.client_id).await? else {
+            return Ok((reply(pb::PresenceStatus::Unknown, 0), Outcome::Unknown));
+        };
+        if req.epoch < cur.epoch {
+            return Ok((reply(pb::PresenceStatus::Ignored, 0), Outcome::HeartbeatIgnored));
+        }
+        if req.epoch > cur.epoch || self.expiry(&cur) <= now_ms {
+            return Ok((reply(pb::PresenceStatus::Unknown, 0), Outcome::Unknown));
+        }
+        let lease = self.cfg.registration_lease_ms;
+        let mut presence = self.presence.lock().unwrap();
+        let live = presence
+            .entry(req.client_id)
+            .and_modify(|l| {
+                if l.epoch != cur.epoch {
+                    *l = Live { epoch: cur.epoch, seq: 0, until_ms: l.until_ms };
+                }
+            })
+            .or_insert(Live { epoch: cur.epoch, seq: 0, until_ms: cur.expires_at_ms });
+        if req.seq <= live.seq {
+            return Ok((reply(pb::PresenceStatus::Ignored, 0), Outcome::HeartbeatIgnored));
+        }
+        live.seq = req.seq;
+        live.until_ms = now_ms + lease;
+        Ok((reply(pb::PresenceStatus::Ok, lease), Outcome::Alive))
+    }
+
+    /// Deregister: a clean exit. The entry stops being live on this node now (a later Register
+    /// brings it back: the same epoch starts fresh, as for any expired entry). A Deregister with an
+    /// older epoch than stored is ignored, so a late one cannot remove a newer registration. Safe
+    /// to repeat. The stored entry is kept, expired, so its epoch still orders later messages.
+    pub async fn deregister(
+        &self,
+        req: &pb::DeregisterRequest,
+        now_ms: u64,
+    ) -> Result<Outcome, DirectoryError> {
+        need_request_id(&req.request_id)?;
+        need_client_id(req.client_id, "client_id")?;
+        for _ in 0..MAX_SWAP_ATTEMPTS {
+            let Some((mut cur, v)) = self.store.get(req.client_id).await? else {
+                return Ok(Outcome::AlreadyGone);
+            };
+            if req.epoch < cur.epoch {
+                return Ok(Outcome::IgnoredOlder);
+            }
+            if self.expiry(&cur) <= now_ms {
+                self.presence.lock().unwrap().remove(&req.client_id);
+                return Ok(Outcome::AlreadyGone);
+            }
+            cur.expires_at_ms = now_ms;
+            if self.store.put(cur, Some(v)).await? {
+                self.presence.lock().unwrap().remove(&req.client_id);
+                return Ok(Outcome::Deregistered);
+            }
+        }
+        Err(DirectoryError::Unavailable(format!(
+            "client {}: entry kept changing during deregister",
+            req.client_id
         )))
     }
 
@@ -527,7 +662,7 @@ mod tests {
     use super::*;
 
     const NOW: u64 = 1_764_513_600_000; // some fixed "node clock" time
-    const LEASE: u64 = 30 * 60 * 1_000; // the default registration lease
+    const LEASE: u64 = 30_000; // the default registration lease (Contract: 30 s)
 
     fn rules() -> DirectoryRules {
         DirectoryRules::new(Arc::new(MemoryDirectoryStore::new()), DirectoryConfig::default())
@@ -846,11 +981,13 @@ mod tests {
         assert_eq!(o, Outcome::IgnoredOlder);
     }
 
-    /// The in-memory store, counting full listings (each one is a read per client on SeaweedFS).
+    /// The in-memory store, counting full listings (each one is a read per client on SeaweedFS)
+    /// and writes.
     #[derive(Default)]
     struct CountingStore {
         inner: MemoryDirectoryStore,
         lists: std::sync::atomic::AtomicUsize,
+        puts: std::sync::atomic::AtomicUsize,
     }
 
     #[async_trait]
@@ -859,6 +996,7 @@ mod tests {
             self.inner.get(id).await
         }
         async fn put(&self, reg: pb::Registration, expected: Option<Version>) -> Result<bool, DirectoryError> {
+            self.puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.inner.put(reg, expected).await
         }
         async fn list(&self) -> Result<Vec<pb::Registration>, DirectoryError> {
@@ -900,6 +1038,85 @@ mod tests {
         // Any client: a full listing, as before.
         d.query(&query_all(), NOW).await.unwrap();
         assert_eq!(store.lists.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    fn hb(id: ClientId, epoch: u64, seq: u64) -> pb::PresenceHeartbeat {
+        pb::PresenceHeartbeat { client_id: id, epoch, seq }
+    }
+
+    async fn status(d: &DirectoryRules, h: pb::PresenceHeartbeat, now: u64) -> (pb::PresenceStatus, Outcome) {
+        let (reply, outcome) = d.heartbeat(&h, now).await.unwrap();
+        (pb::PresenceStatus::try_from(reply.status).unwrap(), outcome)
+    }
+
+    #[tokio::test]
+    async fn heartbeats_keep_an_entry_live_in_memory_without_writing_to_the_storage() {
+        let store = Arc::new(CountingStore::default());
+        let d = DirectoryRules::new(store.clone(), DirectoryConfig::default());
+        d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
+        let writes = store.puts.load(std::sync::atomic::Ordering::SeqCst);
+        // A heartbeat every 10 s for a minute: the entry stays live well past the 30 s lease.
+        for i in 1..=6u64 {
+            let at = NOW + i * 10_000;
+            assert_eq!(status(&d, hb(10_001, 100, i), at).await, (pb::PresenceStatus::Ok, Outcome::Alive));
+            assert_eq!(ids(&d.query(&query_all(), at).await.unwrap()), vec![10_001]);
+        }
+        assert_eq!(store.puts.load(std::sync::atomic::Ordering::SeqCst), writes, "nothing written");
+        let found = d.query(&query_all(), NOW + 60_000).await.unwrap();
+        assert_eq!(found[0].expires_at_ms, NOW + 60_000 + LEASE, "this node's in-memory expiry");
+        // The heartbeats stop: 3 missed (30 s) and the entry expires.
+        assert!(d.query(&query_all(), NOW + 60_000 + LEASE).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn late_old_and_unknown_heartbeats() {
+        let d = rules();
+        // No entry at all: register.
+        assert_eq!(status(&d, hb(10_001, 100, 1), NOW).await, (pb::PresenceStatus::Unknown, Outcome::Unknown));
+        d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
+        assert_eq!(status(&d, hb(10_001, 100, 5), NOW + 1).await.0, pb::PresenceStatus::Ok);
+        // A late copy (seq not above 5) and an older epoch change nothing.
+        let late = status(&d, hb(10_001, 100, 4), NOW + 2).await;
+        assert_eq!(late, (pb::PresenceStatus::Ignored, Outcome::HeartbeatIgnored));
+        assert_eq!(status(&d, hb(10_001, 99, 9), NOW + 3).await.0, pb::PresenceStatus::Ignored);
+        // A newer epoch than stored: this node missed the Register.
+        assert_eq!(status(&d, hb(10_001, 101, 1), NOW + 4).await.0, pb::PresenceStatus::Unknown);
+        // Expired (no heartbeat for 30 s): unknown, and the client registers again.
+        assert_eq!(status(&d, hb(10_001, 100, 6), NOW + 1 + LEASE).await.0, pb::PresenceStatus::Unknown);
+        let (_, o) = d.register(reg(10_001, 2, 3, 100), NOW + 2 + LEASE).await.unwrap();
+        assert_eq!(o, Outcome::Created, "back, same epoch, fresh entry");
+        assert_eq!(status(&d, hb(10_001, 100, 7), NOW + 3 + LEASE).await.0, pb::PresenceStatus::Ok);
+    }
+
+    #[tokio::test]
+    async fn a_newer_epoch_starts_the_heartbeat_count_again() {
+        let d = rules();
+        d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
+        assert_eq!(status(&d, hb(10_001, 100, 50), NOW + 1).await.0, pb::PresenceStatus::Ok);
+        d.register(reg(10_001, 2, 3, 200), NOW + 2).await.unwrap(); // a restart: seq starts over
+        assert_eq!(status(&d, hb(10_001, 200, 1), NOW + 3).await.0, pb::PresenceStatus::Ok);
+    }
+
+    #[tokio::test]
+    async fn deregister_removes_the_entry_until_a_later_register() {
+        let d = rules();
+        d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
+        d.register(reg(10_002, 2, 3, 100), NOW).await.unwrap();
+        let bye = |epoch| pb::DeregisterRequest { request_id: format!("bye-{epoch}"), client_id: 10_001, epoch };
+        assert_eq!(d.deregister(&bye(100), NOW + 1).await.unwrap(), Outcome::Deregistered);
+        assert_eq!(ids(&d.query(&query_all(), NOW + 1).await.unwrap()), vec![10_002]);
+        assert_eq!(d.deregister(&bye(100), NOW + 2).await.unwrap(), Outcome::AlreadyGone, "a retry is harmless");
+        assert_eq!(status(&d, hb(10_001, 100, 9), NOW + 3).await.0, pb::PresenceStatus::Unknown);
+        // It comes back with a Register (same epoch: fresh), and a late Deregister of an older
+        // registration cannot remove a newer one.
+        d.register(reg(10_001, 2, 3, 200), NOW + 4).await.unwrap();
+        assert_eq!(d.deregister(&bye(100), NOW + 5).await.unwrap(), Outcome::IgnoredOlder);
+        assert_eq!(ids(&d.query(&query_all(), NOW + 5).await.unwrap()), vec![10_001, 10_002]);
+        // Unknown client, bad request.
+        let ghost = pb::DeregisterRequest { request_id: "x".into(), client_id: 10_077, epoch: 1 };
+        assert_eq!(d.deregister(&ghost, NOW).await.unwrap(), Outcome::AlreadyGone);
+        let bad = pb::DeregisterRequest { request_id: String::new(), client_id: 10_001, epoch: 1 };
+        assert!(matches!(d.deregister(&bad, NOW).await, Err(DirectoryError::Invalid(_))));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
