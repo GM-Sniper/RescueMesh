@@ -957,12 +957,18 @@ pub(crate) mod tests {
             self
         }
 
+        /// This node holds exactly these notes for the client (P3's offline tests use it).
+        pub(crate) fn with_these_notes(self, notes: Vec<pb::Note>) -> Self {
+            *self.notes.lock().unwrap() = notes;
+            self
+        }
+
         fn registers(&self) -> usize {
             self.registers.lock().unwrap().len()
         }
 
-        /// Every note_id acked to this node, in order.
-        fn acked(&self) -> Vec<String> {
+        /// Every note_id acked to this node, in order (P3's offline tests use it too).
+        pub(crate) fn acked(&self) -> Vec<String> {
             self.acks.lock().unwrap().iter().flat_map(|a| a.note_ids.clone()).collect()
         }
     }

@@ -333,3 +333,14 @@ Code: `crates/node/src/fault_round.rs`; hooks in `election.rs` (`bid_for`, `on_p
 | Unchanged: seeded gap 10-30 s and duration 2-20 s, `busy_until`, the gap restarts when anyone is down, same seed = same sequence | | Same safety rules as before; tests kept and updated (12 tests, incl. 3 real nodes never two silent at once) |
 
 Fault rounds appear in `logs/elections-node*.csv` with `request_id = fault-<round>` and the three seeded scores in `bids`. P6: filter them out of request-election statistics (`request_id` starting with `fault-`).
+
+## P3: Notes mailbox and offline behaviour (Phase 2, Nov 30)
+
+Code: `crates/client/src/offline/`. Policy: `docs/p3-offline-policy.md`. Delivery of notes (send, receive, duplicates, acks) is P1's `presence.rs`; P3's `Offline` is the `NoteHandler` it calls. Cloud-side note rules stay in P1's directory rules and P4's storage.
+
+| Decision | Alternatives | Why |
+|---|---|---|
+| Notes are handled right after Register, before anything else: RETURN_RESOURCE from the owner drops the lease copy; NEED_RESOURCE becomes an incoming request only if the client still owns the resource; every handled note is acked | Replay notes in order as history | The Contract says notes are about the current state; a stale request must not act |
+| The borrower keeps its own lease copy with a local timer started when the grant arrives, and may not use it after the timer ends, online or not | Trust the owner's expiry time | The owner's clock is not the borrower's; a local timer makes clock skew irrelevant |
+| Actions taken while disconnected go into a local log, each speculative, at most 50, obsolete after 120 s or when a newer lease of the same resource replaces it | Block all actions while offline | Best effort: the client keeps working on what it holds and owns the risk openly |
+| On reconnect, each logged action is KEPT, DROPPED or IN_RECONCILIATION against the owner's answer; a silent owner leaves it pending | Accept offline actions silently | The spec's conflicting-claim case must be visible, not hidden |
