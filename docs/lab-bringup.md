@@ -260,10 +260,14 @@ Do every step on **each** PC before moving to the next step:
 
 ## Between runs
 
-**Reset the shared state**, from any one PC, then restart the 3 nodes with the new run ID:
+**Reset the shared state**, from any one PC (in the repo folder, where `./weed` is), then restart
+the 3 nodes with the new run ID:
 ```bash
-curl -X DELETE http://127.0.0.1:8333/rescuemesh
+echo "s3.bucket.delete -name rescuemesh" | ./weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888
 ```
+This deletes the bucket with everything in it; the first node to connect creates it again.
+Do not use `curl -X DELETE http://127.0.0.1:8333/rescuemesh`: SeaweedFS 4.56 refuses to delete
+a bucket that is not empty (HTTP 409), so nothing is reset.
 Never use a new bucket name per run instead: SeaweedFS gives every bucket its own storage
 volumes and runs out after a handful (HTTP 500, "No writable volumes").
 
