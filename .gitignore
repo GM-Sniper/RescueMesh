@@ -3,3 +3,7 @@
 /results
 # node fault logs (P5's fault CSV per node)
 /logs
+# The lab's real addresses and SSH users (template: config/lab.example.toml)
+/config/lab.toml
+# Build output of the lab's directory tool (its own cargo workspace)
+/scripts/lab/dirtool/target

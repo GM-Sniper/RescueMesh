@@ -1,0 +1,229 @@
+# Lab runbook: storage and directory tests (six-PC lab)
+
+Scripts: `scripts/lab/` (branch `p4/lab-scripts`). Config: `config/lab.toml`. Results: `results/<run_id>/`.
+
+| Test | Script | Question |
+|---|---|---|
+| N1 | `n1_race.py` | Do 24 concurrent conditional PUTs on one key, through the 3 gateways, always have exactly one winner? With all PCs up, and with one PC's SeaweedFS SIGKILLed. Both create-if-absent and `If-Match`. |
+| N2 | `n2_stale.py` | After a write through gateway 1 returns, does an immediate read through gateways 2 and 3 see it? |
+| N3 / Fix 2 | `n3_outage.py` | One PC loses power under load: how long is storage unavailable (two windows), and is any acknowledged write lost? |
+| Storage stopped | `storage_stopped.py` | With SeaweedFS SIGKILLed on all 3 PCs, do Queries and new Registrations still work, and does the backup catch up afterwards? |
+| Rebuild | `rebuild.py` | One node is SIGKILLed and restarted: how long until all 3 directory digests match? |
+
+Every script repeats its test 3 times by default (`--repeats`). It writes raw rows plus `summary.json` and `summary.md` (raw values, mean, sample SD, min–max over the repeats). Every count, rate and repeat number has a flag; `--help` lists them.
+
+---
+
+## 1. Before the lab day (once)
+
+1. **Config.** Copy `config/lab.example.toml` to `config/lab.toml` and fill in every `REPLACE-ME` (it is gitignored). The scripts refuse to run while one is left. Copy the filled file to every client PC.
+
+   | Field | Per PC | Meaning |
+   |---|---|---|
+   | `name`, `role` | all | `PC1`..`PC3` are `cloud`; `A`, `B`, `C` are `client` |
+   | `host` | all | IPv4 address |
+   | `mode` | all | `ssh`: the scripts run that PC's commands over SSH. `manual`: they print the command and wait for Enter |
+   | `user`, `key`, `repo` | all | SSH user, private key on the PC that runs the scripts, repo checkout on that PC |
+   | `seaweed_dir`, `weed_bin` | cloud | `SEAWEED_DIR` and `WEED_BIN` of `scripts/lab-seaweedfs.sh` |
+   | `gateway`, `master` | cloud | S3 gateway (`:8333`) and SeaweedFS master (`:9333`) URLs |
+   | `node_grpc`, `node_id` | cloud | the RescueMesh node (Directory gRPC, `:50051`) |
+   | `node_kill`, `node_start` | cloud | Rebuild only: how to hard-kill and start that PC's node, run in its repo |
+
+   Other sections:
+   - `[buckets]`: the app bucket (never touched), plus one test bucket per test (must start with `lab-`).
+   - `[n1] stop_pc` (default PC3) and `agent_port`.
+   - `[n3] victim` (`leader`, `non-leader` or a PC name).
+   - `[rebuild] victim` (default PC3).
+   - `[tools]`: `python` on the client PCs, and the path of `dirtool`.
+2. **SSH** (only for PCs with `mode = "ssh"`). From the PC that runs the scripts, `ssh -i <key> <user>@<host> true` must work with no password prompt for every such PC. The scripts use `BatchMode=yes`, so a password prompt fails at once.
+3. **Python** 3.8+ on every client PC, standard library only (no `pip`). Bash runs only `scripts/lab/pcctl.sh`, for SSH and the prompts.
+4. **dirtool** (Storage stopped and Rebuild only; the PC that runs the scripts). It needs `p4/directory` merged into this branch first:
+   ```bash
+   cargo build --release --manifest-path scripts/lab/dirtool/Cargo.toml --features d23
+   ```
+   - It is its own cargo workspace: building it changes nothing in the repo's `Cargo.toml` or `Cargo.lock`.
+   - `--features d23` asks each node for its own digest (`DirectorySync.Digest`). Without the feature, or when a node answers Unimplemented, dirtool hashes that node's Query answer instead.
+   - Every digest poll records which source it used.
+5. **Open ports** to the client PCs: 8333 (gateways), 9333 (masters, for the Raft leader), 50051 (nodes), 7701 on the client PCs (N1 agents).
+
+## 2. On the day: start state (≈10 min, both versions)
+
+1. On each cloud PC, run `./scripts/lab-seaweedfs.sh version`. It must say `weed 4.56 (604d39101): OK, pinned version`. Then start SeaweedFS on all 3 PCs together, as in `docs/lab-bringup.md`.
+2. From the PC that runs the scripts, `curl -s -o /dev/null -w '%{http_code}\n' http://<ip>:8333/` must give 200 for all 3 PCs.
+3. Nodes:
+   - For N1, N2 and N3, stop the RescueMesh nodes and send no client load, so only the test talks to SeaweedFS.
+   - Storage stopped and Rebuild need the nodes running with `[shared_state] backend = "s3"` and the memory-first directory.
+4. Write down the start time, `git rev-parse HEAD` on every PC, and which PC runs the scripts.
+
+Every script prints the plan and asks "Start the test?" (`--yes` skips it). Prompts starting with `>>>` wait for Enter.
+
+## 3. Order and time
+
+The order runs the least disruptive tests first and leaves the power cuts for last, since a PC that does not come back would end the day.
+
+| Step | Short version (~1.5 h) | Est. | Full version | Est. |
+|---|---|---|---|---|
+| 0 Start state | Section 2 | 10 min | Section 2 | 10 min |
+| 1 N2 | `n2_stale.py --repeats 1 --tag short` | 2 min | `n2_stale.py --tag full` | 5 min |
+| 2 N1 | `n1_race.py --layout split --rounds 500 --repeats 1 --tag short` | 35–40 min | `n1_race.py --layout split --tag full` (1,000 rounds, 3 repeats) | 3.5 h |
+| 3 Storage stopped | not in the short version | (≈3 min with `--repeats 1`) | `storage_stopped.py --tag full` | 9 min |
+| 4 Rebuild | `rebuild.py --tag short` (3 repeats) | 5 min | `rebuild.py --tag full` | 5 min |
+| 5 N3, leader | `n3_outage.py --victim leader --tag short-leader` (3 repeats) | 20–25 min | `n3_outage.py --victim leader --tag full-leader` | 20–25 min |
+| 6 N3, non-leader | not in the short version | – | `n3_outage.py --victim non-leader --tag full-nonleader` | 20–25 min |
+| **Total** | | **~1.3–1.4 h** | | **~4.6–4.8 h** |
+
+Run every command from the repo root as `python3 scripts/lab/<script> …`.
+
+Steps 3 and 4 run only once `p4/directory` is merged in and dirtool is built (Section 1.4).
+
+**How the estimates were made.** They are estimates, not measurements:
+- **N1**: about 1.0 s per round. A round lasts as long as its slowest writer, and losers wait about 1 s on the gateway's lock (4.56, 3 writers: `spike/seaweedfs/lab-topology/results/race-docker-breakdown-200-serial.json`, trial p50 1,008 ms). 24 writers per round have not been measured. A short-version repeat is 2 modes × 2 phases × 500 rounds = 2,000 rounds; a full repeat is 4,000. Each progress line (every 100 rounds) and `mode_done` gives the real pace. If it is well above 1 s per round, the N1 estimate grows in proportion.
+- **N2**: about 20–40 ms per iteration.
+- **N3**: about 6–8 min per repeat, mostly the PC's boot. The rest is warm-up 20 s, down 30 s, SeaweedFS start ~20 s, tail 30 s, read-back 1–2 min.
+- **Storage stopped**: about 3 min per repeat.
+- **Rebuild**: about 1 min per repeat.
+
+---
+
+## 4. The tests
+
+### N1: race (`n1_race.py`)
+
+```bash
+python3 scripts/lab/n1_race.py --layout split [--rounds 1000] [--repeats 3]
+```
+- **Layout.**
+  - `--layout split`: writers 0–7 run on client PC A, 8–15 on B, 16–23 on C. Writer *i* uses the gateway of cloud PC *i* mod 3, so 8 per gateway. The script starts an agent on each client PC: over SSH, or it prints `python3 scripts/lab/n1_race.py agent --port 7701` for you to run there. For each round it sends the key, waits until all 24 writers are connected and waiting, then sends "go" to the 3 agents. No clocks are compared between PCs.
+  - `--layout single`: all 24 writers run on this PC, still through all 3 gateways.
+
+  The layout is recorded in `meta.json` and in the summary.
+- **Per repeat**: reset `lab-n1`, then phase `all-up` (create, then cas, `--rounds` each). Then phase `one-down`: SeaweedFS on `[n1] stop_pc` is SIGKILLed (`pkill -KILL` of the supervisors and every weed server on that PC, never `lab-seaweedfs.sh stop`), the same rounds run again, and SeaweedFS is started on it again. `--phase` runs only one phase.
+- **You do**: nothing in ssh mode. In manual mode, run the printed kill and start commands on that PC.
+- **Raw**: `rounds.jsonl`, one row per round:
+  - repeat, phase, mode, round, number of winners;
+  - each winner's writer index and gateway;
+  - every writer's `[index, gateway, status, class, ms]`.
+
+  A round with 0 or 2+ winners also gets the error texts and the object's ETag through every live gateway.
+- **Record**: from `summary.md`, for each phase and mode, the rounds with 0, 1 and 2+ winners and the win share per gateway. With 0 double winners, the summary gives the rule-of-three bound (rate < 3/N at 95%).
+
+### N2: stale reads (`n2_stale.py`)
+
+```bash
+python3 scripts/lab/n2_stale.py [--iterations 2000] [--repeats 3]
+```
+- **Per iteration**:
+  - A fresh key is created through the first cloud PC's gateway (`If-None-Match: *`).
+  - As soon as the PUT returns, one GET goes to each other gateway at the same time, with no retry.
+  - Stale is counted as **404** or **wrong bytes**, separately. A stale read is then retried every 50 ms for up to 5 s, and its lag is recorded.
+- **You do**: nothing.
+- **Raw**: `iterations.jsonl`.
+- **Record**: stale count and rate per reading gateway (404 and wrong bytes), lag p50/p99/max, "never fresh in 5 s".
+
+### N3 / Fix 2: power off under load (`n3_outage.py`)
+
+```bash
+python3 scripts/lab/n3_outage.py --victim leader      [--rate 30] [--repeats 3]
+python3 scripts/lab/n3_outage.py --victim non-leader
+```
+- **Load**: create-if-absent writes through all 3 gateways, `--rate` in total (default 30/s, 10 per gateway). Each gateway also gets a probe: every 0.25 s it reads 20 objects.
+- **Per repeat**:
+  1. After 20 s of load, the master Raft leader is read from `/cluster/status`. It is recorded with the chosen victim.
+  2. The prompt says **POWER OFF PCx NOW**: pull the plug (no clean shutdown), then press Enter.
+  3. After `--down-s` (30 s), the prompt says **POWER ON**. Press Enter once the PC has booted.
+  4. SeaweedFS is started on it (SSH, or you run the printed command).
+  5. The load stops once every gateway has had no failure for 30 s.
+  6. Every write is read back through the other two gateways.
+- **Outage moment**: the end of the victim gateway's last successful request. Your Enter is recorded too (`enter_minus_t_down_s`).
+- **Windows, both from the outage moment**:
+  - `live_window_s`: until the two other gateways answered every read and write again.
+  - `rejoin_window_s`: until the victim's gateway did. This window includes your boot time; `rejoin_from_weed_start_s` counts it from the SeaweedFS start.
+- **Loss**: `acked_lost` = acknowledged writes that no other gateway returns with the right bytes. **This must be 0.**
+  - Writes that timed out are **unknown outcome**, reported as present or absent. They are not loss.
+  - Other failed writes (connection refused, 5xx) are reported apart.
+- **Raw**: `writes.jsonl`, `probes.jsonl`, `readback.jsonl` (every object that did not read back fine), `events.jsonl`.
+- **Record**:
+  - leader at kill, victim, role;
+  - both windows;
+  - acked, lost, unknown present/absent;
+  - anything odd: a PC that took long to boot, or a prompt answered late.
+- **After N3**, the victim PC's RescueMesh node is down: start it again before any later test that needs nodes.
+
+### Storage stopped (`storage_stopped.py`)
+
+Needs the memory-first directory, nodes on the `s3` backend, and dirtool.
+
+```bash
+python3 scripts/lab/storage_stopped.py [--clients 50] [--outage-s 60] [--repeats 3]
+```
+- **Per repeat**:
+  1. 50 fake clients register through dirtool and heartbeat. Each is P1's Presence client: Register to all 3 nodes, a heartbeat every 10 s, and a re-Register on UNKNOWN. Every node's Query must show them.
+  2. SeaweedFS is SIGKILLed on **all 3** cloud PCs together (SSH in parallel, or one prompt listing the 3 commands).
+  3. During the outage, 50 new clients register, then each node is queried on its own every 1 s for 60 s.
+  4. SeaweedFS is started on all 3 PCs.
+  5. Catch-up: every 1 s, each client's stored record (`directory/<id>` in the app bucket, read only) is compared with all 3 nodes' memory (epoch and suspect flag).
+  6. The clients deregister.
+
+  Client ids: `--first-client-id` (600000) + 1000 per repeat.
+- **Works** = every Register during the outage returned OK **and** every Query returned OK with all 100 clients.
+- **Catch-up pass** = match within 30 s of the gateways answering again.
+- **Raw**: `registers.jsonl`, `queries.jsonl`, `catchup.jsonl`, `dirtool.stderr`.
+- **Record**: works (per repeat), failed Registers, failed or incomplete Queries, catch-up seconds.
+
+### Rebuild (`rebuild.py`)
+
+Needs the memory-first directory with its sync, the nodes, and dirtool.
+
+```bash
+python3 scripts/lab/rebuild.py [--clients 300] [--repeats 3]
+```
+- **Per repeat**:
+  1. 300 fake clients register and heartbeat, and all 3 digests must match.
+  2. The node on `[rebuild] victim` is SIGKILLed with its `node_kill` command.
+  3. While it is down, 20 new clients register and 10 deregister.
+  4. Digest polling every 100 ms starts, then the node is started again with `node_start`.
+  5. Clean-up: the remaining clients deregister.
+
+  Client ids: 700000 + 1000 per repeat.
+- **Timing**:
+  - `time_to_match_s`: from the start command returning until all 3 digests are equal and every node is ready.
+  - `time_to_match_from_answer_s`: from the restarted node's first answer until the same match.
+  - `boot_s`: start command → first answer.
+
+  In manual mode the first figure starts at your Enter, which is after you started the node; use the second.
+- **Raw**: `digests.jsonl` (every poll: per node ok, ready, source, digest, entries, tombstones), `registers.jsonl`.
+- **Record**: both match times, digest source (`node` or `query`), victim count after vs expected (`clients + new - deregistered`).
+
+---
+
+## 5. Results and what to bring back
+
+- Each run goes to `results/<test>-<YYYYMMDD-HHMMSS>[-<tag>]/` (gitignored). The scripts never overwrite or delete a run folder.
+- Each folder holds:
+  - `meta.json`: arguments, git commit and branch, start time, PC that ran it;
+  - `lab.toml`: a copy of the config;
+  - `events.jsonl`: every kill, start, prompt and phase, with this PC's clock;
+  - the raw `*.jsonl` files;
+  - `summary.json` and `summary.md`.
+- At the end of the day, copy every `results/` folder off the PC that ran the scripts (and `agent-*.log` for N1 split).
+- Note per run, in the team notes:
+
+| Run ID | Test, version (short/full) | PC that ran it | Victim / stop PC | Anything odd (late prompt, slow boot, a script stopped with an error) |
+|---|---|---|---|---|
+
+**Resetting.** Between repeats the scripts reset only their own `lab-*` test bucket, with `weed shell s3.bucket.delete` on PC1. They refuse any bucket not starting with `lab-` and the app bucket. To clean up by hand after the day:
+```bash
+echo "s3.bucket.delete -name lab-n1" | ./weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888   # and lab-n2, lab-n3
+```
+
+## 6. If something goes wrong
+
+| What you see | What it means / what to do |
+|---|---|
+| `... still has REPLACE-ME` | fill in `config/lab.toml` |
+| `not all 3 gateways answer` | SeaweedFS is not up on every cloud PC: `./scripts/lab-seaweedfs.sh status` on each |
+| `gateway still answers 60 s after the kill` | the kill did not hit SeaweedFS on that PC: check `seaweed_dir`, run the printed command by hand |
+| `cannot reach the n1 agent on X` | the agent is not running on client PC X, or port 7701 is closed |
+| `dirtool not found` | build it (Section 1.4); needs `p4/directory` merged |
+| `the 3 digests did not match ... before the kill` | the nodes disagree before the test starts; check `digests.jsonl` and the node logs |
+| A script stops in the middle | the run folder keeps every row written so far; start a new run (new run_id) |

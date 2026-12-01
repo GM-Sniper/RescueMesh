@@ -1,0 +1,113 @@
+# The six-PC lab, for the test scripts in scripts/lab/ (docs/lab-runbook.md).
+# Copy this file to config/lab.toml (gitignored) and replace every REPLACE-ME.
+# The scripts refuse to run while config/lab.toml still contains REPLACE-ME.
+#
+# One [[pc]] table per PC. role = "cloud" (SeaweedFS + RescueMesh node) or "client" (load PCs).
+# mode = "ssh"    : the scripts run that PC's commands (kill, start, reset) over SSH, no prompt;
+#        "manual" : the scripts print the command and wait for Enter after you ran it on that PC.
+# Powering a PC off and on is always a manual prompt, whatever the mode.
+#
+# Per-PC SSH fields (user, key, repo, seaweed_dir) are only used in ssh mode, but keep them filled:
+# the manual prompts print them too. "~" is expanded on the PC the path belongs to.
+
+[[pc]]
+name = "PC1"
+role = "cloud"
+host = "REPLACE-ME"                    # IPv4 address (the same one SeaweedFS and the node use)
+mode = "ssh"
+user = "REPLACE-ME"
+key = "~/.ssh/id_ed25519"              # on the PC that runs the scripts
+repo = "~/RescueMesh"                  # the repo checkout on this PC
+seaweed_dir = "~/rescuemesh-seaweed"   # SEAWEED_DIR of scripts/lab-seaweedfs.sh
+weed_bin = "./weed"                    # WEED_BIN of scripts/lab-seaweedfs.sh, relative to repo
+gateway = "http://REPLACE-ME:8333"     # this PC's S3 gateway
+master = "http://REPLACE-ME:9333"      # this PC's SeaweedFS master (Raft leader lookup)
+node_grpc = "REPLACE-ME:50051"         # this PC's RescueMesh node (Directory gRPC)
+node_id = 1
+# How the Rebuild test hard-kills and restarts this PC's node (run in repo, over SSH or by you).
+# The [n] keeps pkill from matching the shell that runs it.
+node_kill = "pkill -KILL -f '[t]arget/release/node --id 1 '"
+node_start = "mkdir -p logs && nohup ./target/release/node --id 1 --config config/nodes.lab.toml >logs/node1.out 2>&1 </dev/null &"
+
+[[pc]]
+name = "PC2"
+role = "cloud"
+host = "REPLACE-ME"
+mode = "ssh"
+user = "REPLACE-ME"
+key = "~/.ssh/id_ed25519"
+repo = "~/RescueMesh"
+seaweed_dir = "~/rescuemesh-seaweed"
+weed_bin = "./weed"
+gateway = "http://REPLACE-ME:8333"
+master = "http://REPLACE-ME:9333"
+node_grpc = "REPLACE-ME:50051"
+node_id = 2
+node_kill = "pkill -KILL -f '[t]arget/release/node --id 2 '"
+node_start = "mkdir -p logs && nohup ./target/release/node --id 2 --config config/nodes.lab.toml >logs/node2.out 2>&1 </dev/null &"
+
+[[pc]]
+name = "PC3"
+role = "cloud"
+host = "REPLACE-ME"
+mode = "ssh"
+user = "REPLACE-ME"
+key = "~/.ssh/id_ed25519"
+repo = "~/RescueMesh"
+seaweed_dir = "~/rescuemesh-seaweed"
+weed_bin = "./weed"
+gateway = "http://REPLACE-ME:8333"
+master = "http://REPLACE-ME:9333"
+node_grpc = "REPLACE-ME:50051"
+node_id = 3
+node_kill = "pkill -KILL -f '[t]arget/release/node --id 3 '"
+node_start = "mkdir -p logs && nohup ./target/release/node --id 3 --config config/nodes.lab.toml >logs/node3.out 2>&1 </dev/null &"
+
+[[pc]]
+name = "A"
+role = "client"
+host = "REPLACE-ME"
+mode = "ssh"
+user = "REPLACE-ME"
+key = "~/.ssh/id_ed25519"
+repo = "~/RescueMesh"
+
+[[pc]]
+name = "B"
+role = "client"
+host = "REPLACE-ME"
+mode = "ssh"
+user = "REPLACE-ME"
+key = "~/.ssh/id_ed25519"
+repo = "~/RescueMesh"
+
+[[pc]]
+name = "C"
+role = "client"
+host = "REPLACE-ME"
+mode = "ssh"
+user = "REPLACE-ME"
+key = "~/.ssh/id_ed25519"
+repo = "~/RescueMesh"
+
+[buckets]
+app = "rescuemesh"   # the nodes' bucket ([shared_state] bucket): NEVER reset by any script
+# One bucket per test. The scripts reset only these, and only names that start with "lab-".
+n1 = "lab-n1"
+n2 = "lab-n2"
+n3 = "lab-n3"
+
+[n1]
+stop_pc = "PC3"      # whose SeaweedFS is SIGKILLed for the "one PC down" phase
+agent_port = 7701    # TCP port of the writer agent on each client PC (--layout split)
+
+[n3]
+victim = "leader"    # PC to power off: "leader" (master Raft leader at that moment),
+                     # "non-leader" (first cloud PC in this file that is not the leader), or a PC name
+
+[rebuild]
+victim = "PC3"       # whose RescueMesh node is SIGKILLed and restarted
+
+[tools]
+python = "python3"   # on the client PCs (N1 --layout split starts the agents with it)
+dirtool = "scripts/lab/dirtool/target/release/dirtool"   # built on the PC that runs the scripts
