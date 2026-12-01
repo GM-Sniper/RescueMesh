@@ -360,3 +360,26 @@ Node 2's plans took 19.6 ms on average when it won (vs 0.8 ms in the baseline), 
 **Limits.** Oldest-first holds among queued incidents. A brand-new request, or a client asking again, can still take a resource freed between two dispatcher rounds (at most 1 s). The `incidents` list in a snapshot stays empty, as before. The SeaweedFS test (`empty_plan_is_queued_and_any_node_can_serve_it_later`) needs a gateway: `cargo test -p node -- --ignored empty_plan_is_queued`.
 
 **Evidence.** Tests in `store.rs`, `gated_store.rs`, `s3_store.rs` (key order), `request_log.rs` (`END queued`), `service.rs` (20 requests for 10 resources: 10 stored, 10 queued, none double-booked) and `dispatch.rs` (freed resource goes to the oldest waiting incident; younger ones keep waiting; expiry; settled entries; muted node). End to end on one PC (1 node, 3 resources, 60 requests at 20/s, missions up to 1.5 s): 47 incidents first had to wait, all 47 got a resource later, 60 of 60 resolved, 0 lost.
+
+## 17. Phase 2 client middleware: directory calls, notes and candidate order
+
+**What.** The client's side of the directory (`crates/client/src/presence.rs`) and of getting a resource from another client (`acquire.rs`), on top of the node-side directory rules (`directory.rs`, its gRPC service and its CSV log). A client registers on start, on reconnect and on a zone or offer change; handles the notes in the reply before anything else and acks them; queries the directory; and asks owners for a resource one at a time, reporting and noting the silent ones.
+
+**Why.** The Phase 2 Contract: clients own their resources and talk directly; the cloud is a replicated directory and a mailbox for offline clients. The middleware makes this invisible to the user process, as Phase 1's middleware did for Submit.
+
+**Decisions.**
+
+| Decision | Alternatives | Why |
+|---|---|---|
+| One delivery rule for every call that changes state (`multicast`): all 3 nodes at once, done at the first OK | Done when 2 or 3 answer | A muted or dead node never holds a client up. The client is the replicator: each node keeps its own copy, and the same change reaches every copy |
+| Silent nodes get the same request again in the background until they answer, waits 2 s doubling to 30 s | A fixed number of resends | A muted node holds calls and drops them, so only a resend after the mute helps; any mute length is covered. A dead node costs one small call per 30 s. Stops once a newer Register replaces the request or the client is disconnected |
+| Epoch = the client's clock in ms, always above the last one used; new on start, reconnect, zone move, offer change | A counter | Survives a client restart. Compared only with the same client's epochs, so clock skew between PCs does not matter |
+| Notes first: the new notes in a Register reply are handled before `register` returns; late replies' notes are handled as they arrive | Merge all three replies first | The client catches up before it acts, without waiting for a slow node. Duplicates are filtered by note_id (remembered for the 120 s note lifetime) |
+| Ack after handling, to all 3 nodes; a note seen again after it was handled is acked again, not handled again | Ack on receipt | A client that dies mid-way gets the note again (at-least-once). A node that missed the ack stops delivering it |
+| Query: all 3 nodes at once, the fastest answer is used, the rest cancelled | One node with fallback (the Contract's text); an election | A read changes nothing, so no election or request_id is needed, and a muted node never costs the 1 s timeout. 3x cloud load per query. Open question 2.5 for the professor |
+| Candidate order: available offers, then not suspected, then nearest to the incident, then client and resource ID; one owner at a time | Ask several owners at once | Never holds leases it does not need. A silent owner is reported, left a NEED_RESOURCE note, and its other offers are skipped (one timeout per dead owner). Subscribe to the owner at the grant, so EXPIRED / REVOKED can reach us |
+| Directory calls logged per node in P5's peer-call log, direction `cloud` | A separate CSV | One log per client for all its calls; gives the discovery query latency and shows resends under the same request_id |
+
+**Limits.** The in-memory directory keeps one copy per node: a node that restarts is empty until clients register again (the Contract's rebuild from the storage and a peer is P4's). The resend memory lives in the client: if the client dies, nothing catches up a silent node until its next Register. A note can be delivered twice after a client restart (the seen-note memory is gone), so the note handler must be safe to repeat. Presence heartbeats and Deregister come in the next change.
+
+**Evidence.** Tests in `directory.rs`, `directory_service.rs` (including one over real gRPC with `Node` and `Directory` on one port), `presence.rs` (silent node resent to until it answers, done at the first OK, reconnect, zone move, notes once, ack after handling, late notes, re-ack, query fastest answer, the call log) and `acquire.rs` (real peers on localhost: ranking, busy, unknown, silent owner reported and noted once, its other offers skipped, subscribe at the grant, disconnected).
