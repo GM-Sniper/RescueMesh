@@ -706,3 +706,30 @@ fn two_versions_of_one_key_are_a_conflict_and_reread() {
     assert_eq!(copy.reread, vec!["requests/x".to_string()]);
     assert_eq!(copy.vector().len(), 3, "every number is in the vector");
 }
+
+/// The lower-id node hangs in its boot: it answers, but stays STARTING (its rejoin never
+/// runs). The higher node waits at most 5 s for it, then loads from the store itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lower_node_hung_in_startup_delays_the_others_at_most_5_s() {
+    let mut c = Cluster::new(3, 30).await;
+    for id in 1..=3 {
+        c.up(id, false).await;
+    }
+    for i in 1..=20 {
+        commit(&c, 2, &format!("h{i}"), i, i).await;
+    }
+    assert!(c.converge(&[1, 2, 3], 20, secs(10)).await);
+    for id in 1..=3 {
+        c.down(id);
+    }
+    let hung = c.boot(1).await; // served, STARTING forever
+    let s2 = c.boot(2).await; // node 3 stays down: its calls hang
+    let t = Instant::now();
+    let out = s2.rejoin_sync().await;
+    let took = t.elapsed();
+    assert_eq!((out.source, out.records), (RejoinSource::Store, 20));
+    assert!(took >= STARTING_WAIT && took < secs(7), "ready after {took:?}");
+    assert_eq!(hung.copy_state(), pb::CopyState::Starting, "node 1 is still hung");
+    assert_eq!(s2.copy_state(), pb::CopyState::Ready);
+    eprintln!("HUNG LOWER NODE: node 2 loaded {} from the store, ready after {:.0} ms", out.records, ms(took));
+}

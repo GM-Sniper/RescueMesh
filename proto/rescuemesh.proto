@@ -517,6 +517,8 @@ message SyncSinceReply {
   uint64 copy_records = 6;            // records in the responder's copy
   CopyState copy_state = 7;           // D-08c: is the responder's copy complete, or still being filled?
   repeated IncarnationFloor floors = 8;  // D-08c: streams the responder retired
+  uint64 load_progress = 9;           // D-08c: while LOADING, keys listed + records read so far (a
+                                      // waiter keeps waiting only while this moves)
 }
 
 // D-08c: where a node's copy stands. A rejoining node syncs only from a READY copy.

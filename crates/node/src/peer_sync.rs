@@ -38,8 +38,10 @@
 //! - A node that loads its copy from the store numbers every loaded record as its own,
 //!   `(self, incarnation, next seq)` in key order, so ordinary `SyncSince` carries them.
 //! - Lowest id loads, the others wait: a rejoining node syncs only from a peer whose copy is
-//!   READY. With none, it waits for a lower-id node that is still STARTING or LOADING (it will
-//!   load for everyone), else loads itself. The state travels in `SyncSinceReply.copy_state`.
+//!   READY. With none, it waits for a lower-id node that will load for everyone: at most 5 s
+//!   while that node is still STARTING, and while it is LOADING only as long as its
+//!   `load_progress` keeps moving (5 s without progress ends the wait). Then it loads itself;
+//!   the safety net absorbs the second load. The state travels in `SyncSinceReply.copy_state`.
 //! - Safety net: a record under a new number whose key the node already holds, identical, is
 //!   not stored again, but its number is recorded (the stream points at the record already
 //!   held), so nothing is resent or seen as a gap. Different contents: a conflict, and the key
@@ -105,8 +107,13 @@ const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 const STORE_READS_AT_ONCE: usize = 32;
 /// D-08c: how often a waiting node asks the lower-id loader whether its copy is ready.
 const LOADER_POLL: Duration = Duration::from_millis(100);
-/// D-08c: the longest a node waits for lower-id loaders in all before loading itself.
-const MAX_LOADER_WAIT: Duration = Duration::from_secs(60);
+/// D-08c: the longest a node waits for a lower-id node that is still STARTING (counted from
+/// when it first saw it starting). A healthy node is READY or LOADING well within this; one
+/// hung in its boot must not keep the others unready past the 20 s failure budget.
+pub const STARTING_WAIT: Duration = Duration::from_secs(5);
+/// D-08c: a LOADING lower-id node is waited for only while its `load_progress` moves; this
+/// long without progress ends the wait.
+pub const LOADING_STALL: Duration = Duration::from_secs(5);
 
 /// One stream of numbers: `(origin node_id, incarnation)`.
 pub type StreamId = (NodeId, u64);
@@ -458,6 +465,8 @@ fn from_pb(r: pb::SyncedRecord) -> Result<Numbered, String> {
 pub struct Durable {
     http: Client,
     base: String,
+    /// D-08c: keys listed + records read so far, reported while LOADING.
+    progress: AtomicU64,
 }
 
 impl Durable {
@@ -465,6 +474,7 @@ impl Durable {
         Durable {
             http,
             base: format!("{}/{}", cfg.endpoint.trim_end_matches('/'), cfg.bucket),
+            progress: AtomicU64::new(0),
         }
     }
 
@@ -482,7 +492,9 @@ impl Durable {
                 return Err(unavailable(format!("LIST {prefix}: HTTP {}", resp.status())));
             }
             let body = resp.text().await.map_err(transport)?;
-            keys.extend(xml_values(&body, "Key"));
+            let page = xml_values(&body, "Key");
+            self.progress.fetch_add(page.len() as u64, Ordering::Relaxed);
+            keys.extend(page);
             let truncated = xml_values(&body, "IsTruncated").first().is_some_and(|v| v == "true");
             match xml_values(&body, "NextContinuationToken").into_iter().next() {
                 Some(t) if truncated => token = Some(t),
@@ -499,6 +511,7 @@ impl Durable {
             StatusCode::NOT_FOUND => Ok(None),
             s if s.is_success() => {
                 let bytes = resp.bytes().await.map_err(transport)?;
+                self.progress.fetch_add(1, Ordering::Relaxed);
                 serde_json::from_slice(&bytes)
                     .map(Some)
                     .map_err(|e| unavailable(format!("{prefix}{id}: unreadable JSON: {e}")))
@@ -985,6 +998,7 @@ impl PeerSync {
             copy_records: c.by_key.len() as u64,
             copy_state: self.copy_state() as i32,
             floors: c.floors_pb(),
+            load_progress: self.durable.progress.load(Ordering::Relaxed),
         }
     }
 
@@ -1096,13 +1110,15 @@ impl PeerSync {
 
     /// Hook (b)'s work: refill the copy before the node is ready. Sends the vector to every
     /// peer at once and syncs from the first whose copy is READY. None ready (D-08c): if a
-    /// lower-id node is still starting or loading, wait for it to become ready and sync from it;
-    /// otherwise load from the store and number the records as this node's own.
+    /// lower-id node is still starting or loading, wait for it (see `wait_until_ready`) and
+    /// sync from it; if it never gets there, or there is none, load from the store and number
+    /// the records as this node's own.
     pub async fn rejoin_sync(self: &Arc<Self>) -> RejoinOutcome {
         let started = Instant::now();
         let held_before = self.numbered_count();
         self.set_state(pb::CopyState::Starting);
-        let mut waited = Duration::ZERO;
+        // When each lower-id node was first seen still starting: the 5 s cap runs from there.
+        let mut starting_since: HashMap<NodeId, Instant> = HashMap::new();
         loop {
             let mut calls: FuturesUnordered<_> = self
                 .peers
@@ -1113,6 +1129,7 @@ impl PeerSync {
                 })
                 .collect();
             let mut busy_lower: Option<NodeId> = None;
+            let mut seen_starting: Vec<(NodeId, Instant)> = Vec::new(); // when the answer came
             while let Some((peer, result)) = calls.next().await {
                 match result {
                     Ok(p) if is_ready(p.state) => {
@@ -1134,25 +1151,35 @@ impl PeerSync {
                         return self.finish_rejoin(RejoinSource::Peer(peer), applied, started);
                     }
                     // Answered, but its copy is still being filled (STARTING or LOADING).
-                    Ok(_) if peer < self.me => {
+                    Ok(p) if peer < self.me => {
                         busy_lower = Some(busy_lower.map_or(peer, |b| b.min(peer)));
+                        if p.state == pb::CopyState::Starting {
+                            seen_starting.push((peer, Instant::now()));
+                        }
                     }
                     Ok(_) => {}
                     Err(why) => tracing::debug!(%why, "peer-sync: rejoin peer did not answer"),
                 }
             }
-            // D-08c: lowest id loads, the others wait for it and then sync from it.
+            for (p, at) in seen_starting {
+                starting_since.entry(p).or_insert(at);
+            }
+            let now = Instant::now();
+            // D-08c: lowest id loads, the others wait for it and then sync from it. A wait that
+            // ends without a ready copy goes straight to the store: no second round of waiting.
             match busy_lower {
-                Some(lower) if waited < MAX_LOADER_WAIT => {
-                    let t = Instant::now();
-                    self.wait_until_ready(lower, MAX_LOADER_WAIT - waited).await;
-                    waited += t.elapsed();
+                Some(lower) => {
+                    let since = *starting_since.entry(lower).or_insert(now);
+                    if !self.wait_until_ready(lower, since).await {
+                        break;
+                    }
                 }
-                _ => break,
+                None => break,
             }
         }
-        // No ready copy and no lower-id loader: load from the store, numbering every record as
-        // this node's own so it syncs like any other (D-08c).
+        // No ready copy, and no lower-id loader got there: load from the store, numbering
+        // every record as this node's own so it syncs like any other (D-08c). If the lower
+        // node loads too after all, the safety net records the second numbers.
         self.set_state(pb::CopyState::Loading);
         loop {
             match self.durable.load_committed().await {
@@ -1169,13 +1196,16 @@ impl PeerSync {
         }
     }
 
-    /// D-08c: asks `peer` every 100 ms whether its copy is ready. False if it stops answering
-    /// or `max` passes first.
-    async fn wait_until_ready(&self, peer: NodeId, max: Duration) -> bool {
+    /// D-08c: asks `peer` every 100 ms whether its copy is ready. True once it is. False, and
+    /// the caller loads itself, when the peer:
+    /// - stops answering;
+    /// - is still STARTING `STARTING_WAIT` after `starting_since` (hung in its boot?);
+    /// - is LOADING but its `load_progress` has not moved for `LOADING_STALL`.
+    async fn wait_until_ready(&self, peer: NodeId, starting_since: Instant) -> bool {
         let Some(mut client) = self.peers.get(&peer).cloned() else { return false };
         tracing::info!(node = self.me, loader = peer, "peer-sync: waiting for a lower-id node's copy");
-        let end = Instant::now() + max;
-        while Instant::now() < end {
+        let mut progress: Option<(u64, Instant)> = None; // last progress seen, and when it moved
+        loop {
             let ask = pb::SyncSinceRequest {
                 from_node: self.me,
                 have: vec![],
@@ -1183,13 +1213,34 @@ impl PeerSync {
                 max_records: 0,
                 floors: vec![],
             };
-            match timeout(REJOIN_PEER_WAIT, client.sync_since(ask)).await {
-                Ok(Ok(r)) if is_ready(state_of(r.get_ref().copy_state)) => return true,
-                Ok(Ok(_)) => sleep(LOADER_POLL).await,
+            let reply = match timeout(REJOIN_PEER_WAIT, client.sync_since(ask)).await {
+                Ok(Ok(r)) => r.into_inner(),
                 _ => return false,
+            };
+            let now = Instant::now();
+            match state_of(reply.copy_state) {
+                s if is_ready(s) => return true,
+                pb::CopyState::Starting => {
+                    if now.duration_since(starting_since) >= STARTING_WAIT {
+                        tracing::warn!(loader = peer, "peer-sync: lower-id node still starting after 5 s; loading from the store");
+                        return false;
+                    }
+                }
+                _ => {
+                    // LOADING: wait while it makes progress.
+                    match progress {
+                        Some((last, _)) if last == reply.load_progress => {}
+                        _ => progress = Some((reply.load_progress, now)),
+                    }
+                    let (_, moved) = progress.unwrap();
+                    if now.duration_since(moved) >= LOADING_STALL {
+                        tracing::warn!(loader = peer, "peer-sync: lower-id node's store load stalled; loading from the store");
+                        return false;
+                    }
+                }
             }
+            sleep(LOADER_POLL).await;
         }
-        false
     }
 
     fn finish_rejoin(&self, source: RejoinSource, records: usize, started: Instant) -> RejoinOutcome {
