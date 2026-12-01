@@ -77,6 +77,7 @@ fn query(zone: Option<(u32, u32)>) -> pb::QueryRequest {
         capability: 0,
         online_only: false,
         limit: 0,
+        client_id: 0, // P1's field (merge): any client
     }
 }
 
