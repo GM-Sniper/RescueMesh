@@ -5,9 +5,12 @@
 //! `run_id,client_id,direction,call,peer_client,peer_addr,message_id,result,repeat,latency_us,wall_ts_us`
 //!
 //! * `direction`: `out` (this client called a peer) or `in` (a peer called this client).
+//!   P1's middleware also writes `cloud` rows (a directory call to one node: `peer_client` is
+//!   the node ID, `peer_addr` the node's address, `message_id` the request_id, `repeat` = a
+//!   background resend); see `presence::Presence::set_log`.
 //! * `peer_addr`: `out` = the endpoint called; `in` = the caller's socket address. Every
-//!   `peer_addr` is a client listener or client socket, never a cloud node: this is the
-//!   evidence that the cloud is off the data path.
+//!   `in`/`out` `peer_addr` is a client listener or client socket, never a cloud node: this is
+//!   the evidence that the cloud is off the data path.
 //! * `result`: the reply status (`GRANTED`, `REFUSED_BUSY`, `STALE`, `OK`, ...) or, for `out`,
 //!   `SILENT`, `DISCONNECTED`, `FAILED:<code>`; for `in`, `HANDLER_FAILED` if the handler crashed.
 //! * `repeat`: 1 if the message_id had been seen before (the stored reply was returned).

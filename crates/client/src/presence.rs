@@ -46,7 +46,7 @@ use tokio::task::JoinSet;
 use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
 
-use crate::peer::{EndpointResolver, FaultSwitch};
+use crate::peer::{EndpointResolver, FaultSwitch, PeerLog, PeerLogRow};
 
 /// A Register that at least one node accepted.
 #[derive(Debug, Clone)]
@@ -108,6 +108,10 @@ enum Answer<R> {
 /// One impl per call: Register, AckNotes (later LeaveNote and ReportSuspect).
 trait DirectoryCall: Clone + Send + Sync + 'static {
     type Reply: Send + 'static;
+    /// The call's name in the log.
+    const NAME: &'static str;
+    /// The request_id, for the log ("" for Query, which has none).
+    fn log_id(&self) -> String;
     fn send(
         self,
         client: DirectoryClient<Channel>,
@@ -115,6 +119,10 @@ trait DirectoryCall: Clone + Send + Sync + 'static {
 }
 
 impl DirectoryCall for pb::LeaveNoteRequest {
+    const NAME: &'static str = "LeaveNote";
+    fn log_id(&self) -> String {
+        self.request_id.clone()
+    }
     type Reply = pb::LeaveNoteReply;
     fn send(
         self,
@@ -125,6 +133,10 @@ impl DirectoryCall for pb::LeaveNoteRequest {
 }
 
 impl DirectoryCall for pb::ReportSuspectRequest {
+    const NAME: &'static str = "ReportSuspect";
+    fn log_id(&self) -> String {
+        self.request_id.clone()
+    }
     type Reply = pb::ReportSuspectReply;
     fn send(
         self,
@@ -135,6 +147,10 @@ impl DirectoryCall for pb::ReportSuspectRequest {
 }
 
 impl DirectoryCall for pb::QueryRequest {
+    const NAME: &'static str = "Query";
+    fn log_id(&self) -> String {
+        String::new()
+    }
     type Reply = pb::QueryReply;
     fn send(
         self,
@@ -145,6 +161,10 @@ impl DirectoryCall for pb::QueryRequest {
 }
 
 impl DirectoryCall for pb::AckNotesRequest {
+    const NAME: &'static str = "AckNotes";
+    fn log_id(&self) -> String {
+        self.request_id.clone()
+    }
     type Reply = pb::AckNotesReply;
     fn send(
         self,
@@ -155,6 +175,10 @@ impl DirectoryCall for pb::AckNotesRequest {
 }
 
 impl DirectoryCall for pb::RegisterRequest {
+    const NAME: &'static str = "Register";
+    fn log_id(&self) -> String {
+        self.request_id.clone()
+    }
     type Reply = pb::RegisterReply;
     fn send(
         self,
@@ -193,6 +217,24 @@ struct SeenNote {
     handled: bool,
 }
 
+/// One cloud node: its ID, address (for the log) and connection.
+#[derive(Clone)]
+struct Target {
+    id: NodeId,
+    addr: String,
+    client: DirectoryClient<Channel>,
+}
+
+/// Where one send's log row goes: the shared call log (if set), this client, the ID the row
+/// carries, and whether this send is a background resend (the log's `repeat` column).
+#[derive(Clone)]
+struct Trace {
+    log: Option<Arc<PeerLog>>,
+    me: ClientId,
+    id: String,
+    resend: bool,
+}
+
 /// Whether background resends of one call should go on (e.g. "no newer Register yet").
 type StillWanted = Arc<dyn Fn() -> bool + Send + Sync>;
 /// What to do with an OK that arrives after the first one, in the background.
@@ -201,7 +243,7 @@ type LateOk<R> = Arc<dyn Fn(NodeId, R) + Send + Sync>;
 pub struct Presence {
     /// Who the client is. Its `zone` is only the starting zone: the current one is `zone` below.
     identity: ClientIdentity,
-    nodes: Vec<(NodeId, DirectoryClient<Channel>)>,
+    nodes: Vec<Target>,
     cfg: DirectoryConfig,
     faults: Arc<FaultSwitch>,
     /// Where the client is now, published with every Register. Changed by `move_to`.
@@ -214,6 +256,8 @@ pub struct Presence {
     notes: Arc<dyn NoteHandler>,
     /// note_id -> seen. See `deliver`.
     seen_notes: Mutex<HashMap<String, SeenNote>>,
+    /// The call log (`set_log`): one row per directory call to each node.
+    log: OnceLock<Arc<PeerLog>>,
 }
 
 impl Presence {
@@ -230,7 +274,7 @@ impl Presence {
         for &(id, addr) in nodes {
             let endpoint = Endpoint::from_shared(format!("http://{addr}"))?
                 .connect_timeout(cfg.call_timeout());
-            clients.push((id, DirectoryClient::new(endpoint.connect_lazy())));
+            clients.push(Target { id, addr: addr.to_string(), client: DirectoryClient::new(endpoint.connect_lazy()) });
         }
         Ok(Arc::new(Presence {
             zone: Mutex::new(identity.zone),
@@ -242,7 +286,22 @@ impl Presence {
             epoch: AtomicU64::new(0),
             notes,
             seen_notes: Mutex::new(HashMap::new()),
+            log: OnceLock::new(),
         }))
+    }
+
+    /// Logs every directory call from now on: one row per call to each node in P5's peer-call
+    /// log, with direction `cloud` (call, node ID and address, request_id, result, whether it was
+    /// a background resend, latency). Gives the client-side discovery query latency and shows a
+    /// resend to a silent node under the same request_id. A query keeps the fastest answer and
+    /// cancels the other calls, so only the answering node's row is written. Only the first
+    /// call of `set_log` counts.
+    pub fn set_log(&self, log: Arc<PeerLog>) {
+        let _ = self.log.set(log);
+    }
+
+    fn trace(&self, id: String, resend: bool) -> Trace {
+        Trace { log: self.log.get().cloned(), me: self.identity.client_id, id, resend }
     }
 
     /// Replaces what this client offers. Takes effect with the next `register`.
@@ -280,8 +339,10 @@ impl Presence {
         }
         let started = Instant::now();
         let mut calls = JoinSet::new();
-        for (id, client) in &self.nodes {
-            calls.spawn(call(*id, client.clone(), request.clone(), self.cfg));
+        // A query has no request_id; the log gets a fresh one so its three rows can be grouped.
+        let trace = self.trace(Uuid::new_v4().to_string(), false);
+        for t in &self.nodes {
+            calls.spawn(call(t.clone(), request.clone(), self.cfg, trace.clone()));
         }
         let mut last_error = String::from("no nodes configured");
         while let Some(joined) = calls.join_next().await {
@@ -462,8 +523,9 @@ impl Presence {
         resend_if_none: bool,
     ) -> Result<(NodeId, C::Reply), PresenceError> {
         let mut calls = JoinSet::new();
-        for (id, client) in &self.nodes {
-            calls.spawn(call(*id, client.clone(), request.clone(), self.cfg));
+        let trace = self.trace(request.log_id(), false);
+        for t in &self.nodes {
+            calls.spawn(call(t.clone(), request.clone(), self.cfg, trace.clone()));
         }
         let mut retry: Vec<NodeId> = Vec::new();
         let mut last_error = String::from("no nodes configured");
@@ -571,8 +633,9 @@ impl Presence {
                 return; // replaced, or offline: nothing to catch up on
             }
             let mut calls = JoinSet::new();
-            for (id, client) in self.nodes.iter().filter(|(id, _)| retry.contains(id)) {
-                calls.spawn(call(*id, client.clone(), request.clone(), self.cfg));
+            let trace = self.trace(request.log_id(), true);
+            for t in self.nodes.iter().filter(|t| retry.contains(&t.id)) {
+                calls.spawn(call(t.clone(), request.clone(), self.cfg, trace.clone()));
             }
             retry.clear();
             while let Some(joined) = calls.join_next().await {
@@ -635,22 +698,39 @@ impl EndpointResolver for DirectoryResolver {
     }
 }
 
-/// One send to one node, limited to `call_timeout`.
+/// One send to one node, limited to `call_timeout`, with one row in the call log.
 async fn call<C: DirectoryCall>(
-    id: NodeId,
-    client: DirectoryClient<Channel>,
+    target: Target,
     request: C,
     cfg: DirectoryConfig,
+    trace: Trace,
 ) -> (NodeId, Answer<C::Reply>) {
-    let answer = match tokio::time::timeout(cfg.call_timeout(), request.send(client)).await {
-        Err(_) => Answer::Retry("no reply in time".into()),
-        Ok(Ok(reply)) => Answer::Ok(reply.into_inner()),
+    let started = Instant::now();
+    let (answer, result) = match tokio::time::timeout(cfg.call_timeout(), request.send(target.client)).await {
+        Err(_) => (Answer::Retry("no reply in time".into()), "SILENT".to_string()),
+        Ok(Ok(reply)) => (Answer::Ok(reply.into_inner()), "OK".to_string()),
         Ok(Err(status)) if status.code() == tonic::Code::InvalidArgument => {
-            Answer::Invalid(status.message().to_string())
+            (Answer::Invalid(status.message().to_string()), "FAILED:InvalidArgument".to_string())
         }
-        Ok(Err(status)) => Answer::Retry(format!("{:?}: {}", status.code(), status.message())),
+        Ok(Err(status)) => (
+            Answer::Retry(format!("{:?}: {}", status.code(), status.message())),
+            format!("FAILED:{:?}", status.code()),
+        ),
     };
-    (id, answer)
+    if let Some(log) = &trace.log {
+        log.record(PeerLogRow {
+            client_id: trace.me,
+            direction: "cloud",
+            call: C::NAME,
+            peer_client: target.id,
+            peer_addr: target.addr,
+            message_id: trace.id,
+            result,
+            repeat: trace.resend,
+            latency_us: started.elapsed().as_micros() as u64,
+        });
+    }
+    (target.id, answer)
 }
 
 /// Test support shared with `acquire`'s tests: fake directory nodes on localhost.
@@ -1215,5 +1295,33 @@ pub(crate) mod tests {
         p.report_suspect(10_078);
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(nodes[0].suspects.lock().unwrap().len(), 1, "nothing sent while disconnected");
+    }
+
+    // ---- Call log ----
+
+    #[tokio::test]
+    async fn every_directory_call_to_every_node_is_logged_with_resends_marked() {
+        let (p, _, _) = presence(&[Mode::Ok, Mode::SilentFirst(1)]).await;
+        let log = Arc::new(PeerLog::in_memory());
+        p.set_log(log.clone());
+        let done = p.register().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await; // node 2: silent, then resent
+        p.query(pb::QueryRequest::default()).await.unwrap();
+        let rows = log.rows();
+        let reg: Vec<(u32, String, bool)> = rows
+            .iter()
+            .filter(|r| r.call == "Register")
+            .map(|r| (r.peer_client, r.result.clone(), r.repeat))
+            .collect();
+        assert!(reg.contains(&(1, "OK".into(), false)));
+        assert!(reg.contains(&(2, "SILENT".into(), false)));
+        assert!(reg.contains(&(2, "OK".into(), true)), "the resend, marked: {reg:?}");
+        assert!(rows.iter().filter(|r| r.call == "Register").all(|r| r.message_id == done.request_id), "same ID");
+        assert!(rows.iter().all(|r| r.direction == "cloud" && r.client_id == 10_001 && !r.peer_addr.is_empty()));
+        // A query keeps the fastest answer and cancels the rest, so only that call leaves a row.
+        let q: Vec<_> = rows.iter().filter(|r| r.call == "Query").collect();
+        assert_eq!(q.len(), 1);
+        assert_eq!((q[0].peer_client, q[0].result.as_str()), (1, "OK"));
+        assert!(!q[0].message_id.is_empty(), "a query gets its own ID in the log");
     }
 }
