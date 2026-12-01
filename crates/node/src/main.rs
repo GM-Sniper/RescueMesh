@@ -46,6 +46,8 @@ mod memory_first;
 mod directory_sync;
 mod assignments;
 #[cfg(test)]
+mod directory_d17_tests;
+#[cfg(test)]
 mod fake_s3;
 mod directory_log;
 mod directory_service;

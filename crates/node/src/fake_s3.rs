@@ -101,6 +101,8 @@ struct Inner {
     data: Mutex<Data>,
     /// key prefix -> where to park matching PUTs (inside any bucket).
     holds: Mutex<Vec<(String, mpsc::UnboundedSender<HeldPut>)>>,
+    /// P4 (D-17 tests): the storage is "down": every request answers 503.
+    down: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone)]
@@ -141,6 +143,11 @@ impl FakeS3 {
     }
 
     /// Removes every hold (later PUTs go straight through).
+    /// P4 (D-17 tests): stop or restart the storage (every request answers 503 while down).
+    pub fn set_down(&self, down: bool) {
+        self.inner.down.store(down, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub fn clear_holds(&self) {
         self.inner.holds.lock().unwrap().clear();
     }
@@ -196,6 +203,9 @@ fn query_params(q: &str) -> HashMap<String, String> {
 }
 
 async fn handle(State(inner): State<Arc<Inner>>, req: Request) -> Response {
+    if inner.down.load(std::sync::atomic::Ordering::SeqCst) {
+        return status(StatusCode::SERVICE_UNAVAILABLE);
+    }
     let method = req.method().clone();
     let path = req.uri().path().trim_start_matches('/').to_string();
     let query = req.uri().query().unwrap_or("").to_string();

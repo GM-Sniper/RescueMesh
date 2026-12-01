@@ -252,6 +252,8 @@ pub struct MemoryFirstStore {
     note_queue: Mutex<HashMap<(ClientId, String), NoteOp>>,
     wake: Notify,
     ready: AtomicBool,
+    /// Storage writes taken off the queues and not finished yet.
+    in_flight: AtomicU64,
     pub counters: Counters,
 }
 
@@ -279,6 +281,7 @@ impl MemoryFirstStore {
             note_queue: Mutex::new(HashMap::new()),
             wake: Notify::new(),
             ready: AtomicBool::new(false),
+            in_flight: AtomicU64::new(0),
             counters: Counters::default(),
         }
     }
@@ -325,10 +328,13 @@ impl MemoryFirstStore {
         }
     }
 
-    /// Pending storage writes (directory + notes), for tests and the logs.
+    /// Pending storage writes (directory + notes, queued or in flight), for tests and the logs.
     #[allow(dead_code)] // tests and logs
     pub fn pending_backup(&self) -> usize {
-        self.queue.lock().unwrap().len() + self.note_queue.lock().unwrap().len()
+        // Lock order as in the backup loop, so a batch is counted once (queued or in flight).
+        let q = self.queue.lock().unwrap();
+        let nq = self.note_queue.lock().unwrap();
+        q.len() + nq.len() + self.in_flight.load(Ordering::SeqCst) as usize
     }
 
     // ---- start-up -------------------------------------------------------------------------------
@@ -369,6 +375,7 @@ impl MemoryFirstStore {
         let me = self.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(sweep_every);
+            tick.tick().await; // the first tick is immediate: nothing can have expired yet
             loop {
                 tick.tick().await;
                 let n = me.sweep(crate::directory_service::now_ms());
@@ -419,8 +426,14 @@ impl MemoryFirstStore {
                 _ = self.wake.notified() => {}
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {}
             }
-            let ops: Vec<(ClientId, Op)> = self.queue.lock().unwrap().drain().collect();
-            let note_ops: Vec<((ClientId, String), NoteOp)> = self.note_queue.lock().unwrap().drain().collect();
+            let (ops, note_ops) = {
+                let mut q = self.queue.lock().unwrap();
+                let mut nq = self.note_queue.lock().unwrap();
+                let ops: Vec<(ClientId, Op)> = q.drain().collect();
+                let note_ops: Vec<((ClientId, String), NoteOp)> = nq.drain().collect();
+                self.in_flight.store((ops.len() + note_ops.len()) as u64, Ordering::SeqCst);
+                (ops, note_ops)
+            };
             if ops.is_empty() && note_ops.is_empty() {
                 continue;
             }
@@ -458,15 +471,14 @@ impl MemoryFirstStore {
             let n_failed = failed_regs.len() + failed_notes.len();
             {
                 let mut q = self.queue.lock().unwrap();
+                let mut nq = self.note_queue.lock().unwrap();
                 for (id, op) in failed_regs {
                     q.entry(id).or_insert(op); // a newer op queued meanwhile wins
                 }
-            }
-            {
-                let mut q = self.note_queue.lock().unwrap();
                 for (key, op) in failed_notes {
-                    q.entry(key).or_insert(op);
+                    nq.entry(key).or_insert(op);
                 }
+                self.in_flight.store(0, Ordering::SeqCst);
             }
             if n_failed > 0 {
                 self.counters.backup_failures.fetch_add(n_failed as u64, Ordering::Relaxed);
