@@ -188,7 +188,8 @@ message CoordinatorAck {
 
 // ---- Directory (cloud calls, owner of the schema: P1) ----
 // Served by every cloud node on the same port as Node, as a second gRPC service.
-// Calls that change state go to all three nodes; Query goes to any one and falls back to another.
+// Every call goes to all three nodes. Calls that change state are done at the first OK and
+// resent to the silent nodes; Query uses the first answer (open question 2.5 for the professor).
 service Directory {
   // A client says it is online: zone, listener address, offers. Also used for a zone move or an offer
   // change (same call, higher epoch). The reply carries every unexpired note waiting for this client.
@@ -257,6 +258,7 @@ message QueryRequest {
   ResourceType capability = 2;  // UNSPECIFIED = any capability
   bool online_only = 3;         // true = skip suspected clients
   uint32 limit = 4;             // 0 = no limit
+  uint32 client_id = 5;         // only this client (e.g. to find its endpoint); 0 = any client
 }
 
 message QueryReply {

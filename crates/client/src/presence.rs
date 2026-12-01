@@ -1,0 +1,1327 @@
+//! Presence (P1, Phase 2): the client's side of the Discovery/Presence directory.
+//!
+//! `register` announces this client to the directory on all three cloud nodes at once, with one
+//! request_id and one epoch. Each node keeps its own table (no node-to-node traffic), so the
+//! client keeps the three copies in step by sending every change to all of them.
+//!
+//! Done rule (meeting list 4.5): the call is done as soon as ONE node answers OK, so a muted or
+//! dead node never holds a client up. Every node that stayed silent (or answered "unavailable")
+//! is sent the very same request again in the background until it answers, with growing waits
+//! (2 s, 4 s, 8 s, ... up to 30 s), so it catches up whenever it comes back, however long it was
+//! muted. This is the backup for the in-memory stand-in; the SeaweedFS directory has one shared
+//! table, so there a node cannot fall behind.
+//! Resending is safe: a node that already has it only moves the expiry. If no node answers at
+//! all, `register` returns an error; `register_until_ok` (start and reconnect) keeps resending
+//! the same request until one does.
+//!
+//! Reconnect: `spawn_reconnect_watch` registers again, with a new epoch, every time the client
+//! comes back from a disconnect (Ziad's `FaultSwitch`).
+//!
+//! Epoch: a new one (the client's clock in unix ms, always higher than the last) on start, on
+//! reconnect and when the zone or offers change; it replaces the old entry and clears a suspect
+//! label. Retries reuse the same epoch and request_id.
+//!
+//! Notes (the cloud mailbox for a client that was offline): every Register reply carries the
+//! notes waiting for this client. Notes first: the new ones go to the `NoteHandler` (the lease
+//! logic) before `register` returns, so the client catches up before it acts. Notes in the
+//! slower nodes' replies are handled as they arrive. Duplicates from the three nodes are handled
+//! once (`deliver`). A note is acked on all three nodes only after its handler returned (ack
+//! after processing), with the same delivery rule as Register (`multicast`).
+//!
+//! Timing is the `[directory]` table of the cluster config: call_timeout_ms, retry_gap_ms,
+//! retry_gap_max_ms.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use common::{ClientId, NodeId};
+use common::config::{ClientIdentity, DirectoryConfig};
+use common::conversions::zone_to_pb;
+use common::domain::Zone;
+use common::pb::{self, directory_client::DirectoryClient};
+use tokio::task::JoinSet;
+use tonic::transport::{Channel, Endpoint};
+use uuid::Uuid;
+
+use crate::peer::{EndpointResolver, FaultSwitch, PeerLog, PeerLogRow};
+
+/// A Register that at least one node accepted.
+#[derive(Debug, Clone)]
+pub struct Registered {
+    pub request_id: String,
+    pub epoch: u64,
+    /// The node whose OK came first.
+    pub answered_by: NodeId,
+    /// How long that node will keep the entry without a refresh.
+    pub expires_in_ms: u64,
+    /// The new notes from that node's reply, already handled when this is returned (oldest
+    /// first). Notes seen before are not repeated here.
+    pub notes: Vec<pb::Note>,
+}
+
+/// A Query answered by the fastest node.
+#[derive(Debug, Clone)]
+pub struct Found {
+    /// Live entries, non-suspects first, then by client_id (the node's fixed order).
+    pub registrations: Vec<pb::Registration>,
+    pub answered_by: NodeId,
+    /// From sending to the first answer: the client-side discovery query latency (a metric).
+    pub took: Duration,
+}
+
+/// Why a directory call did not go through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PresenceError {
+    /// The client is disconnected (fault injection): nothing was sent.
+    Disconnected,
+    /// A node refused the request as invalid; retrying the same request cannot help.
+    Invalid(String),
+    /// No node answered OK in time.
+    NoNode(String),
+}
+
+impl std::fmt::Display for PresenceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PresenceError::Disconnected => write!(f, "client is disconnected"),
+            PresenceError::Invalid(why) => write!(f, "refused: {why}"),
+            PresenceError::NoNode(why) => write!(f, "no node answered: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for PresenceError {}
+
+/// One node's answer to one send.
+enum Answer<R> {
+    Ok(R),
+    /// Silent, unavailable or unreachable: worth sending again.
+    Retry(String),
+    /// Refused as invalid: not worth sending again.
+    Invalid(String),
+}
+
+/// A directory call that changes state, so it goes to all three nodes (`Presence::multicast`).
+/// One impl per call: Register, AckNotes (later LeaveNote and ReportSuspect).
+trait DirectoryCall: Clone + Send + Sync + 'static {
+    type Reply: Send + 'static;
+    /// The call's name in the log.
+    const NAME: &'static str;
+    /// The request_id, for the log ("" for Query, which has none).
+    fn log_id(&self) -> String;
+    fn send(
+        self,
+        client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send;
+}
+
+impl DirectoryCall for pb::LeaveNoteRequest {
+    const NAME: &'static str = "LeaveNote";
+    fn log_id(&self) -> String {
+        self.request_id.clone()
+    }
+    type Reply = pb::LeaveNoteReply;
+    fn send(
+        self,
+        mut client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
+        async move { client.leave_note(self).await }
+    }
+}
+
+impl DirectoryCall for pb::ReportSuspectRequest {
+    const NAME: &'static str = "ReportSuspect";
+    fn log_id(&self) -> String {
+        self.request_id.clone()
+    }
+    type Reply = pb::ReportSuspectReply;
+    fn send(
+        self,
+        mut client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
+        async move { client.report_suspect(self).await }
+    }
+}
+
+impl DirectoryCall for pb::QueryRequest {
+    const NAME: &'static str = "Query";
+    fn log_id(&self) -> String {
+        String::new()
+    }
+    type Reply = pb::QueryReply;
+    fn send(
+        self,
+        mut client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
+        async move { client.query(self).await }
+    }
+}
+
+impl DirectoryCall for pb::AckNotesRequest {
+    const NAME: &'static str = "AckNotes";
+    fn log_id(&self) -> String {
+        self.request_id.clone()
+    }
+    type Reply = pb::AckNotesReply;
+    fn send(
+        self,
+        mut client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
+        async move { client.ack_notes(self).await }
+    }
+}
+
+impl DirectoryCall for pb::RegisterRequest {
+    const NAME: &'static str = "Register";
+    fn log_id(&self) -> String {
+        self.request_id.clone()
+    }
+    type Reply = pb::RegisterReply;
+    fn send(
+        self,
+        mut client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
+        async move { client.register(self).await }
+    }
+}
+
+/// What a note means to this client: the lease logic (owner side: someone needs my resource;
+/// holder side: give a lease back). The middleware only delivers notes; this decides.
+///
+/// Called once per note (duplicates from the three nodes are filtered out), oldest first, and
+/// before the client goes back to normal work after a Register. The note is acked to the cloud
+/// only after `handle` returns, so a client that dies mid-way gets it again. That also means a
+/// note can, rarely, come twice (e.g. a node that missed the ack), so handling must be safe to
+/// repeat (meeting list 4.17).
+#[tonic::async_trait]
+pub trait NoteHandler: Send + Sync + 'static {
+    async fn handle(&self, note: pb::Note);
+}
+
+/// Stand-in until the lease logic plugs in: takes every note and does nothing with it.
+pub struct StandInNoteHandler;
+
+#[tonic::async_trait]
+impl NoteHandler for StandInNoteHandler {
+    async fn handle(&self, _note: pb::Note) {}
+}
+
+/// A note this client has seen, remembered for the note lifetime: by then every node has
+/// dropped it, so it cannot arrive again (bounded memory).
+struct SeenNote {
+    forget_at: Instant,
+    /// false while the handler is still on it: another copy must neither be handled nor acked.
+    handled: bool,
+}
+
+/// One cloud node: its ID, address (for the log) and connection.
+#[derive(Clone)]
+struct Target {
+    id: NodeId,
+    addr: String,
+    client: DirectoryClient<Channel>,
+}
+
+/// Where one send's log row goes: the shared call log (if set), this client, the ID the row
+/// carries, and whether this send is a background resend (the log's `repeat` column).
+#[derive(Clone)]
+struct Trace {
+    log: Option<Arc<PeerLog>>,
+    me: ClientId,
+    id: String,
+    resend: bool,
+}
+
+/// Whether background resends of one call should go on (e.g. "no newer Register yet").
+type StillWanted = Arc<dyn Fn() -> bool + Send + Sync>;
+/// What to do with an OK that arrives after the first one, in the background.
+type LateOk<R> = Arc<dyn Fn(NodeId, R) + Send + Sync>;
+
+pub struct Presence {
+    /// Who the client is. Its `zone` is only the starting zone: the current one is `zone` below.
+    identity: ClientIdentity,
+    nodes: Vec<Target>,
+    cfg: DirectoryConfig,
+    faults: Arc<FaultSwitch>,
+    /// Where the client is now, published with every Register. Changed by `move_to`.
+    zone: Mutex<Zone>,
+    /// What this client offers, published with every Register.
+    offers: Mutex<Vec<pb::Offer>>,
+    /// The epoch of the latest Register. Background retries of an older one stop once it moves.
+    epoch: AtomicU64,
+    /// What the notes mean (the lease logic).
+    notes: Arc<dyn NoteHandler>,
+    /// note_id -> seen. See `deliver`.
+    seen_notes: Mutex<HashMap<String, SeenNote>>,
+    /// The call log (`set_log`): one row per directory call to each node.
+    log: OnceLock<Arc<PeerLog>>,
+}
+
+impl Presence {
+    /// Connections to every node (lazy: a node that is down is just a failed call later).
+    /// Call it inside the tokio runtime.
+    pub fn new(
+        identity: ClientIdentity,
+        nodes: &[(NodeId, &str)],
+        cfg: DirectoryConfig,
+        faults: Arc<FaultSwitch>,
+        notes: Arc<dyn NoteHandler>,
+    ) -> Result<Arc<Self>, tonic::transport::Error> {
+        let mut clients = Vec::new();
+        for &(id, addr) in nodes {
+            let endpoint = Endpoint::from_shared(format!("http://{addr}"))?
+                .connect_timeout(cfg.call_timeout());
+            clients.push(Target { id, addr: addr.to_string(), client: DirectoryClient::new(endpoint.connect_lazy()) });
+        }
+        Ok(Arc::new(Presence {
+            zone: Mutex::new(identity.zone),
+            identity,
+            nodes: clients,
+            cfg,
+            faults,
+            offers: Mutex::new(Vec::new()),
+            epoch: AtomicU64::new(0),
+            notes,
+            seen_notes: Mutex::new(HashMap::new()),
+            log: OnceLock::new(),
+        }))
+    }
+
+    /// Logs every directory call from now on: one row per call to each node in P5's peer-call
+    /// log, with direction `cloud` (call, node ID and address, request_id, result, whether it was
+    /// a background resend, latency). Gives the client-side discovery query latency and shows a
+    /// resend to a silent node under the same request_id. A query keeps the fastest answer and
+    /// cancels the other calls, so only the answering node's row is written. Only the first
+    /// call of `set_log` counts.
+    pub fn set_log(&self, log: Arc<PeerLog>) {
+        let _ = self.log.set(log);
+    }
+
+    fn trace(&self, id: String, resend: bool) -> Trace {
+        Trace { log: self.log.get().cloned(), me: self.identity.client_id, id, resend }
+    }
+
+    /// Replaces what this client offers. Takes effect with the next `register`.
+    pub fn set_offers(&self, offers: Vec<pb::Offer>) {
+        *self.offers.lock().unwrap() = offers;
+    }
+
+    /// Where the client is now.
+    pub fn zone(&self) -> Zone {
+        *self.zone.lock().unwrap()
+    }
+
+    /// Zone move (a Spec case): the client is now in `zone`. Registers right away with a new
+    /// epoch, so the new zone replaces the old one on every node. If the client is disconnected,
+    /// the zone still changes and goes out with the Register on reconnect.
+    pub async fn move_to(self: &Arc<Self>, zone: Zone) -> Result<Registered, PresenceError> {
+        *self.zone.lock().unwrap() = zone;
+        self.register().await
+    }
+
+    /// The epoch of the latest Register (0 = never registered).
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// Query (read-only: who is online, optionally in one zone, with one capability, or one
+    /// client). Sent to all three nodes at once; the first answer is used and the other calls
+    /// are dropped. A read changes nothing, so no election, request_id or resends are needed,
+    /// and a muted node never costs the timeout. The price is 3x cloud load per query (open
+    /// question 2.5 for the professor). Nodes may differ slightly (one may be behind), which is
+    /// fine: the directory is a hint, the owner's own answer is the truth.
+    pub async fn query(&self, request: pb::QueryRequest) -> Result<Found, PresenceError> {
+        if self.faults.is_disconnected() {
+            return Err(PresenceError::Disconnected);
+        }
+        let started = Instant::now();
+        let mut calls = JoinSet::new();
+        // A query has no request_id; the log gets a fresh one so its three rows can be grouped.
+        let trace = self.trace(Uuid::new_v4().to_string(), false);
+        for t in &self.nodes {
+            calls.spawn(call(t.clone(), request.clone(), self.cfg, trace.clone()));
+        }
+        let mut last_error = String::from("no nodes configured");
+        while let Some(joined) = calls.join_next().await {
+            let Ok((id, answer)) = joined else { continue }; // a call task panicked
+            match answer {
+                Answer::Ok(reply) => {
+                    // Returning drops `calls`, which cancels the slower ones.
+                    return Ok(Found { registrations: reply.registrations, answered_by: id, took: started.elapsed() });
+                }
+                Answer::Retry(why) => last_error = format!("node {id}: {why}"),
+                // Invalid on one node is invalid on all: no point waiting for the others.
+                Answer::Invalid(why) => return Err(PresenceError::Invalid(why)),
+            }
+        }
+        Err(PresenceError::NoNode(last_error))
+    }
+
+    /// This client's ID.
+    pub fn client_id(&self) -> ClientId {
+        self.identity.client_id
+    }
+
+    /// ReportSuspect: tell the cloud that `target` did not answer within the contact timeout,
+    /// so other clients try it last. Sent in the background (the caller moves on to its next
+    /// candidate at once) to all three nodes with the usual delivery rule; nothing is sent
+    /// while disconnected.
+    pub fn report_suspect(self: &Arc<Self>, target: ClientId) {
+        let request = pb::ReportSuspectRequest {
+            request_id: Uuid::new_v4().to_string(),
+            reporter: self.identity.client_id,
+            target,
+            // TODO(P4's directory PR): also send the target's epoch seen in the Query (D-04).
+        };
+        self.in_background(request);
+    }
+
+    /// LeaveNote: a note for a client that is offline, delivered in its next Register reply.
+    /// The sender fills note_id, to, from, kind and the kind's fields; the node stamps the times.
+    /// Sent in the background, like `report_suspect`.
+    pub fn leave_note(self: &Arc<Self>, note: pb::Note) {
+        let request = pb::LeaveNoteRequest { request_id: Uuid::new_v4().to_string(), note: Some(note) };
+        self.in_background(request);
+    }
+
+    /// Sends a state-changing call to all three nodes without waiting for it (done at the first
+    /// OK, silent nodes resent to for the note lifetime: a suspect report or a note is about
+    /// now, so there is no point delivering it later). Nothing is sent while disconnected.
+    fn in_background<C: DirectoryCall>(self: &Arc<Self>, request: C) {
+        if self.faults.is_disconnected() {
+            return;
+        }
+        let this = self.clone();
+        let started = Instant::now();
+        let lifetime = Duration::from_millis(self.cfg.note_lifetime_ms);
+        tokio::spawn(async move {
+            let wanted: StillWanted = Arc::new(move || started.elapsed() < lifetime);
+            let _ = this.multicast(request, wanted, Arc::new(|_, _| {}), true).await;
+        });
+    }
+
+    /// The endpoint ("host:port") of `client_id` from the directory. None if it is not
+    /// registered (or expired), if no node answered, or if this client is disconnected.
+    /// Never panics.
+    pub async fn endpoint_of(&self, client_id: ClientId) -> Option<String> {
+        let found = self.query(pb::QueryRequest { client_id, ..Default::default() }).await.ok()?;
+        found.registrations.into_iter().find(|r| r.client_id == client_id).map(|r| r.endpoint)
+    }
+
+    /// Registers with a NEW epoch (start, reconnect, zone or offer change) on all nodes.
+    /// Returns at the first OK; see the module comment for the rest.
+    pub async fn register(self: &Arc<Self>) -> Result<Registered, PresenceError> {
+        if self.faults.is_disconnected() {
+            return Err(PresenceError::Disconnected);
+        }
+        let request = self.request(self.next_epoch());
+        self.send(request).await
+    }
+
+    /// Sends one Register to every node; done at the first OK (see `multicast`). Notes first:
+    /// the notes in that reply are handled before this returns, so the client catches up before
+    /// it acts. Notes in the slower nodes' replies (a note only they have) are handled as those
+    /// replies arrive.
+    async fn send(self: &Arc<Self>, request: pb::RegisterRequest) -> Result<Registered, PresenceError> {
+        let this = self.clone();
+        let epoch = request.epoch;
+        let wanted: StillWanted = Arc::new(move || this.epoch() == epoch);
+        let this = self.clone();
+        let late: LateOk<pb::RegisterReply> = Arc::new(move |_, reply| {
+            if !reply.notes.is_empty() {
+                let this = this.clone();
+                tokio::spawn(async move { this.deliver(reply.notes).await });
+            }
+        });
+        // If nobody answers, no background resends: `register_until_ok` resends the whole
+        // request itself, so the two never send it twice.
+        let (id, reply) = self.multicast(request.clone(), wanted, late, false).await?;
+        let notes = self.deliver(reply.notes).await;
+        Ok(Registered {
+            request_id: request.request_id,
+            epoch: request.epoch,
+            answered_by: id,
+            expires_in_ms: reply.expires_in_ms,
+            notes,
+        })
+    }
+
+    /// Notes from one Register reply: each new one goes to the handler (oldest first), then all
+    /// of them are acked to the three nodes. Returns the notes it handled.
+    ///
+    /// The three nodes hold copies of the same notes, so most notes arrive two or three times.
+    /// A note seen before is not handled again; if it was already handled, it is acked again
+    /// (the node it came from may have missed the first ack, e.g. it was muted); if its handler
+    /// is still running, it is left alone (that run acks it).
+    async fn deliver(self: &Arc<Self>, notes: Vec<pb::Note>) -> Vec<pb::Note> {
+        let now = Instant::now();
+        let mut fresh = Vec::new();
+        let mut ack_again = Vec::new();
+        {
+            let mut seen = self.seen_notes.lock().unwrap();
+            seen.retain(|_, s| s.forget_at > now);
+            for note in notes {
+                match seen.get(&note.note_id) {
+                    None => {
+                        let forget_at = now + Duration::from_millis(self.cfg.note_lifetime_ms);
+                        seen.insert(note.note_id.clone(), SeenNote { forget_at, handled: false });
+                        fresh.push(note);
+                    }
+                    Some(s) if s.handled => ack_again.push(note.note_id),
+                    Some(_) => {} // being handled right now
+                }
+            }
+        }
+        for note in &fresh {
+            self.notes.handle(note.clone()).await;
+            if let Some(s) = self.seen_notes.lock().unwrap().get_mut(&note.note_id) {
+                s.handled = true;
+            }
+        }
+        let mut done: Vec<String> = fresh.iter().map(|n| n.note_id.clone()).collect();
+        done.extend(ack_again);
+        if !done.is_empty() {
+            let this = self.clone();
+            tokio::spawn(async move { this.ack(done).await });
+        }
+        fresh
+    }
+
+    /// AckNotes for `note_ids` on all three nodes, done at the first OK. Silent nodes are resent
+    /// to until they answer, but only for the note lifetime: after that the notes are gone from
+    /// every node anyway. Nothing is sent while disconnected: the notes come back with the
+    /// Register on reconnect and are acked then.
+    async fn ack(self: Arc<Self>, note_ids: Vec<String>) {
+        if self.faults.is_disconnected() {
+            return;
+        }
+        let request = pb::AckNotesRequest {
+            request_id: Uuid::new_v4().to_string(),
+            client_id: self.identity.client_id,
+            note_ids,
+        };
+        let started = Instant::now();
+        let lifetime = Duration::from_millis(self.cfg.note_lifetime_ms);
+        let wanted: StillWanted = Arc::new(move || started.elapsed() < lifetime);
+        let _ = self.multicast(request, wanted, Arc::new(|_, _| {}), true).await;
+    }
+
+    /// The delivery rule for every directory call that changes state: send `request` to all
+    /// nodes at once and return at the first OK, so a muted or dead node never holds the client
+    /// up. Nodes that have not answered OK by then are followed up in the background
+    /// (`follow_up`); an OK that arrives later goes to `late`. A node that refuses the request
+    /// as invalid ends the call with `Invalid`. If no node answers OK, the result is `NoNode`,
+    /// and the silent nodes are followed up only if `resend_if_none`.
+    async fn multicast<C: DirectoryCall>(
+        self: &Arc<Self>,
+        request: C,
+        wanted: StillWanted,
+        late: LateOk<C::Reply>,
+        resend_if_none: bool,
+    ) -> Result<(NodeId, C::Reply), PresenceError> {
+        let mut calls = JoinSet::new();
+        let trace = self.trace(request.log_id(), false);
+        for t in &self.nodes {
+            calls.spawn(call(t.clone(), request.clone(), self.cfg, trace.clone()));
+        }
+        let mut retry: Vec<NodeId> = Vec::new();
+        let mut last_error = String::from("no nodes configured");
+        while let Some(joined) = calls.join_next().await {
+            let Ok((id, answer)) = joined else { continue }; // a call task panicked
+            match answer {
+                Answer::Ok(reply) => {
+                    // Done. The calls still running finish in the background.
+                    let this = self.clone();
+                    tokio::spawn(async move { this.follow_up(calls, retry, request, wanted, late).await });
+                    return Ok((id, reply));
+                }
+                Answer::Retry(why) => {
+                    retry.push(id);
+                    last_error = format!("node {id}: {why}");
+                }
+                Answer::Invalid(why) => return Err(PresenceError::Invalid(why)),
+            }
+        }
+        if resend_if_none {
+            let this = self.clone();
+            tokio::spawn(async move { this.follow_up(JoinSet::new(), retry, request, wanted, late).await });
+        }
+        Err(PresenceError::NoNode(last_error))
+    }
+
+    /// For start and reconnect: registers with a new epoch and, while no node answers, resends
+    /// the very same request until one does (waits growing from `retry_gap` to `retry_gap_max`). Gives up only if the client is
+    /// disconnected, a node refuses the request as invalid, or a newer Register replaced it.
+    pub async fn register_until_ok(self: &Arc<Self>) -> Result<Registered, PresenceError> {
+        if self.faults.is_disconnected() {
+            return Err(PresenceError::Disconnected);
+        }
+        let request = self.request(self.next_epoch());
+        let mut gap = self.cfg.retry_gap();
+        loop {
+            match self.send(request.clone()).await {
+                Err(PresenceError::NoNode(why)) => {
+                    tokio::time::sleep(gap).await;
+                    gap = self.cfg.next_retry_gap(gap);
+                    if self.faults.is_disconnected() {
+                        return Err(PresenceError::Disconnected);
+                    }
+                    if self.epoch() != request.epoch {
+                        return Err(PresenceError::NoNode(format!("{why}; replaced by a newer Register")));
+                    }
+                }
+                done => return done,
+            }
+        }
+    }
+
+    /// Background task: every time the client comes back from a disconnect, registers again
+    /// with a new epoch (`register_until_ok`), which handles the notes that waited, and then
+    /// calls `on_registered`: the place to resume normal work.
+    pub fn spawn_reconnect_watch<F>(self: &Arc<Self>, on_registered: F) -> tokio::task::JoinHandle<()>
+    where
+        F: Fn(Registered) + Send + Sync + 'static,
+    {
+        let this = self.clone();
+        tokio::spawn(async move {
+            loop {
+                // Woken by the switch itself (any disconnect, including a kill), so even a very
+                // short disconnect is seen.
+                this.faults.wait_until_disconnected().await;
+                this.faults.wait_while_disconnected().await;
+                if let Ok(done) = this.register_until_ok().await {
+                    on_registered(done);
+                }
+                // Disconnected again before any node answered: the loop waits for the next reconnect.
+            }
+        })
+    }
+
+    /// Background: waits for the calls still running, then resends `request` to every node that
+    /// did not answer OK until it does: no fixed count, so a node muted for any length catches up
+    /// once its mute ends. The wait starts at `retry_gap` and doubles up to `retry_gap_max`, so a
+    /// node that stays dead costs one small call per that period. Every OK that arrives here goes
+    /// to `late`. Stops for a node once it answers (OK or invalid), and for everyone once the
+    /// call is no longer `wanted` (e.g. a newer Register replaced it) or the client is
+    /// disconnected (it registers again on reconnect).
+    async fn follow_up<C: DirectoryCall>(
+        self: Arc<Self>,
+        mut running: JoinSet<(NodeId, Answer<C::Reply>)>,
+        mut retry: Vec<NodeId>,
+        request: C,
+        wanted: StillWanted,
+        late: LateOk<C::Reply>,
+    ) {
+        let sort = |joined: Result<(NodeId, Answer<C::Reply>), tokio::task::JoinError>, retry: &mut Vec<NodeId>| {
+            match joined {
+                Ok((id, Answer::Ok(reply))) => late(id, reply),
+                Ok((id, Answer::Retry(_))) => retry.push(id),
+                _ => {} // refused as invalid, or a panicked task: not resent
+            }
+        };
+        while let Some(joined) = running.join_next().await {
+            sort(joined, &mut retry);
+        }
+        let mut gap = self.cfg.retry_gap();
+        while !retry.is_empty() {
+            tokio::time::sleep(gap).await;
+            gap = self.cfg.next_retry_gap(gap);
+            if !wanted() || self.faults.is_disconnected() {
+                return; // replaced, or offline: nothing to catch up on
+            }
+            let mut calls = JoinSet::new();
+            let trace = self.trace(request.log_id(), true);
+            for t in self.nodes.iter().filter(|t| retry.contains(&t.id)) {
+                calls.spawn(call(t.clone(), request.clone(), self.cfg, trace.clone()));
+            }
+            retry.clear();
+            while let Some(joined) = calls.join_next().await {
+                sort(joined, &mut retry);
+            }
+        }
+    }
+
+    /// A Register for `epoch` with a fresh request_id, from the identity, current zone and offers.
+    fn request(&self, epoch: u64) -> pb::RegisterRequest {
+        pb::RegisterRequest {
+            request_id: Uuid::new_v4().to_string(),
+            client_id: self.identity.client_id,
+            role: self.identity.role.clone(),
+            zone: Some(zone_to_pb(self.zone())),
+            endpoint: self.identity.listen_addr.clone(),
+            offers: self.offers.lock().unwrap().clone(),
+            epoch,
+        }
+    }
+
+    /// The client's clock in unix ms, but always higher than the last epoch used (two Registers
+    /// in the same millisecond, or a clock that stepped back).
+    fn next_epoch(&self) -> u64 {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let mut last = self.epoch.load(Ordering::SeqCst);
+        loop {
+            let next = now.max(last + 1);
+            match self.epoch.compare_exchange(last, next, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return next,
+                Err(seen) => last = seen, // another Register took one at the same time
+            }
+        }
+    }
+}
+
+/// The peer side's `EndpointResolver` (P5's subscriptions: "where do I push to client X?"),
+/// answered from the directory. The `PeerNode` needs a resolver when it starts, and the
+/// `Presence` needs the node's fault switch, so this is made first, empty, and given the
+/// `Presence` afterwards with `set`. Until then (and on any failure) it answers None, which the
+/// push counts as a failed push; it never panics.
+#[derive(Default)]
+pub struct DirectoryResolver(OnceLock<Arc<Presence>>);
+
+impl DirectoryResolver {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Connects the resolver to the directory. Only the first call counts.
+    pub fn set(&self, presence: Arc<Presence>) {
+        let _ = self.0.set(presence);
+    }
+}
+
+#[tonic::async_trait]
+impl EndpointResolver for DirectoryResolver {
+    async fn endpoint_of(&self, client_id: u32) -> Option<String> {
+        self.0.get()?.endpoint_of(client_id).await
+    }
+}
+
+/// One send to one node, limited to `call_timeout`, with one row in the call log.
+async fn call<C: DirectoryCall>(
+    target: Target,
+    request: C,
+    cfg: DirectoryConfig,
+    trace: Trace,
+) -> (NodeId, Answer<C::Reply>) {
+    let started = Instant::now();
+    let (answer, result) = match tokio::time::timeout(cfg.call_timeout(), request.send(target.client)).await {
+        Err(_) => (Answer::Retry("no reply in time".into()), "SILENT".to_string()),
+        Ok(Ok(reply)) => (Answer::Ok(reply.into_inner()), "OK".to_string()),
+        Ok(Err(status)) if status.code() == tonic::Code::InvalidArgument => {
+            (Answer::Invalid(status.message().to_string()), "FAILED:InvalidArgument".to_string())
+        }
+        Ok(Err(status)) => (
+            Answer::Retry(format!("{:?}: {}", status.code(), status.message())),
+            format!("FAILED:{:?}", status.code()),
+        ),
+    };
+    if let Some(log) = &trace.log {
+        log.record(PeerLogRow {
+            client_id: trace.me,
+            direction: "cloud",
+            call: C::NAME,
+            peer_client: target.id,
+            peer_addr: target.addr,
+            message_id: trace.id,
+            result,
+            repeat: trace.resend,
+            latency_us: started.elapsed().as_micros() as u64,
+        });
+    }
+    (target.id, answer)
+}
+
+/// Test support shared with `acquire`'s tests: fake directory nodes on localhost.
+#[cfg(test)]
+pub(crate) mod tests {
+    use common::pb::directory_server::{Directory, DirectoryServer};
+    use tonic::{Request, Response, Status};
+
+    use super::*;
+
+    /// How a fake node answers Register.
+    #[derive(Clone, Copy)]
+    pub(crate) enum Mode {
+        Ok,
+        /// Silent for the first `n` Registers (sleeps past the client's timeout), then OK.
+        SilentFirst(usize),
+        /// Answers every Register after this many ms (within the client's timeout).
+        Slow(u64),
+        Invalid,
+    }
+
+    /// A stand-in Directory node: records every Register and AckNotes it receives, and keeps
+    /// notes for the client until they are acked, like a real node.
+    pub(crate) struct FakeState {
+        mode: Mode,
+        /// The first this many AckNotes are silent.
+        ack_silent_first: usize,
+        /// true = acks are recorded but the notes stay (a node whose ack was lost).
+        keep_acked: bool,
+        notes: Mutex<Vec<pb::Note>>,
+        registers: Mutex<Vec<pb::RegisterRequest>>,
+        acks: Mutex<Vec<pb::AckNotesRequest>>,
+        /// What a Query returns (filtered by client_id), and how many Queries came in.
+        listing: Mutex<Vec<pb::Registration>>,
+        queries: Mutex<usize>,
+        /// ReportSuspect and LeaveNote calls received.
+        pub(crate) suspects: Mutex<Vec<pb::ReportSuspectRequest>>,
+        pub(crate) left_notes: Mutex<Vec<pb::LeaveNoteRequest>>,
+    }
+
+    impl FakeState {
+        pub(crate) fn new(mode: Mode) -> Self {
+            FakeState {
+                mode,
+                ack_silent_first: 0,
+                keep_acked: false,
+                notes: Mutex::new(Vec::new()),
+                registers: Mutex::new(Vec::new()),
+                acks: Mutex::new(Vec::new()),
+                listing: Mutex::new(Vec::new()),
+                queries: Mutex::new(0),
+                suspects: Mutex::new(Vec::new()),
+                left_notes: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// This node lists exactly these registrations.
+        pub(crate) fn registrations(self, regs: Vec<pb::Registration>) -> Self {
+            *self.listing.lock().unwrap() = regs;
+            self
+        }
+
+        /// This node lists these clients, each at "10.0.0.<last 2 digits>:6000".
+        fn listing(self, ids: &[u32]) -> Self {
+            *self.listing.lock().unwrap() = ids
+                .iter()
+                .map(|&id| pb::Registration { client_id: id, endpoint: format!("10.0.0.{}:6000", id % 100), ..Default::default() })
+                .collect();
+            self
+        }
+
+        fn queries(&self) -> usize {
+            *self.queries.lock().unwrap()
+        }
+
+        fn with_notes(self, ids: &[&str]) -> Self {
+            *self.notes.lock().unwrap() = ids.iter().map(|id| note(id)).collect();
+            self
+        }
+
+        fn registers(&self) -> usize {
+            self.registers.lock().unwrap().len()
+        }
+
+        /// Every note_id acked to this node, in order.
+        fn acked(&self) -> Vec<String> {
+            self.acks.lock().unwrap().iter().flat_map(|a| a.note_ids.clone()).collect()
+        }
+    }
+
+    struct FakeNode(Arc<FakeState>);
+
+    #[tonic::async_trait]
+    impl Directory for FakeNode {
+        async fn register(&self, r: Request<pb::RegisterRequest>) -> Result<Response<pb::RegisterReply>, Status> {
+            let n = {
+                let mut got = self.0.registers.lock().unwrap();
+                got.push(r.into_inner());
+                got.len()
+            };
+            match self.0.mode {
+                Mode::SilentFirst(k) if n <= k => tokio::time::sleep(Duration::from_secs(5)).await,
+                Mode::Slow(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+                Mode::Invalid => return Err(Status::invalid_argument("bad zone")),
+                _ => {}
+            }
+            let notes = self.0.notes.lock().unwrap().clone();
+            Ok(Response::new(pb::RegisterReply { expires_in_ms: 1_800_000, notes, ..Default::default() }))
+        }
+        async fn ack_notes(&self, r: Request<pb::AckNotesRequest>) -> Result<Response<pb::AckNotesReply>, Status> {
+            let ack = r.into_inner();
+            let n = {
+                let mut got = self.0.acks.lock().unwrap();
+                got.push(ack.clone());
+                got.len()
+            };
+            if n <= self.0.ack_silent_first {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            if !self.0.keep_acked {
+                self.0.notes.lock().unwrap().retain(|note| !ack.note_ids.contains(&note.note_id));
+            }
+            Ok(Response::new(pb::AckNotesReply {}))
+        }
+        async fn query(&self, r: Request<pb::QueryRequest>) -> Result<Response<pb::QueryReply>, Status> {
+            let q = r.into_inner();
+            let n = {
+                let mut count = self.0.queries.lock().unwrap();
+                *count += 1;
+                *count
+            };
+            match self.0.mode {
+                Mode::SilentFirst(k) if n <= k => tokio::time::sleep(Duration::from_secs(5)).await,
+                Mode::Slow(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+                Mode::Invalid => return Err(Status::invalid_argument("bad zone")),
+                _ => {}
+            }
+            let registrations = self
+                .0
+                .listing
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| q.client_id == 0 || r.client_id == q.client_id)
+                .cloned()
+                .collect();
+            Ok(Response::new(pb::QueryReply { registrations }))
+        }
+        async fn report_suspect(
+            &self,
+            r: Request<pb::ReportSuspectRequest>,
+        ) -> Result<Response<pb::ReportSuspectReply>, Status> {
+            self.0.suspects.lock().unwrap().push(r.into_inner());
+            Ok(Response::new(pb::ReportSuspectReply {}))
+        }
+        async fn leave_note(&self, r: Request<pb::LeaveNoteRequest>) -> Result<Response<pb::LeaveNoteReply>, Status> {
+            self.0.left_notes.lock().unwrap().push(r.into_inner());
+            Ok(Response::new(pb::LeaveNoteReply {}))
+        }
+    }
+
+    fn note(id: &str) -> pb::Note {
+        pb::Note { note_id: id.into(), to: 10_001, from: 10_009, ..Default::default() }
+    }
+
+    /// Records the notes it handles; can take a while per note, and notes how many acks the
+    /// watched nodes had received when each note was being handled.
+    #[derive(Default)]
+    struct Recorder {
+        handled: Mutex<Vec<String>>,
+        delay: Duration,
+        watch: Vec<Arc<FakeState>>,
+        acks_while_handling: Mutex<Vec<usize>>,
+    }
+
+    impl Recorder {
+        fn handled(&self) -> Vec<String> {
+            self.handled.lock().unwrap().clone()
+        }
+    }
+
+    #[tonic::async_trait]
+    impl NoteHandler for Recorder {
+        async fn handle(&self, note: pb::Note) {
+            let acks = || -> usize { self.watch.iter().map(|f| f.acks.lock().unwrap().len()).sum() };
+            self.acks_while_handling.lock().unwrap().push(acks());
+            tokio::time::sleep(self.delay).await;
+            self.acks_while_handling.lock().unwrap().push(acks());
+            self.handled.lock().unwrap().push(note.note_id);
+        }
+    }
+
+    /// Short timings so the tests run fast.
+    pub(crate) fn fast() -> DirectoryConfig {
+        DirectoryConfig { call_timeout_ms: 200, retry_gap_ms: 50, retry_gap_max_ms: 100, ..Default::default() }
+    }
+
+    fn identity() -> ClientIdentity {
+        ClientIdentity::new(10_001, "hospital", Zone::new(2, 3), "127.0.0.1:60001").unwrap()
+    }
+
+    /// Starts one fake node per state on a free port, and a Presence over them.
+    pub(crate) async fn start(states: Vec<Arc<FakeState>>, handler: Arc<dyn NoteHandler>) -> (Arc<Presence>, Vec<Arc<FakeState>>, Arc<FaultSwitch>) {
+        let faults = Arc::new(FaultSwitch::new());
+        let p = start_with(&states, handler, faults.clone()).await;
+        (p, states, faults)
+    }
+
+    /// Like `start`, with a given fault switch (e.g. a `PeerNode`'s, so one switch cuts both).
+    pub(crate) async fn start_with(states: &[Arc<FakeState>], handler: Arc<dyn NoteHandler>, faults: Arc<FaultSwitch>) -> Arc<Presence> {
+        let mut addrs = Vec::new();
+        for s in states {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let addr = format!("127.0.0.1:{port}");
+            let server = tonic::transport::Server::builder().add_service(DirectoryServer::new(FakeNode(s.clone())));
+            tokio::spawn(server.serve(addr.parse().unwrap()));
+            addrs.push(addr);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await; // let them start listening
+        let nodes: Vec<(NodeId, &str)> = addrs.iter().enumerate().map(|(i, a)| (i as NodeId + 1, a.as_str())).collect();
+        Presence::new(identity(), &nodes, fast(), faults, handler).unwrap()
+    }
+
+    /// Fake nodes in these modes, no notes, the stand-in handler.
+    async fn presence(modes: &[Mode]) -> (Arc<Presence>, Vec<Arc<FakeState>>, Arc<FaultSwitch>) {
+        start(modes.iter().map(|&m| Arc::new(FakeState::new(m))).collect(), Arc::new(StandInNoteHandler)).await
+    }
+
+    fn registers(f: &FakeState) -> Vec<pb::RegisterRequest> {
+        f.registers.lock().unwrap().clone()
+    }
+
+    // ---- Register ----
+
+    #[tokio::test]
+    async fn register_reaches_all_three_with_one_request_id_and_epoch() {
+        let (p, nodes, _) = presence(&[Mode::Ok, Mode::Ok, Mode::Ok]).await;
+        let done = p.register().await.unwrap();
+        assert_eq!(done.expires_in_ms, 1_800_000);
+        tokio::time::sleep(Duration::from_millis(100)).await; // the other two finish in the background
+        for f in &nodes {
+            let got = registers(f);
+            assert_eq!(got.len(), 1, "each node got it exactly once");
+            assert_eq!(got[0].request_id, done.request_id);
+            assert_eq!(got[0].epoch, done.epoch);
+            assert_eq!((got[0].client_id, got[0].zone), (10_001, Some(pb::Zone { x: 2, y: 3 })));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_silent_node_does_not_hold_the_client_and_is_caught_up_in_the_background() {
+        let (p, nodes, _) = presence(&[Mode::Ok, Mode::SilentFirst(1), Mode::Ok]).await;
+        let started = Instant::now();
+        let done = p.register().await.unwrap();
+        assert!(started.elapsed() < Duration::from_millis(200), "returned at the first OK");
+        assert_ne!(done.answered_by, 2);
+        // Node 2: silent the first time (200 ms timeout), resent 50 ms later, OK.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let got = registers(&nodes[1]);
+        assert_eq!(got.len(), 2, "one resend, then it answered");
+        assert_eq!(got[1].request_id, done.request_id, "the very same request");
+        assert_eq!(got[1].epoch, done.epoch);
+        assert_eq!((nodes[0].registers(), nodes[2].registers()), (1, 1), "the others are not resent");
+    }
+
+    #[tokio::test]
+    async fn a_node_silent_for_long_is_resent_to_until_it_answers_then_left_alone() {
+        // Node 2 stays silent for 6 tries (a long mute), then answers.
+        let (p, nodes, _) = presence(&[Mode::Ok, Mode::SilentFirst(6)]).await;
+        let done = p.register().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        assert_eq!(nodes[1].registers(), 7, "resent until it answered on the 7th try");
+        assert!(registers(&nodes[1]).iter().all(|r| r.request_id == done.request_id));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!((nodes[0].registers(), nodes[1].registers()), (1, 7), "then no more resends");
+    }
+
+    #[tokio::test]
+    async fn no_node_answering_is_an_error_without_background_resends() {
+        let (p, nodes, _) = presence(&[Mode::SilentFirst(100), Mode::SilentFirst(100)]).await;
+        assert!(matches!(p.register().await, Err(PresenceError::NoNode(_))));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!((nodes[0].registers(), nodes[1].registers()), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn register_until_ok_resends_the_same_request_until_a_node_answers() {
+        let (p, nodes, _) = presence(&[Mode::SilentFirst(2)]).await;
+        let done = p.register_until_ok().await.unwrap();
+        let got = registers(&nodes[0]);
+        assert_eq!(got.len(), 3, "two silent tries, then OK");
+        assert!(got.iter().all(|r| r.request_id == done.request_id && r.epoch == done.epoch));
+    }
+
+    #[tokio::test]
+    async fn coming_back_from_a_disconnect_registers_again_with_a_new_epoch() {
+        let (p, nodes, faults) = presence(&[Mode::Ok, Mode::Ok]).await;
+        let first = p.register().await.unwrap();
+        let handled = Arc::new(Mutex::new(Vec::new()));
+        let h = handled.clone();
+        let watch = p.spawn_reconnect_watch(move |done| h.lock().unwrap().push(done.epoch));
+
+        faults.disconnect_for(Duration::from_millis(300));
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let epochs = handled.lock().unwrap().clone();
+        assert_eq!(epochs.len(), 1, "registered once after the reconnect");
+        assert!(epochs[0] > first.epoch, "with a new epoch");
+        for f in &nodes {
+            assert_eq!(registers(f).last().unwrap().epoch, epochs[0], "on every node");
+        }
+        watch.abort();
+    }
+
+    #[tokio::test]
+    async fn every_register_gets_a_higher_epoch_and_stops_the_old_retries() {
+        let (p, nodes, _) = presence(&[Mode::Ok, Mode::SilentFirst(100)]).await;
+        let first = p.register().await.unwrap();
+        let second = p.register().await.unwrap();
+        assert!(second.epoch > first.epoch);
+        assert_ne!(second.request_id, first.request_id);
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let got = registers(&nodes[1]);
+        assert!(got.iter().all(|r| r.epoch == first.epoch || r.epoch == second.epoch));
+        // The first Register's retries stop once the second one replaced it.
+        let old = got.iter().filter(|r| r.epoch == first.epoch).count();
+        assert!(old <= 2, "old retries stopped early, got {old}");
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_client_sends_nothing() {
+        let (p, nodes, faults) = presence(&[Mode::Ok]).await;
+        faults.disconnect();
+        assert_eq!(p.register().await.unwrap_err(), PresenceError::Disconnected);
+        assert_eq!(nodes[0].registers(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_register_is_not_retried() {
+        let (p, nodes, _) = presence(&[Mode::Invalid]).await;
+        assert!(matches!(p.register().await, Err(PresenceError::Invalid(_))));
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(nodes[0].registers(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_zone_move_registers_the_new_zone_with_a_new_epoch_on_every_node() {
+        let (p, nodes, _) = presence(&[Mode::Ok, Mode::Ok]).await;
+        let first = p.register().await.unwrap();
+        let moved = p.move_to(Zone::new(4, 1)).await.unwrap();
+        assert!(moved.epoch > first.epoch);
+        assert_eq!(p.zone(), Zone::new(4, 1));
+        tokio::time::sleep(Duration::from_millis(100)).await; // the slower node finishes
+        for f in &nodes {
+            let last = registers(f).last().unwrap().clone();
+            assert_eq!((last.epoch, last.zone), (moved.epoch, Some(pb::Zone { x: 4, y: 1 })));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_zone_move_while_disconnected_goes_out_on_the_next_register() {
+        let (p, nodes, faults) = presence(&[Mode::Ok]).await;
+        faults.disconnect();
+        assert_eq!(p.move_to(Zone::new(0, 4)).await.unwrap_err(), PresenceError::Disconnected);
+        assert_eq!(nodes[0].registers(), 0);
+        faults.reconnect();
+        p.register().await.unwrap();
+        assert_eq!(registers(&nodes[0])[0].zone, Some(pb::Zone { x: 0, y: 4 }));
+    }
+
+    #[tokio::test]
+    async fn offers_go_out_with_the_next_register() {
+        let (p, nodes, _) = presence(&[Mode::Ok]).await;
+        let offer = pb::Offer { resource_id: 7, owner: 10_001, quantity: 1, ..Default::default() };
+        p.set_offers(vec![offer.clone()]);
+        p.register().await.unwrap();
+        assert_eq!(registers(&nodes[0])[0].offers, vec![offer]);
+    }
+
+    // ---- Notes ----
+
+    #[tokio::test]
+    async fn notes_are_handled_once_before_register_returns_then_acked_on_every_node() {
+        // All three nodes hold the same two notes.
+        let states = (0..3).map(|_| Arc::new(FakeState::new(Mode::Ok).with_notes(&["n1", "n2"]))).collect();
+        let rec = Arc::new(Recorder::default());
+        let (p, nodes, _) = start(states, rec.clone()).await;
+        let done = p.register().await.unwrap();
+        // Notes first: handled (oldest first) by the time register returns.
+        assert_eq!(rec.handled(), vec!["n1", "n2"]);
+        let ids: Vec<&str> = done.notes.iter().map(|n| n.note_id.as_str()).collect();
+        assert_eq!(ids, vec!["n1", "n2"]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(rec.handled(), vec!["n1", "n2"], "the copies from the other two nodes are not handled again");
+        for f in &nodes {
+            assert_eq!(f.acked(), vec!["n1", "n2"], "acked once on every node");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_note_is_acked_only_after_its_handler_finished() {
+        let node = Arc::new(FakeState::new(Mode::Ok).with_notes(&["n1"]));
+        let rec = Arc::new(Recorder { delay: Duration::from_millis(100), watch: vec![node.clone()], ..Default::default() });
+        let (p, nodes, _) = start(vec![node], rec.clone()).await;
+        p.register().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Acks seen by the node when the handler started and when it finished: none.
+        assert_eq!(*rec.acks_while_handling.lock().unwrap(), vec![0, 0]);
+        assert_eq!(nodes[0].acked(), vec!["n1"], "acked after");
+    }
+
+    #[tokio::test]
+    async fn a_note_only_a_slower_node_has_still_arrives() {
+        // Node 1 answers first with no notes; node 2 (slower) is the only one with the note.
+        let states = vec![Arc::new(FakeState::new(Mode::Ok)), Arc::new(FakeState::new(Mode::Slow(100)).with_notes(&["late"]))];
+        let rec = Arc::new(Recorder::default());
+        let (p, nodes, _) = start(states, rec.clone()).await;
+        let done = p.register().await.unwrap();
+        assert!(done.notes.is_empty(), "the first reply had none");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(rec.handled(), vec!["late"], "handled when the slower reply came");
+        assert_eq!(nodes[1].acked(), vec!["late"]);
+    }
+
+    #[tokio::test]
+    async fn an_ack_reaches_a_node_that_was_silent() {
+        let mut slow_ack = FakeState::new(Mode::Ok).with_notes(&["n1"]);
+        slow_ack.ack_silent_first = 1;
+        let states = vec![Arc::new(FakeState::new(Mode::Ok).with_notes(&["n1"])), Arc::new(slow_ack)];
+        let (p, nodes, _) = start(states, Arc::new(Recorder::default())).await;
+        p.register().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let acks = nodes[1].acks.lock().unwrap().clone();
+        assert_eq!(acks.len(), 2, "silent once, resent, answered");
+        assert_eq!(acks[0].request_id, acks[1].request_id, "the very same ack");
+        assert_eq!(nodes[0].acks.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_note_delivered_again_is_acked_again_but_not_handled_again() {
+        // This node "loses" acks: it keeps handing out n1 (like a node that was muted during the ack).
+        let mut forgetful = FakeState::new(Mode::Ok).with_notes(&["n1"]);
+        forgetful.keep_acked = true;
+        let rec = Arc::new(Recorder::default());
+        let (p, nodes, _) = start(vec![Arc::new(forgetful)], rec.clone()).await;
+        p.register().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let again = p.register().await.unwrap();
+        assert!(again.notes.is_empty(), "not new");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(rec.handled(), vec!["n1"], "handled once");
+        assert_eq!(nodes[0].acked(), vec!["n1", "n1"], "acked again");
+    }
+
+    #[tokio::test]
+    async fn notes_waiting_during_a_disconnect_are_handled_before_normal_work_resumes() {
+        let states = vec![Arc::new(FakeState::new(Mode::Ok))];
+        let rec = Arc::new(Recorder::default());
+        let (p, nodes, faults) = start(states, rec.clone()).await;
+        p.register().await.unwrap();
+        let resumed = Arc::new(Mutex::new(Vec::new()));
+        let (r, rec2) = (resumed.clone(), rec.clone());
+        // "Normal work" records which notes were already handled when it resumed.
+        let watch = p.spawn_reconnect_watch(move |_| r.lock().unwrap().push(rec2.handled()));
+
+        faults.disconnect_for(Duration::from_millis(300));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        // Someone leaves a note while this client is away.
+        *nodes[0].notes.lock().unwrap() = vec![note("while-away")];
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(resumed.lock().unwrap().clone(), vec![vec!["while-away".to_string()]]);
+        assert_eq!(nodes[0].acked(), vec!["while-away"]);
+        watch.abort();
+    }
+
+    #[tokio::test]
+    async fn nothing_is_acked_while_disconnected() {
+        let states = vec![Arc::new(FakeState::new(Mode::Slow(100)).with_notes(&["n1"]))];
+        let rec = Arc::new(Recorder { delay: Duration::from_millis(200), ..Default::default() });
+        let (p, nodes, faults) = start(states, rec.clone()).await;
+        let reg = { let p = p.clone(); tokio::spawn(async move { p.register().await }) };
+        // Disconnect while the note is being handled: its ack must not go out.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        faults.disconnect();
+        reg.await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(rec.handled(), vec!["n1"]);
+        assert!(nodes[0].acked().is_empty());
+    }
+
+    // ---- Query ----
+
+    fn with_listing(mode: Mode, ids: &[u32]) -> Arc<FakeState> {
+        Arc::new(FakeState::new(mode).listing(ids))
+    }
+
+    #[tokio::test]
+    async fn a_query_goes_to_all_three_and_the_fastest_answer_is_used() {
+        let nodes = vec![with_listing(Mode::Slow(150), &[10_001]), with_listing(Mode::Ok, &[10_001, 10_002]), with_listing(Mode::Slow(150), &[10_001])];
+        let (p, nodes, _) = start(nodes, Arc::new(StandInNoteHandler)).await;
+        let found = p.query(pb::QueryRequest::default()).await.unwrap();
+        assert_eq!(found.answered_by, 2, "the fast node");
+        assert_eq!(found.registrations.len(), 2, "its answer");
+        assert!(found.took < Duration::from_millis(150), "did not wait for the slow ones: {:?}", found.took);
+        assert!(nodes.iter().all(|f| f.queries() == 1), "sent to every node once");
+    }
+
+    #[tokio::test]
+    async fn a_silent_node_costs_a_query_nothing() {
+        let nodes = vec![with_listing(Mode::SilentFirst(100), &[]), with_listing(Mode::Ok, &[10_001])];
+        let (p, _, _) = start(nodes, Arc::new(StandInNoteHandler)).await;
+        let found = p.query(pb::QueryRequest::default()).await.unwrap();
+        assert_eq!(found.answered_by, 2);
+        assert!(found.took < Duration::from_millis(150), "no timeout paid: {:?}", found.took);
+    }
+
+    #[tokio::test]
+    async fn a_query_with_no_node_answering_fails_after_one_timeout() {
+        let (p, _, _) = presence(&[Mode::SilentFirst(100), Mode::SilentFirst(100)]).await;
+        let started = Instant::now();
+        assert!(matches!(p.query(pb::QueryRequest::default()).await, Err(PresenceError::NoNode(_))));
+        assert!(started.elapsed() < Duration::from_millis(400), "one 200 ms timeout, in parallel");
+    }
+
+    #[tokio::test]
+    async fn an_invalid_query_and_a_disconnected_client() {
+        let (p, nodes, faults) = presence(&[Mode::Invalid]).await;
+        assert!(matches!(p.query(pb::QueryRequest::default()).await, Err(PresenceError::Invalid(_))));
+        faults.disconnect();
+        assert_eq!(p.query(pb::QueryRequest::default()).await.unwrap_err(), PresenceError::Disconnected);
+        assert_eq!(nodes[0].queries(), 1, "nothing sent while disconnected");
+    }
+
+    #[tokio::test]
+    async fn the_resolver_finds_endpoints_from_the_directory_and_never_panics() {
+        let nodes = vec![with_listing(Mode::Ok, &[10_001, 10_042])];
+        let (p, _, faults) = start(nodes, Arc::new(StandInNoteHandler)).await;
+        let resolver = DirectoryResolver::new();
+        assert_eq!(resolver.endpoint_of(10_042).await, None, "not connected to the directory yet");
+        resolver.set(p.clone());
+        assert_eq!(resolver.endpoint_of(10_042).await.as_deref(), Some("10.0.0.42:6000"));
+        assert_eq!(resolver.endpoint_of(10_077).await, None, "not registered");
+        assert_eq!(resolver.endpoint_of(5).await, None, "not a client id (a real node refuses it as invalid): None");
+        faults.disconnect();
+        assert_eq!(resolver.endpoint_of(10_042).await, None, "disconnected");
+    }
+
+    // ---- ReportSuspect, LeaveNote ----
+
+    #[tokio::test]
+    async fn suspect_reports_and_notes_go_to_every_node_in_the_background() {
+        let (p, nodes, faults) = presence(&[Mode::Ok, Mode::SilentFirst(0), Mode::Ok]).await;
+        p.report_suspect(10_077);
+        p.leave_note(pb::Note { note_id: "need-1".into(), to: 10_077, from: 10_001, ..Default::default() });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        for f in &nodes {
+            let s = f.suspects.lock().unwrap().clone();
+            assert_eq!(s.len(), 1);
+            assert_eq!((s[0].reporter, s[0].target), (10_001, 10_077));
+            assert_eq!(f.left_notes.lock().unwrap()[0].note.as_ref().unwrap().note_id, "need-1");
+        }
+        faults.disconnect();
+        p.report_suspect(10_078);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(nodes[0].suspects.lock().unwrap().len(), 1, "nothing sent while disconnected");
+    }
+
+    // ---- Call log ----
+
+    #[tokio::test]
+    async fn every_directory_call_to_every_node_is_logged_with_resends_marked() {
+        let (p, _, _) = presence(&[Mode::Ok, Mode::SilentFirst(1)]).await;
+        let log = Arc::new(PeerLog::in_memory());
+        p.set_log(log.clone());
+        let done = p.register().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await; // node 2: silent, then resent
+        p.query(pb::QueryRequest::default()).await.unwrap();
+        let rows = log.rows();
+        let reg: Vec<(u32, String, bool)> = rows
+            .iter()
+            .filter(|r| r.call == "Register")
+            .map(|r| (r.peer_client, r.result.clone(), r.repeat))
+            .collect();
+        assert!(reg.contains(&(1, "OK".into(), false)));
+        assert!(reg.contains(&(2, "SILENT".into(), false)));
+        assert!(reg.contains(&(2, "OK".into(), true)), "the resend, marked: {reg:?}");
+        assert!(rows.iter().filter(|r| r.call == "Register").all(|r| r.message_id == done.request_id), "same ID");
+        assert!(rows.iter().all(|r| r.direction == "cloud" && r.client_id == 10_001 && !r.peer_addr.is_empty()));
+        // A query keeps the fastest answer and cancels the rest, so only that call leaves a row.
+        let q: Vec<_> = rows.iter().filter(|r| r.call == "Query").collect();
+        assert_eq!(q.len(), 1);
+        assert_eq!((q[0].peer_client, q[0].result.as_str()), (1, "OK"));
+        assert!(!q[0].message_id.is_empty(), "a query gets its own ID in the log");
+    }
+}

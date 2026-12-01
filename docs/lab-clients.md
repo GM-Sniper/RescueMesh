@@ -64,8 +64,8 @@ With the 3 nodes running (any run ID), on client A, then B, then C:
 ./scripts/lab-client.sh A smoke 30 10         # B and C: change the letter
 ```
 The last line must say `30 ok`, `0 timeout`, `0 error`. Then reset the shared state (from any
-node PC: `curl -X DELETE http://127.0.0.1:8333/rescuemesh`) and restart the nodes before the
-first real run.
+node PC, in the repo folder: `echo "s3.bucket.delete -name rescuemesh" | ./weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888`; not `curl -X DELETE`, which SeaweedFS 4.56 refuses with 409
+for a non-empty bucket) and restart the nodes before the first real run.
 
 ---
 

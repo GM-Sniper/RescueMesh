@@ -273,6 +273,9 @@ async fn store_overlapping_sets_one_gets_r2_no_leak_1000_runs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+// NOTE(P4 -> P2): when too few resources are free, the losing request commits a short plan as
+// final and is never topped up. This matches DESIGN_LOG "P2 Fix 4", so it stays, but it needs a
+// line in the report's limitations. This test pins the behaviour.
 async fn store_overlapping_sets_without_spare_loser_gets_a_short_plan() {
     // Only R1..R3: after the winner takes two, one is free. P2 Fix 4 (DESIGN_LOG) makes the
     // planner return that one resource, and it is committed whole. Pins today's behaviour;

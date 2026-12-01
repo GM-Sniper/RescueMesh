@@ -46,6 +46,11 @@ mod f4_check;
 mod fake_s3;
 #[cfg(test)]
 mod s3_race_tests;
+// P1, Phase 2: Discovery/Presence directory: the rules and the in-memory store, its gRPC
+// service (served next to Node on the same port) and its CSV log.
+mod directory;
+mod directory_log;
+mod directory_service;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -55,9 +60,13 @@ use anyhow::Context;
 use clap::Parser;
 use common::NodeId;
 use common::config::{ClusterConfig, StateBackend};
+use common::pb::directory_server::DirectoryServer;
 use common::pb::node_server::NodeServer;
 use tracing_subscriber::EnvFilter;
 
+use crate::directory::{DirectoryRules, MemoryDirectoryStore};
+use crate::directory_log::DirectoryLog;
+use crate::directory_service::DirectoryService;
 use crate::election_log::ElectionLog;
 use crate::fault_log::FaultLog;
 use crate::peers::Peers;
@@ -209,11 +218,22 @@ async fn main() -> anyhow::Result<()> {
     node_metrics::spawn(state.clone(), format!("logs/node_metrics-node{}.csv", args.id))
         .context("cannot open the node_metrics log")?;
 
-    // 7. Open the doors: serve the Node service until Ctrl+C.
+    // P1, Phase 2: the Discovery/Presence directory. In-memory stand-in: each node keeps its own
+    // table, and clients send every state change to all 3 nodes (directory.rs). Same run_id in its
+    // CSV, so P6 can join it with the other logs.
+    let directory_log_path = format!("logs/directory-node{}.csv", args.id);
+    let directory_log = DirectoryLog::open(&directory_log_path, args.id, &run_id)
+        .with_context(|| format!("cannot open directory log {directory_log_path}"))?;
+    let directory_rules = DirectoryRules::new(Arc::new(MemoryDirectoryStore::new()), state.config.directory);
+    let directory = DirectoryService::new(state.clone(), Arc::new(directory_rules))
+        .with_log(Arc::new(directory_log));
+
+    // 7. Open the doors: serve the Node and Directory services on the same port until Ctrl+C.
     let planner_iterations = state.config.planner.iterations; // in the log, so every run says which node was loaded
     tracing::info!(id = args.id, %listen, peers = ?peer_ids, %run_id, fault_log = %log_path, planner_iterations, "node listening");
     tonic::transport::Server::builder()
         .add_service(NodeServer::new(NodeService::new(state)))
+        .add_service(DirectoryServer::new(directory))
         .add_optional_service(peer_sync.as_ref().map(|s| s.server())) // P4 peer-sync hook (D-08)
         .serve(listen)
         .await

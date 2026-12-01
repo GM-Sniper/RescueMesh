@@ -1,0 +1,26 @@
+# Step B (master failover) test overlay on top of deploy/seaweedfs-docker/docker-compose.yml.
+# Paths are relative to deploy/seaweedfs-docker/ (the first compose file's directory).
+#   MASTER_EXTRA="-electionTimeout=1s" docker compose -f deploy/seaweedfs-docker/docker-compose.yml \
+#       -f spike/seaweedfs/lab-topology/failover/failover.override.yml up -d
+# Only change to the cluster: pc.sh is the test copy (MASTER_EXTRA + hold files, see its header).
+x-pc-env: &pc-env
+  MASTER_EXTRA: ${MASTER_EXTRA:-}
+
+services:
+  pc1:
+    environment: *pc-env
+    volumes: ["../../spike/seaweedfs/lab-topology/failover/pc.sh:/pc.sh:ro", "pc1:/data"]
+  pc2:
+    environment: *pc-env
+    volumes: ["../../spike/seaweedfs/lab-topology/failover/pc.sh:/pc.sh:ro", "pc2:/data"]
+  pc3:
+    environment: *pc-env
+    volumes: ["../../spike/seaweedfs/lab-topology/failover/pc.sh:/pc.sh:ro", "pc3:/data"]
+  tools:
+    image: python:3.12-alpine
+    profiles: ["tools"]
+    networks: [lab]
+    working_dir: /w
+    volumes:
+      - "../../spike/seaweedfs/lab-topology/failover:/w"
+      - "/var/run/docker.sock:/var/run/docker.sock"
