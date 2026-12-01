@@ -11,8 +11,8 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use serde::Deserialize;
 
-use crate::NodeId;
-use crate::domain::Weights;
+use crate::domain::{Weights, Zone};
+use crate::{ClientId, NodeId};
 use crate::load::LoadConfig;
 
 /// The whole config file.
@@ -38,6 +38,9 @@ pub struct ClusterConfig {
     /// Where the shared state lives (P5, Step C). Optional; in-memory unless `backend = "s3"`.
     #[serde(default)]
     pub shared_state: SharedStateConfig,
+    /// Discovery/Presence service (P1, Phase 2). Optional; missing values use the Contract's defaults.
+    #[serde(default)]
+    pub directory: DirectoryConfig,
     /// Client-to-client calls (P5, Phase 2). Optional; missing values use the Contract defaults.
     #[serde(default)]
     pub peer: PeerSettings,
@@ -134,6 +137,75 @@ impl Faults {
             bail!("faults: need 0 < min_gap_ms <= max_gap_ms");
         }
         Ok(())
+    }
+}
+
+/// The `[directory]` table (P1, Phase 2): the Discovery/Presence service on the nodes.
+/// Defaults are the Phase 2 Contract's. Same values on all 3 nodes.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DirectoryConfig {
+    /// How long a registration stays valid after it is written (node's clock). A client
+    /// refreshes it by registering again. Contract default: 30 min, a safety net only.
+    pub registration_lease_ms: u64,
+    /// How long a note waits for its recipient (node's clock). Contract default: 120 s.
+    pub note_lifetime_ms: u64,
+    /// Most notes kept per recipient; past this the oldest is dropped. Contract default: 20.
+    pub notes_per_client: usize,
+    /// Client side: how long one directory call to one node may take before that node counts as
+    /// silent for this try. Contract contact timeout: 1 s.
+    pub call_timeout_ms: u64,
+    /// Client side: after a call that changes the directory succeeded on at least one node, each
+    /// node that did not answer gets it again in the background until it answers (or a newer
+    /// call replaces it, or the client is disconnected): no fixed count, so a mute of any length
+    /// is covered. This is the first wait; it doubles after each silent try.
+    pub retry_gap_ms: u64,
+    /// Client side: the longest wait between those resends, so a node that stays dead costs one
+    /// small call per this period. Default 30 s.
+    pub retry_gap_max_ms: u64,
+}
+
+impl Default for DirectoryConfig {
+    fn default() -> Self {
+        DirectoryConfig {
+            registration_lease_ms: 30 * 60 * 1_000,
+            note_lifetime_ms: 120_000,
+            notes_per_client: 20,
+            call_timeout_ms: 1_000,
+            retry_gap_ms: 2_000,
+            retry_gap_max_ms: 30_000,
+        }
+    }
+}
+
+impl DirectoryConfig {
+    fn check(&self) -> anyhow::Result<()> {
+        if self.registration_lease_ms == 0 || self.note_lifetime_ms == 0 {
+            bail!("directory: registration_lease_ms and note_lifetime_ms must be greater than 0");
+        }
+        if self.notes_per_client == 0 {
+            bail!("directory.notes_per_client must be at least 1");
+        }
+        if self.call_timeout_ms == 0 || self.retry_gap_ms == 0 {
+            bail!("directory: call_timeout_ms and retry_gap_ms must be greater than 0");
+        }
+        if self.retry_gap_max_ms < self.retry_gap_ms {
+            bail!("directory.retry_gap_max_ms must be at least retry_gap_ms");
+        }
+        Ok(())
+    }
+
+    /// The wait after `gap`: twice as long, but never more than `retry_gap_max_ms`.
+    pub fn next_retry_gap(&self, gap: Duration) -> Duration {
+        (gap * 2).min(Duration::from_millis(self.retry_gap_max_ms))
+    }
+
+    pub fn call_timeout(&self) -> Duration {
+        Duration::from_millis(self.call_timeout_ms)
+    }
+
+    pub fn retry_gap(&self) -> Duration {
+        Duration::from_millis(self.retry_gap_ms)
     }
 }
 
@@ -292,6 +364,7 @@ impl ClusterConfig {
 
         self.faults.check()?;
         self.shared_state.check()?;
+        self.directory.check()?;
         self.peer.check()?;
         Ok(())
     }
@@ -304,6 +377,111 @@ impl ClusterConfig {
     /// Every node except `me`.
     pub fn peers(&self, me: NodeId) -> impl Iterator<Item = &NodeEntry> {
         self.nodes.iter().filter(move |n| n.id != me)
+    }
+}
+
+/// Lowest client ID (Phase 2). Node IDs are small (1 to 3), so client IDs from here up never clash with them.
+pub const FIRST_CLIENT_ID: ClientId = 10_000;
+
+/// Who a client is (Phase 2, P1). Sent to the cloud in every Register.
+/// Each client has its own: read from a `[client]` table in its own file (`config/client.example.toml`),
+/// or built in code with `ClientIdentity::new` (the simulator runs many clients in one process).
+/// The cluster file (`nodes.toml`) stays the same on every machine and holds no client.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)] // a misspelt key fails at startup instead of being ignored
+pub struct ClientIdentity {
+    /// From `FIRST_CLIENT_ID` up, unique per client.
+    pub client_id: ClientId,
+    /// Free text, e.g. "hospital" or "fire station".
+    pub role: String,
+    /// Where the client is now, on the 5x5 grid. In the file: `zone = { x = 2, y = 3 }`.
+    pub zone: Zone,
+    /// "ip:port" of this client's Peer listener. Also published in the directory as the
+    /// endpoint other clients dial, so it must be a real address: not 0.0.0.0, not port 0.
+    pub listen_addr: String,
+}
+
+/// The client file: one `[client]` table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientFile {
+    client: ClientIdentity,
+}
+
+impl ClientIdentity {
+    /// Builds and checks an identity in code (the simulator's way).
+    pub fn new(
+        client_id: ClientId,
+        role: impl Into<String>,
+        zone: Zone,
+        listen_addr: impl Into<String>,
+    ) -> anyhow::Result<Self> {
+        let me = Self {
+            client_id,
+            role: role.into(),
+            zone,
+            listen_addr: listen_addr.into(),
+        };
+        me.check()?;
+        Ok(me)
+    }
+
+    /// Reads and checks a client file. A mistake fails here, at startup, with a clear message.
+    pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read client file {}", path.display()))?;
+        Self::parse(&text).with_context(|| format!("bad client file {}", path.display()))
+    }
+
+    /// Parses and checks client file text (separate from `load` so tests need no file).
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let file: ClientFile = toml::from_str(text)?;
+        file.client.check()?;
+        Ok(file.client)
+    }
+
+    /// The same checks for a file and for `new`.
+    pub fn check(&self) -> anyhow::Result<()> {
+        if self.client_id < FIRST_CLIENT_ID {
+            bail!(
+                "client_id {} is below {FIRST_CLIENT_ID}; client ids start at {FIRST_CLIENT_ID} so they never clash with node ids",
+                self.client_id
+            );
+        }
+        if self.role.trim().is_empty() {
+            bail!("client {}: role is empty", self.client_id);
+        }
+        if self.zone.x >= Zone::GRID || self.zone.y >= Zone::GRID {
+            bail!(
+                "client {}: zone ({}, {}) is off the grid; x and y must be 0 to {}",
+                self.client_id,
+                self.zone.x,
+                self.zone.y,
+                Zone::GRID - 1
+            );
+        }
+        let addr: SocketAddr = self.listen_addr.parse().with_context(|| {
+            format!(
+                "client {}: listen_addr {:?} is not ip:port",
+                self.client_id, self.listen_addr
+            )
+        })?;
+        if addr.ip().is_unspecified() {
+            bail!(
+                "client {}: listen_addr {} is published to other clients as the endpoint; use this machine's IP, not 0.0.0.0",
+                self.client_id,
+                self.listen_addr
+            );
+        }
+        if addr.port() == 0 {
+            bail!(
+                "client {}: listen_addr {} needs a real port, not 0, because other clients dial it",
+                self.client_id,
+                self.listen_addr
+            );
+        }
+        Ok(())
     }
 }
 
@@ -451,5 +629,91 @@ mod tests {
         assert!(ClusterConfig::parse(&bad_timing).is_err());
         let bad_load = format!("{THREE_NODES}\n[load]\nqueue_max = 0\n");
         assert!(ClusterConfig::parse(&bad_load).is_err());
+    }
+
+    #[test]
+    fn directory_uses_contract_defaults_and_is_checked() {
+        let cfg = ClusterConfig::parse(THREE_NODES).unwrap();
+        assert_eq!(cfg.directory.registration_lease_ms, 1_800_000);
+        assert_eq!(cfg.directory.note_lifetime_ms, 120_000);
+        assert_eq!(cfg.directory.notes_per_client, 20);
+        assert_eq!(cfg.directory.call_timeout(), Duration::from_secs(1));
+        assert_eq!(cfg.directory.retry_gap(), Duration::from_secs(2));
+        // 2 s, 4, 8, 16, then capped at 30 s.
+        let mut gap = cfg.directory.retry_gap();
+        let mut gaps = vec![gap];
+        for _ in 0..5 {
+            gap = cfg.directory.next_retry_gap(gap);
+            gaps.push(gap);
+        }
+        assert_eq!(gaps, [2, 4, 8, 16, 30, 30].map(Duration::from_secs));
+        let some = format!("{THREE_NODES}\n[directory]\nregistration_lease_ms = 30000\n");
+        let cfg = ClusterConfig::parse(&some).unwrap();
+        assert_eq!(cfg.directory.registration_lease_ms, 30_000);
+        assert_eq!(cfg.directory.notes_per_client, 20); // the others keep their defaults
+        for bad in [
+            "registration_lease_ms = 0",
+            "note_lifetime_ms = 0",
+            "notes_per_client = 0",
+            "call_timeout_ms = 0",
+            "retry_gap_ms = 0",
+            "retry_gap_ms = 5000\nretry_gap_max_ms = 1000",
+            "note_lifetime = 5",
+        ] {
+            let text = format!("{THREE_NODES}\n[directory]\n{bad}\n");
+            assert!(ClusterConfig::parse(&text).is_err(), "should refuse: {bad}");
+        }
+    }
+
+    const ONE_CLIENT: &str = r#"
+        [client]
+        client_id = 10001
+        role = "hospital"
+        zone = { x = 2, y = 3 }
+        listen_addr = "127.0.0.1:60001"
+    "#;
+
+    #[test]
+    fn client_file_is_read() {
+        let me = ClientIdentity::parse(ONE_CLIENT).unwrap();
+        assert_eq!(me.client_id, 10_001);
+        assert_eq!(me.role, "hospital");
+        assert_eq!(me.zone, Zone::new(2, 3));
+        assert_eq!(me.listen_addr, "127.0.0.1:60001");
+    }
+
+    #[test]
+    fn client_built_in_code_matches_the_file() {
+        let me = ClientIdentity::new(10_001, "hospital", Zone::new(2, 3), "127.0.0.1:60001").unwrap();
+        assert_eq!(me, ClientIdentity::parse(ONE_CLIENT).unwrap());
+        assert!(ClientIdentity::new(FIRST_CLIENT_ID, "x", Zone::new(0, 0), "10.0.0.5:60000").is_ok()); // the lowest id is allowed
+    }
+
+    #[test]
+    fn shipped_client_example_is_valid() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/client.example.toml");
+        ClientIdentity::load(path).unwrap();
+    }
+
+    #[test]
+    fn client_mistakes_are_refused() {
+        for (from, to) in [
+            ("client_id = 10001", "client_id = 9999"),      // below FIRST_CLIENT_ID
+            ("client_id = 10001", "client_id = 2"),         // a node's id
+            ("role = \"hospital\"", "role = \"  \""),       // empty role
+            ("x = 2", "x = 5"),                             // off the grid
+            ("y = 3", "y = 9"),                             // off the grid
+            ("127.0.0.1:60001", "localhost:60001"),         // not ip:port
+            ("127.0.0.1:60001", "0.0.0.0:60001"),           // nobody can dial 0.0.0.0
+            ("127.0.0.1:60001", "127.0.0.1:0"),             // nobody can dial port 0
+            ("client_id = 10001", "client-id = 10001"),     // misspelt key
+        ] {
+            let text = ONE_CLIENT.replace(from, to);
+            assert!(ClientIdentity::parse(&text).is_err(), "should refuse: {to}");
+        }
+        assert!(ClientIdentity::parse("").is_err(), "no [client] table");
+        // Zone::new wraps onto the grid (5 becomes 0), so build an off-grid zone directly
+        let off_grid = Zone { x: 2, y: 5 };
+        assert!(ClientIdentity::new(10_001, "hospital", off_grid, "127.0.0.1:60001").is_err());
     }
 }
