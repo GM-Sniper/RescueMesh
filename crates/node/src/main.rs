@@ -41,6 +41,7 @@ mod dispatch;
 mod directory;
 // P4, Phase 2: the directory on SeaweedFS (D-10), used when [shared_state] backend = "s3".
 mod s3_directory;
+mod cached_directory; // P4 (D-16): Query from a write-through cache, s3 backend only
 #[cfg(test)]
 mod fake_s3;
 mod directory_log;
@@ -170,7 +171,14 @@ async fn main() -> anyhow::Result<()> {
             .await
             .with_context(|| format!("cannot reach the shared state at {}/{}", backend.endpoint, backend.bucket))?;
         let s3 = Arc::new(s3);
-        directory_store = Arc::new(s3_directory::S3DirectoryStore::new(s3.clone()));
+        // P4 (D-16): Query is served from a write-through cache on this node; Register and
+        // ReportSuspect still swap on the store. Directory Queries answer Unavailable until the
+        // first load is done; a repair scan every directory_repair_ms fixes what the node missed.
+        let cached = Arc::new(cached_directory::CachedDirectoryStore::new(Arc::new(
+            s3_directory::S3DirectoryStore::new(s3.clone()),
+        )));
+        cached.spawn(std::time::Duration::from_millis(backend.directory_repair_ms));
+        directory_store = cached;
         // Every 5 s: give back resources still claimed by already-resolved incidents, and free
         // claims abandoned by a node that died before committing (the snapshot needs this).
         let sweeper = s3.clone();

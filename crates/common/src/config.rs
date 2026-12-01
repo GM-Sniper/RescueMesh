@@ -197,6 +197,9 @@ pub struct SharedStateConfig {
     pub lease_ms: u64,
     /// Per HTTP call, not per request.
     pub request_timeout_ms: u64,
+    /// P4 (D-16): how often each node re-reads the whole directory from the store to repair its
+    /// in-memory Query cache. A node's Query can lag the store by up to about this much.
+    pub directory_repair_ms: u64,
 }
 
 impl Default for SharedStateConfig {
@@ -208,6 +211,7 @@ impl Default for SharedStateConfig {
             lease_ms: 10_000,
             // Racing writers can wait ~1 s on the gateway's lock (measured Oct 31).
             request_timeout_ms: 2_500,
+            directory_repair_ms: 10_000,
         }
     }
 }
@@ -224,6 +228,9 @@ impl SharedStateConfig {
         }
         if self.request_timeout_ms == 0 {
             bail!("shared_state.request_timeout_ms must be greater than zero");
+        }
+        if self.directory_repair_ms == 0 {
+            bail!("shared_state.directory_repair_ms must be greater than zero");
         }
         // The commit gives up if half the lease passes before the record is written,
         // so the lease must comfortably exceed a few HTTP calls.

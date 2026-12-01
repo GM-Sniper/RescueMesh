@@ -1197,6 +1197,7 @@ mod tests {
             lease_ms,
             // A quarter of the lease (the config's minimum ratio), at most the 2.5 s default.
             request_timeout_ms: (lease_ms / 4).min(2_500),
+            directory_repair_ms: 10_000,
         }
     }
 

@@ -25,6 +25,7 @@ fn cfg(endpoint: &str, bucket: &str) -> SharedStateConfig {
         bucket: bucket.into(),
         lease_ms: 10_000,
         request_timeout_ms: 2_500,
+        directory_repair_ms: 10_000,
     }
 }
 
