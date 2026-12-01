@@ -1,0 +1,213 @@
+== 02:49:32 et1000-pc-cut-leader-1  MASTER_EXTRA='-electionTimeout=1s -heartbeatInterval=200ms'
+/usr/bin/weed master -ip=pc1 -port=9333 -mdir=/data/master -peers=pc1:9333,pc2:9333,pc3:9333 -defaultReplication=001 -volumeSizeLimitMB=256 -electionTimeout=3s -electionTimeout=1s -heartbeatInterval=200ms
+leader pc1:9333.19333; pc-cut on pc1
+{
+ "mode": "pc-cut",
+ "target": "leader",
+ "pc": "pc1",
+ "old_leader": "pc1:9333.19333",
+ "master_flags": "-electionTimeout=3s -electionTimeout=1s -heartbeatInterval=200ms",
+ "fail_at": 1796086214.256,
+ "fail_call_s": 0.833,
+ "live_gateways": [
+  "http://pc2:8333",
+  "http://pc3:8333"
+ ],
+ "live_masters": [
+  "http://pc2:9333",
+  "http://pc3:9333"
+ ],
+ "leader_changes": [
+  [
+   1.5,
+   "pc1:9333.19333",
+   "pc3:9333.19333"
+  ]
+ ],
+ "new_leader_self_s": 1.59,
+ "new_leader_agreed_s": 1.7,
+ "assign": {
+  "ops": 461,
+  "bad": 270,
+  "slowest_s": 30.0,
+  "statuses": {
+   "200": 191,
+   "502": 10,
+   "503": 154,
+   "406": 106
+  },
+  "recovered_s": 27.61,
+  "first_ok_end_s": 0.01
+ },
+ "write": {
+  "ops": 460,
+  "bad": 272,
+  "slowest_s": 29.74,
+  "statuses": {
+   "200": 460
+  },
+  "recovered_s": 27.85,
+  "first_ok_end_s": 0.04
+ },
+ "read": {
+  "ops": 186,
+  "bad": 25,
+  "slowest_s": 1.21,
+  "statuses": {
+   "200": 186
+  },
+  "recovered_s": 20.24,
+  "first_ok_end_s": 0.1
+ },
+ "load": {
+  "ops": 1268,
+  "bad": 54,
+  "slowest_s": 29.79,
+  "statuses": {
+   "200": 1268
+  },
+  "recovered_s": 30.27,
+  "first_ok_end_s": 0.01
+ },
+ "writes_started_first_2s": [
+  [
+   0.03,
+   0.0,
+   200
+  ],
+  [
+   0.05,
+   0.0,
+   200
+  ],
+  [
+   0.23,
+   0.0,
+   200
+  ],
+  [
+   0.25,
+   0.0,
+   200
+  ],
+  [
+   0.43,
+   0.0,
+   200
+  ],
+  [
+   0.45,
+   0.0,
+   200
+  ],
+  [
+   0.63,
+   29.65,
+   200
+  ],
+  [
+   0.65,
+   29.74,
+   200
+  ],
+  [
+   0.83,
+   29.45,
+   200
+  ],
+  [
+   0.85,
+   29.43,
+   200
+  ],
+  [
+   1.03,
+   29.25,
+   200
+  ],
+  [
+   1.05,
+   29.23,
+   200
+  ],
+  [
+   1.23,
+   29.15,
+   200
+  ],
+  [
+   1.25,
+   29.02,
+   200
+  ],
+  [
+   1.43,
+   28.95,
+   200
+  ],
+  [
+   1.45,
+   28.93,
+   200
+  ],
+  [
+   1.63,
+   28.64,
+   200
+  ],
+  [
+   1.65,
+   28.73,
+   200
+  ],
+  [
+   1.83,
+   28.45,
+   200
+  ],
+  [
+   1.85,
+   28.53,
+   200
+  ]
+ ]
+}
+-- pc1 master.log election lines
+I1201 00:49:33.962266 raft_server.go:253 current cluster leader: 
+I1201 00:49:33.962296 master_server.go:352 [pc1:9333.19333]  - is the leader.
+I1201 00:49:33.964204 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:34.967922 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:34.969330 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:34.970577 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:35.669639 masterclient.go:844 No existing leader found!
+I1201 00:49:35.669756 master_server.go:317 leader change event:  => pc1:9333.19333
+I1201 00:49:35.669784 master_server.go:320 [pc1:9333.19333] pc1:9333.19333 becomes leader.
+I1201 00:49:35.710275 cluster_commands.go:54 TopologyId generated and applied on leader: d4d783b3-4f75-4b5d-afdc-7cbb4c1b04b6
+I1201 00:49:35.974509 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc1:9333.19333"}
+-- pc2 master.log election lines
+I1201 00:49:34.034608 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:34.035751 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:35.037615 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:35.038508 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:35.039974 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:35.671330 master_server.go:317 leader change event:  => pc1:9333.19333
+I1201 00:49:35.671366 master_server.go:320 [pc2:9333.19333] pc1:9333.19333 becomes leader.
+I1201 00:49:36.042978 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc1:9333.19333"}
+I1201 00:50:15.797087 master_server.go:317 leader change event: pc1:9333.19333 => 
+I1201 00:50:15.806136 master_server.go:317 leader change event:  => pc3:9333.19333
+I1201 00:50:15.806153 master_server.go:320 [pc2:9333.19333] pc3:9333.19333 becomes leader.
+I1201 00:50:32.966503 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc3:9333.19333"}
+-- pc3 master.log election lines
+I1201 00:49:34.001368 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:34.002862 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:35.005147 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:35.006666 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:35.007659 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:49:35.671233 master_server.go:317 leader change event:  => pc1:9333.19333
+I1201 00:49:35.671269 master_server.go:320 [pc3:9333.19333] pc1:9333.19333 becomes leader.
+I1201 00:49:36.012828 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc1:9333.19333"}
+I1201 00:50:15.766295 master_server.go:317 leader change event: pc1:9333.19333 => 
+I1201 00:50:15.805826 master_server.go:317 leader change event:  => pc3:9333.19333
+I1201 00:50:15.805847 master_server.go:320 [pc3:9333.19333] pc3:9333.19333 becomes leader.
+I1201 00:50:32.976126 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc3:9333.19333"}
+== 02:51:14 done et1000-pc-cut-leader-1

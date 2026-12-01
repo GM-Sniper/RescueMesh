@@ -5,6 +5,8 @@
 // v3 (Tue Oct 27): removes LogEntry, ApplyPlan, Replicate* and FetchLog*: shared state moved to a DFS, nodes no longer replicate.
 // v4 (Sat Nov 21): Phase 2, as in the Phase 2 Contract. Directory service (cloud calls), Peer service
 //   (client to client), Resource gets owner and lease_duration_ms, Assignment gets created_at_ms and expires_at_ms.
+// v5 (Mon Nov 30): P4 peer-sync hook (D-08): new PeerSync service and its messages (end of file). Nothing existing changed.
+// v5.1 (Tue Dec 1): D-08c: SyncSince carries the copy's state and per-origin retirement floors. New fields only.
 // Rule: every state-changing message carries request_id.
 // Rule: never change or reuse a field number once it is merged.
 syntax = "proto3";
@@ -209,6 +211,13 @@ service Directory {
 
   // The client has handled these notes: delete them.
   rpc AckNotes(AckNotesRequest) returns (AckNotesReply);
+
+  // Presence (Contract, "Presence: heartbeat and lease"): a client says it is still here, every
+  // 10 s, to all three nodes. Not the node-to-node Heartbeat of Phase 1.
+  rpc Heartbeat(PresenceHeartbeat) returns (PresenceReply);
+
+  // A clean exit: every node removes the client's entry. A later Register brings it back.
+  rpc Deregister(DeregisterRequest) returns (DeregisterReply);
 }
 
 // A resource offer inside a registration. The directory shows that the offer exists and was
@@ -227,6 +236,7 @@ message Offer {
 message Suspect {
   uint32 reporter = 1;        // client that reported the silence
   uint64 reported_at_ms = 2;  // cloud node's clock when the report was written
+  uint64 reported_epoch = 3;  // P4 (D-04): the target's epoch the reporter saw; 0 = not given
 }
 
 // One directory entry, stored at directory/<client_id>.
@@ -254,6 +264,10 @@ message RegisterRequest {
 message RegisterReply {
   uint64 expires_in_ms = 1;     // how long this registration lasts (a duration, not a time: clocks differ between PCs)
   repeated Note notes = 2;      // every unexpired note for this client; handle these before anything else
+  // P4 (D-09): true = the request's epoch is lower than the stored one, so nothing was written;
+  // register again with stored_epoch + 1.
+  bool stale = 3;
+  uint64 stored_epoch = 4;      // the epoch stored for this client after this call
 }
 
 message QueryRequest {
@@ -272,6 +286,7 @@ message ReportSuspectRequest {
   string request_id = 1;
   uint32 reporter = 2;          // client that saw the silence
   uint32 target = 3;            // client that did not answer
+  uint64 epoch = 4;             // P4 (D-04): the target's epoch the reporter saw (from Query); 0 = flag the current entry
 }
 
 message ReportSuspectReply {}   // OK. Ignored by the node if the target registered after the report
@@ -315,6 +330,34 @@ message AckNotesRequest {
 }
 
 message AckNotesReply {}        // OK. Handled notes are deleted
+
+// A client's presence heartbeat. Each node sets the entry's expiry to its own receipt time plus
+// the registration lease (30 s), in memory only (never written to the storage).
+message PresenceHeartbeat {
+  uint32 client_id = 1;
+  uint64 epoch = 2;             // the epoch of the client's current registration
+  uint64 seq = 3;               // counts up per heartbeat; a lower one is a late copy
+}
+
+enum PresenceStatus {
+  PRESENCE_STATUS_UNSPECIFIED = 0;
+  PRESENCE_STATUS_OK = 1;       // the entry's expiry moved
+  PRESENCE_STATUS_IGNORED = 2;  // an older epoch or a seq not above the last one: a late copy, nothing changed
+  PRESENCE_STATUS_UNKNOWN = 3;  // no live entry for this epoch here (expired, deregistered, or this node missed the Register): register again
+}
+
+message PresenceReply {
+  PresenceStatus status = 1;
+  uint64 expires_in_ms = 2;     // OK: how long the entry lasts now (a duration: clocks differ between PCs)
+}
+
+message DeregisterRequest {
+  string request_id = 1;
+  uint32 client_id = 2;
+  uint64 epoch = 3;             // only removes this registration or an older one; a late Deregister cannot remove a newer one
+}
+
+message DeregisterReply {}      // OK. Repeating it is harmless
 
 // ---- Peer (client to client, owner of the schema: P1) ----
 // Every client runs a listener at its endpoint. After discovery these calls go directly to the
@@ -503,3 +546,206 @@ message ForwardMessage {
 }
 
 message ForwardAck {}           // OK
+
+// ---- DirectorySync (node to node, P4, D-19; new, for P1's review) ----
+// Anti-entropy between the cloud nodes' in-memory directory copies, plus a debug digest.
+// Served by every cloud node on the same port as Node and Directory. Clients never call it.
+// Rules: docs/p4-directory.md, "Presence rules" and "Rebuild and anti-entropy".
+service DirectorySync {
+  // Step 1: the caller's 256 bucket hashes; the reply names the buckets that differ.
+  rpc SyncDigest(SyncDigestRequest) returns (SyncDigestReply);
+
+  // Step 2: what this node holds in those buckets: (client_id, epoch, suspect, tombstone) each.
+  rpc SyncBuckets(SyncBucketsRequest) returns (SyncBucketsReply);
+
+  // Step 3: the full items for these clients (the caller takes them if they are higher).
+  rpc SyncFetch(SyncFetchRequest) returns (SyncFetchReply);
+
+  // Step 4: the caller's items that are higher than this node's (this node takes the higher).
+  rpc SyncPush(SyncPushRequest) returns (SyncPushReply);
+
+  // Debug (the lab): this node's digest, so the three copies can be compared.
+  rpc Digest(DigestRequest) returns (DigestReply);
+}
+
+message SyncDigestRequest {
+  uint32 from_node = 1;
+  repeated fixed64 bucket_hashes = 2;   // 256 values, bucket = client_id mod 256
+}
+
+message SyncDigestReply {
+  repeated uint32 differing = 1;        // bucket numbers whose hash differs
+}
+
+message SyncBucketsRequest {
+  repeated uint32 buckets = 1;
+}
+
+message EntrySummary {
+  uint32 client_id = 1;
+  uint64 epoch = 2;
+  bool suspect = 3;
+  bool tombstone = 4;                   // a deleted marker (after Deregister)
+}
+
+message SyncBucketsReply {
+  repeated EntrySummary entries = 1;
+}
+
+message SyncFetchRequest {
+  repeated uint32 client_ids = 1;
+}
+
+// One item: an entry (registration set) or a deleted marker (tombstone = true). The remaining
+// time is a duration (D-19a): the receiver adds its own clock. Expired items are never sent.
+message SyncItem {
+  uint32 client_id = 1;
+  Registration registration = 2;        // set for an entry; its expires_at_ms is not used
+  bool tombstone = 3;
+  uint64 tombstone_epoch = 4;           // for a marker
+  uint64 remaining_ms = 5;              // lease left (entry) or marker time left
+}
+
+message SyncFetchReply {
+  repeated SyncItem items = 1;
+}
+
+message SyncPushRequest {
+  uint32 from_node = 1;
+  repeated SyncItem items = 2;
+}
+
+message SyncPushReply {
+  uint32 taken = 1;                     // how many were higher than this node's and were taken
+}
+
+message DigestRequest {}
+
+message DigestReply {
+  uint32 node_id = 1;
+  fixed64 digest = 2;                   // one value for all 256 buckets: equal on all 3 = same copy
+  uint32 entries = 3;
+  uint32 tombstones = 4;
+  repeated fixed64 bucket_hashes = 5;   // 256 values, to see which buckets differ
+  bool ready = 6;                       // false while the node is still rebuilding
+}
+
+// ---- Assignments: read calls (P4, D-20, D-29) ----
+// Owners record lease changes with P1's Directory.UpdateAssignment (AssignmentUpdate, LeaseState,
+// above; D-29). Each node keeps the highest version per lease_id, in memory, backed up at
+// assignments/<lease_id>. It is a record, not a decision: the owner stays the authority, and the
+// cloud never judges expiry from these times. These two calls read it back. Served on the same
+// port as Node and Directory; muted like them.
+service Assignments {
+  // An owner reloading after a restart: the ACTIVE records it owns (AssignmentUpdate.owner).
+  rpc ActiveAssignments(ActiveAssignmentsRequest) returns (AssignmentRecords);
+
+  // The audit: every record held, every state.
+  rpc AuditAssignments(AuditAssignmentsRequest) returns (AssignmentRecords);
+}
+
+message ActiveAssignmentsRequest {
+  uint32 owner = 1;                     // the reloading owner's client_id
+}
+
+message AuditAssignmentsRequest {}
+
+message AssignmentRecords {
+  repeated AssignmentUpdate records = 1;  // sorted by lease_id
+}
+
+// =====================================================================
+// P4 peer-sync hook (D-08): peer copies of committed records, Bayou-style.
+// New service and new messages only; no existing field or message changed.
+// Served by every cloud node on the same port as Node (crates/node/src/peer_sync.rs).
+// The store stays the referee: a record is pushed only after the store said it committed.
+// =====================================================================
+
+service PeerSync {
+  // After a commit, the winner sends the numbered record to each peer. Fire-and-forget:
+  // the client's reply never waits for it. A receiver that sees a gap asks with SyncSince.
+  rpc PushRecords(PushRecordsRequest) returns (PushRecordsReply);
+
+  // "This is what I hold; send me what I lack." Used on rejoin (full vector), for gap
+  // repair (only_listed = true) and for background anti-entropy.
+  // Debug: only_listed = true with an empty `have` returns no records, only copy_hash.
+  rpc SyncSince(SyncSinceRequest) returns (SyncSinceReply);
+}
+
+// One entry of a version vector.
+message StreamPosition {
+  uint32 origin = 1;       // node that committed the records
+  uint64 incarnation = 2;  // which run of that node (claimed in the store at startup)
+  uint64 seq = 3;          // highest contiguous seq held (records start at 1); 0 = none
+}
+
+// A committed plan (`requests/<request_id>` in the store) with its incident.
+message CommittedPlan {
+  string request_id = 1;
+  Incident incident = 2;
+  Plan plan = 3;
+}
+
+// A resolve (`resolutions/<request_id>` in the store).
+message ResolvedIncident {
+  string request_id = 1;
+  uint64 incident_id = 2;
+}
+
+// One committed record with its number (origin, incarnation, seq).
+message SyncedRecord {
+  uint32 origin = 1;
+  uint64 incarnation = 2;
+  uint64 seq = 3;
+  oneof body {
+    CommittedPlan plan = 4;
+    ResolvedIncident resolution = 5;
+    // Next: directory entries (highest epoch wins) as field 6.
+  }
+}
+
+message PushRecordsRequest {
+  uint32 from_node = 1;
+  repeated SyncedRecord records = 2;  // in seq order per stream
+}
+
+message PushRecordsReply {
+  uint32 node_id = 1;
+}
+
+message SyncSinceRequest {
+  uint32 from_node = 1;
+  repeated StreamPosition have = 2;  // the caller's version vector
+  bool only_listed = 3;              // true: only the streams in `have` (gap repair); false: every stream
+  uint32 max_records = 4;            // 0 = the responder's default page size
+  repeated IncarnationFloor floors = 5;  // D-08c: streams the caller retired (send none of them)
+}
+
+message SyncSinceReply {
+  uint32 node_id = 1;
+  repeated SyncedRecord records = 2;  // what the caller lacks, in seq order per stream
+  repeated StreamPosition has = 3;    // the responder's vector, so the caller can push back what it lacks
+  bool more = 4;                      // page was full: ask again with the updated vector
+  string copy_hash = 5;               // hash over the responder's sorted records (the three must match)
+  uint64 copy_records = 6;            // records in the responder's copy
+  CopyState copy_state = 7;           // D-08c: is the responder's copy complete, or still being filled?
+  repeated IncarnationFloor floors = 8;  // D-08c: streams the responder retired
+  uint64 load_progress = 9;           // D-08c: while LOADING, keys listed + records read so far (a
+                                      // waiter keeps waiting only while this moves)
+}
+
+// D-08c: where a node's copy stands. A rejoining node syncs only from a READY copy.
+enum CopyState {
+  COPY_STATE_UNSPECIFIED = 0;  // a node without D-08c: treated as READY
+  COPY_STATE_STARTING = 1;     // rejoining: asking peers, or waiting for a lower-id loader
+  COPY_STATE_LOADING = 2;      // reading the store (no peer copy was ready); lower ids load first
+  COPY_STATE_READY = 3;        // complete: synced from a ready peer, or loaded and numbered
+}
+
+// D-08c: every stream (origin, incarnation) with incarnation < below is retired: closed (a later
+// incarnation of the origin exists) and held whole by every node. Retired streams leave the
+// vector; their records stay, and a node without this floor (e.g. just restarted) still gets them.
+message IncarnationFloor {
+  uint32 origin = 1;
+  uint64 below = 2;
+}

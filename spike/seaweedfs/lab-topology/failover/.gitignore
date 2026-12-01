@@ -1,0 +1,2 @@
+# Raw results are committed gzipped (*.json.gz); summarize.py reads them as they are.
+results/*.json
