@@ -1,0 +1,3 @@
+== 03:03:02 base-soak-netem-mild  MASTER_EXTRA=''
+/usr/bin/weed master -ip=pc1 -port=9333 -mdir=/data/master -peers=pc1:9333,pc2:9333,pc3:9333 -defaultReplication=001 -volumeSizeLimitMB=256 -electionTimeout=3s
+Error: Specified qdisc kind is unknown.

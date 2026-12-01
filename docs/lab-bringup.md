@@ -111,13 +111,22 @@ No reply means the PCs cannot see each other. Stop and ask the lab staff.
 
 ## Part 5: SeaweedFS, the shared state (each PC, then one check)
 
-**11. Download SeaweedFS 4.48** (each PC, inside the `RescueMesh` folder):
+> **SeaweedFS 4.56 is required. The upgrade from 4.48 is NECESSARY, not optional.**
+> 4.48 lets two writers both win a conditional write during a lock-ring change, i.e. when a PC
+> dies or rejoins (bug #12857, fixed in 4.55). Our commit path, D-13 decision records and
+> directory all rely on these writes.
+>
+> `scripts/lab-seaweedfs.sh` pins 4.56 (commit `604d39101`) and refuses to start any other
+> version. Evidence: [`p4-storage-investigation.md`](p4-storage-investigation.md). A PC that
+> still has 4.48: follow **Upgrading from 4.48** below first.
+
+**11. Download the pinned SeaweedFS** (each PC, inside the `RescueMesh` folder). The script
+downloads 4.56, checks the archive's SHA-256 and MD5 against the values pinned in the script,
+and refuses a mismatch:
 ```bash
-curl -sSLO https://github.com/seaweedfs/seaweedfs/releases/download/4.48/linux_amd64.tar.gz
-curl -sSLO https://github.com/seaweedfs/seaweedfs/releases/download/4.48/linux_amd64.tar.gz.md5
-md5sum linux_amd64.tar.gz; cat linux_amd64.tar.gz.md5      # the two hashes must match
-tar xzf linux_amd64.tar.gz && ./weed version                # must say 4.48
-env | grep AWS_                                             # must print NOTHING
+chmod +x scripts/lab-seaweedfs.sh
+./scripts/lab-seaweedfs.sh download       # ends with: weed 4.56 (604d39101): OK, pinned version
+env | grep AWS_                           # must print NOTHING
 ```
 If `env | grep AWS_` prints anything, run `unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN`.
 With those set, SeaweedFS turns on S3 auth and every node call gets HTTP 403.
@@ -132,11 +141,21 @@ WEED_BIN=./weed ./scripts/lab-seaweedfs.sh start <THIS-PC-IP> $IP1,$IP2,$IP3
 The script starts 4 parts on this PC: a master, a volume server, a filer and the S3 gateway.
 Every file is kept on 2 PCs. Data and logs go to `~/rescuemesh-seaweed`.
 
-**13. Check it on each PC.** You want all 4 parts `running`, then `200`:
+**13. Check it on each PC.** You want the pinned version, all 4 parts `running`, then `200`:
 ```bash
+./scripts/lab-seaweedfs.sh version        # weed 4.56 (604d39101): OK, pinned version
 ./scripts/lab-seaweedfs.sh status
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8333/
 ```
+**Check the version that is actually running**, not only the binary on disk. A process started
+before an upgrade keeps running the old code. From any PC, for all 3 PCs:
+```bash
+for ip in $IP1 $IP2 $IP3; do echo "$ip: $(curl -s http://$ip:9333/dir/status | grep -o '"Version":"[^"]*"')"; done
+# every line must say:  "Version":"30GB 4.56 604d39101"
+```
+That is each PC's master. Its volume servers report the same in
+`curl -s http://127.0.0.1:9333/vol/status | grep -o '"Version":"[^"]*"'`. A PC that shows any
+other version is not upgraded: follow **Upgrading from 4.48** on that PC.
 
 | You see | Fix |
 |---|---|
@@ -153,10 +172,16 @@ Only **check 5 (S3 gateway)** matters: it must show exactly one winner in every 
 checks on the plain filer API are *expected* to show more than one winner (P4's spike
 finding, and the reason the nodes use the S3 gateway). Keep `results-lab.json` for the report.
 
-Then the shared-state tests against a real gateway (should end with `7 passed`):
+Then the shared-state tests against a real gateway:
 ```bash
 RESCUEMESH_S3=http://$IP1:8333 cargo test --release -p node s3_store -- --ignored --test-threads=1
 ```
+**Expected: 12 tests, 11 passed, 1 failed** (checked against 4.56 in Docker on Nov 30). The known
+failure is `commit_race_exactly_one_committed_100_times` (`round 0: [Pending, Pending, Pending]`).
+That test commits an empty plan, which since the pending-queue change (`7fdb9b1`, Nov 20) is
+queued (`Pending`) instead of committed, on any SeaweedFS version. The test is stale, not the
+store; fixed in the D-13 PR (once that is merged, expect 12 passed). Any *other* failure is real:
+stop and tell P4.
 
 ---
 
@@ -211,12 +236,38 @@ ways between every pair of PCs.
 
 ---
 
+## Upgrading from 4.48 (all 3 PCs, about 10 min)
+
+**Necessary, not optional.** 4.48 lets two writers both win a conditional write during a
+lock-ring change, i.e. when a PC dies or rejoins (bug #12857, fixed in 4.55). Our commit path,
+D-13 decision records and directory all rely on these writes.
+
+**Wipe the old data directories: yes, on all 3 PCs.**
+- **Old data is not worth keeping.** Everything in `~/rescuemesh-seaweed` is test data.
+- **The in-place upgrade is untested.** We did not test 4.56 starting on 4.48's data directories, and 4.56 changes how the filer stores its metadata log (#13102).
+- **Mixed versions are untested too.** So all 3 PCs go down and come back together.
+- **Never wipe only one PC while the others run.** Its empty filer would re-import the others' copy and bring deleted claims back (see `scripts/lab-seaweedfs.sh`).
+
+Do every step on **each** PC before moving to the next step:
+
+- [ ] **1. Stop the node** on this PC (Ctrl+C in its terminal).
+- [ ] **2. Stop the SeaweedFS stack and wipe it:** `./scripts/lab-seaweedfs.sh wipe`. This stops master, volume, filer and gateway, then deletes `~/rescuemesh-seaweed`. Check that `./scripts/lab-seaweedfs.sh status` shows 4 × `NOT running`.
+- [ ] **3. Get the script that pins the version:** `git pull`. Then `grep '^SEAWEEDFS_VERSION' scripts/lab-seaweedfs.sh` must show `SEAWEEDFS_VERSION=4.56`.
+- [ ] **4. Download the pinned binary and verify the checksum:** `./scripts/lab-seaweedfs.sh download`. It prints `OK` twice (SHA-256, then MD5) and ends with `weed 4.56 (604d39101): OK, pinned version`. A `MISMATCH` means the download is not used: retry, and if it repeats, stop and tell P4.
+- [ ] **5. Restart with the same flags**, on all 3 PCs within about 8 s of each other (as in step 12): `./scripts/lab-seaweedfs.sh start <THIS-PC-IP> $IP1,$IP2,$IP3`. The flags are in the script, so they are the same as before. The script refuses to start if the binary is not 4.56.
+- [ ] **6. Check the version that is running:** `./scripts/lab-seaweedfs.sh version`, then the loop in step 13. All 3 PCs must show `"Version":"30GB 4.56 604d39101"`.
+- [ ] **7. Start the node again** (step 16). The first node to connect creates the `rescuemesh` bucket and writes the starting resources again.
+
 ## Between runs
 
-**Reset the shared state**, from any one PC, then restart the 3 nodes with the new run ID:
+**Reset the shared state**, from any one PC (in the repo folder, where `./weed` is), then restart
+the 3 nodes with the new run ID:
 ```bash
-curl -X DELETE http://127.0.0.1:8333/rescuemesh
+echo "s3.bucket.delete -name rescuemesh" | ./weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888
 ```
+This deletes the bucket with everything in it; the first node to connect creates it again.
+Do not use `curl -X DELETE http://127.0.0.1:8333/rescuemesh`: SeaweedFS 4.56 refuses to delete
+a bucket that is not empty (HTTP 409), so nothing is reset.
 Never use a new bucket name per run instead: SeaweedFS gives every bucket its own storage
 volumes and runs out after a handful (HTTP 500, "No writable volumes").
 
