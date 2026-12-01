@@ -249,30 +249,51 @@ fn check(u: &pb::AssignmentUpdate) -> Result<(), Status> {
 
 pub struct AssignmentService {
     store: Arc<AssignmentStore>,
+    /// The node's mute (Dec 1): a muted node holds the call until the mute ends, then drops it.
+    state: Option<Arc<crate::state::NodeState>>,
 }
 
 impl AssignmentService {
     pub fn new(store: Arc<AssignmentStore>) -> Self {
-        AssignmentService { store }
+        AssignmentService { store, state: None }
+    }
+
+    pub fn with_mute(mut self, state: Arc<crate::state::NodeState>) -> Self {
+        self.state = Some(state);
+        self
+    }
+
+    async fn gate(&self) -> Result<(), Status> {
+        match &self.state {
+            Some(st) if st.is_muted() => {
+                st.wait_while_muted().await;
+                Err(Status::unavailable("dropped: node was muted"))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
 #[tonic::async_trait]
 impl pb::assignments_server::Assignments for AssignmentService {
     async fn record_assignment(&self, r: Request<pb::AssignmentUpdate>) -> Result<Response<pb::AssignmentUpdateReply>, Status> {
+        self.gate().await?;
         self.store.check_ready()?;
         let u = r.into_inner();
         check(&u)?;
         let (taken, stored_version) = self.store.record(u);
+        self.gate().await?; // muted meanwhile: the reply never leaves
         Ok(Response::new(pb::AssignmentUpdateReply { taken, stored_version }))
     }
 
     async fn active_assignments(&self, r: Request<pb::ActiveAssignmentsRequest>) -> Result<Response<pb::AssignmentRecords>, Status> {
+        self.gate().await?;
         self.store.check_ready()?;
         Ok(Response::new(pb::AssignmentRecords { records: self.store.active(&r.into_inner().resource_ids) }))
     }
 
     async fn audit_assignments(&self, _r: Request<pb::AuditAssignmentsRequest>) -> Result<Response<pb::AssignmentRecords>, Status> {
+        self.gate().await?;
         self.store.check_ready()?;
         Ok(Response::new(pb::AssignmentRecords { records: self.store.audit() }))
     }

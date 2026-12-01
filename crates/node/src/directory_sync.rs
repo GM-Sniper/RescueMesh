@@ -30,6 +30,7 @@ use tonic::{Request, Response, Status};
 
 use crate::directory_service::now_ms;
 use crate::memory_first::{BUCKETS, MemoryFirstStore, Summary, SyncItem, combine};
+use crate::state::NodeState;
 
 /// Per call in a round.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -70,15 +71,35 @@ fn from_pb(item: pb::SyncItem) -> Option<SyncItem> {
 pub struct SyncService {
     store: Arc<MemoryFirstStore>,
     node_id: NodeId,
+    /// The node's mute (Dec 1: the mute stands in for a network cut, and a cut node cannot sync).
+    state: Option<Arc<NodeState>>,
 }
 
 impl SyncService {
     pub fn new(store: Arc<MemoryFirstStore>, node_id: NodeId) -> Self {
-        SyncService { store, node_id }
+        SyncService { store, node_id, state: None }
+    }
+
+    /// Gates every call on the node's mute, like the Node and Directory services.
+    pub fn with_mute(mut self, state: Arc<NodeState>) -> Self {
+        self.state = Some(state);
+        self
+    }
+
+    /// Muted = hold the call until the mute ends, then drop it (as the Directory service does).
+    async fn gate(&self) -> Result<(), Status> {
+        match &self.state {
+            Some(st) if st.is_muted() => {
+                st.wait_while_muted().await;
+                Err(Status::unavailable("dropped: node was muted"))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// A node still rebuilding does not take part (its copy is not complete yet).
-    fn ready(&self) -> Result<(), Status> {
+    async fn ready(&self) -> Result<(), Status> {
+        self.gate().await?;
         if self.store.is_ready() { Ok(()) } else { Err(Status::unavailable("still rebuilding")) }
     }
 }
@@ -86,36 +107,40 @@ impl SyncService {
 #[tonic::async_trait]
 impl pb::directory_sync_server::DirectorySync for SyncService {
     async fn sync_digest(&self, r: Request<pb::SyncDigestRequest>) -> Result<Response<pb::SyncDigestReply>, Status> {
-        self.ready()?;
+        self.ready().await?;
         let differing = self.store.differing(&r.into_inner().bucket_hashes);
+        self.gate().await?; // muted meanwhile: the reply never leaves
         Ok(Response::new(pb::SyncDigestReply { differing }))
     }
 
     async fn sync_buckets(&self, r: Request<pb::SyncBucketsRequest>) -> Result<Response<pb::SyncBucketsReply>, Status> {
-        self.ready()?;
+        self.ready().await?;
         let entries = self
             .store
             .summaries(&r.into_inner().buckets)
             .into_iter()
             .map(|s| pb::EntrySummary { client_id: s.client_id, epoch: s.epoch, suspect: s.suspect, tombstone: s.tombstone })
             .collect();
+        self.gate().await?;
         Ok(Response::new(pb::SyncBucketsReply { entries }))
     }
 
     async fn sync_fetch(&self, r: Request<pb::SyncFetchRequest>) -> Result<Response<pb::SyncFetchReply>, Status> {
-        self.ready()?;
+        self.ready().await?;
         let items = self.store.export(&r.into_inner().client_ids, now_ms()).into_iter().map(to_pb).collect();
+        self.gate().await?;
         Ok(Response::new(pb::SyncFetchReply { items }))
     }
 
     async fn sync_push(&self, r: Request<pb::SyncPushRequest>) -> Result<Response<pb::SyncPushReply>, Status> {
-        self.ready()?;
+        self.ready().await?;
         let items: Vec<SyncItem> = r.into_inner().items.into_iter().filter_map(from_pb).collect();
         let taken = self.store.apply(items, now_ms()) as u32;
         Ok(Response::new(pb::SyncPushReply { taken }))
     }
 
     async fn digest(&self, _r: Request<pb::DigestRequest>) -> Result<Response<pb::DigestReply>, Status> {
+        self.gate().await?;
         let (buckets, entries, tombs) = self.store.digest();
         Ok(Response::new(pb::DigestReply {
             node_id: self.node_id,
@@ -146,6 +171,8 @@ pub struct Syncer {
     store: Arc<MemoryFirstStore>,
     node_id: NodeId,
     peers: Vec<(NodeId, DirectorySyncClient<Channel>)>,
+    /// The node's mute: a muted (cut-off) node starts no round and stops one under way.
+    state: Option<Arc<NodeState>>,
 }
 
 impl Syncer {
@@ -156,7 +183,19 @@ impl Syncer {
             let ch = Channel::from_shared(format!("http://{addr}"))?.connect_timeout(CALL_TIMEOUT).connect_lazy();
             out.push((*id, DirectorySyncClient::new(ch)));
         }
-        Ok(Syncer { store, node_id, peers: out })
+        Ok(Syncer { store, node_id, peers: out, state: None })
+    }
+
+    pub fn with_mute(mut self, state: Arc<NodeState>) -> Self {
+        self.state = Some(state);
+        self
+    }
+
+    fn muted(&self) -> Result<(), String> {
+        match &self.state {
+            Some(st) if st.is_muted() => Err("this node is muted".into()),
+            _ => Ok(()),
+        }
     }
 
     fn client(&self, peer: NodeId) -> Option<DirectorySyncClient<Channel>> {
@@ -164,6 +203,7 @@ impl Syncer {
     }
 
     async fn ask_digest(&self, mut c: DirectorySyncClient<Channel>) -> Result<Vec<u32>, String> {
+        self.muted()?;
         let hashes = self.store.digest().0;
         let req = pb::SyncDigestRequest { from_node: self.node_id, bucket_hashes: hashes };
         match tokio::time::timeout(CALL_TIMEOUT, c.sync_digest(req)).await {
@@ -180,6 +220,7 @@ impl Syncer {
             stats.took = started.elapsed();
             return Ok(stats);
         }
+        self.muted()?;
         let mut c = self.client(peer).ok_or("unknown peer")?;
         let call = |e: Status| format!("{}: {}", e.code(), e.message());
         let theirs = tokio::time::timeout(CALL_TIMEOUT, c.sync_buckets(pb::SyncBucketsRequest { buckets: differing.clone() }))
@@ -208,6 +249,7 @@ impl Syncer {
             }
         }
         if !want.is_empty() {
+            self.muted()?;
             let items = tokio::time::timeout(CALL_TIMEOUT, c.sync_fetch(pb::SyncFetchRequest { client_ids: want }))
                 .await
                 .map_err(|_| "SyncFetch: no answer in 2 s".to_string())?
@@ -217,6 +259,7 @@ impl Syncer {
             stats.pulled = self.store.apply(items.into_iter().filter_map(from_pb).collect(), now_ms());
         }
         if !give.is_empty() {
+            self.muted()?;
             let items: Vec<pb::SyncItem> = self.store.export(&give, now_ms()).into_iter().map(to_pb).collect();
             if !items.is_empty() {
                 let taken = tokio::time::timeout(
@@ -253,7 +296,7 @@ impl Syncer {
             let store = self.store.clone();
             let node_id = self.node_id;
             asks.spawn(async move {
-                let me = Syncer { store, node_id, peers: Vec::new() };
+                let me = Syncer { store, node_id, peers: Vec::new(), state: None };
                 (id, me.ask_digest(c).await)
             });
         }
@@ -287,6 +330,9 @@ impl Syncer {
             tick.tick().await; // the start-up round just ran
             loop {
                 tick.tick().await;
+                if self.muted().is_err() {
+                    continue; // cut off: no round
+                }
                 let live = alive();
                 if live.is_empty() {
                     continue;

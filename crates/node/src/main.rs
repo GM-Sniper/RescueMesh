@@ -237,7 +237,7 @@ async fn main() -> anyhow::Result<()> {
         .filter(|n| n.id != args.id)
         .map(|n| (n.id, n.addr.clone()))
         .collect();
-    let syncer = Arc::new(directory_sync::Syncer::new(memory_first.clone(), args.id, &sync_peers)?);
+    let syncer = Arc::new(directory_sync::Syncer::new(memory_first.clone(), args.id, &sync_peers)?.with_mute(state.clone()));
     {
         // D-19: rebuild before answering: the storage copy (one lease from now), then one round
         // with the first peer that answers within 2 s. Until then every directory call answers
@@ -284,13 +284,13 @@ async fn main() -> anyhow::Result<()> {
     let planner_iterations = state.config.planner.iterations; // in the log, so every run says which node was loaded
     tracing::info!(id = args.id, %listen, peers = ?peer_ids, %run_id, fault_log = %log_path, planner_iterations, "node listening");
     tonic::transport::Server::builder()
-        .add_service(NodeServer::new(NodeService::new(state)))
+        .add_service(NodeServer::new(NodeService::new(state.clone())))
         .add_service(DirectoryServer::new(directory))
         .add_service(common::pb::directory_sync_server::DirectorySyncServer::new(
-            directory_sync::SyncService::new(memory_first.clone(), args.id),
+            directory_sync::SyncService::new(memory_first.clone(), args.id).with_mute(state.clone()),
         ))
         .add_service(common::pb::assignments_server::AssignmentsServer::new(
-            assignments::AssignmentService::new(assignment_store),
+            assignments::AssignmentService::new(assignment_store).with_mute(state.clone()),
         ))
         .serve(listen)
         .await
