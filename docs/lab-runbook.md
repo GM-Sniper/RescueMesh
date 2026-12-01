@@ -45,7 +45,7 @@ Every script repeats its test 3 times by default (`--repeats`). It writes raw ro
    - It is its own cargo workspace: building it changes nothing in the repo's `Cargo.toml` or `Cargo.lock`.
    - `--features d23` asks each node for its own digest (`DirectorySync.Digest`). Without the feature, or when a node answers Unimplemented, dirtool hashes that node's Query answer instead.
    - Every digest poll records which source it used.
-5. **Open ports** to the client PCs: 8333 (gateways), 9333 (masters, for the Raft leader), 50051 (nodes), 7701 and 7702 on the client PCs (N1 and max-clients agents).
+5. **Open ports** to the client PCs: 8333 (gateways), 9333 (masters, for the Raft leader), 9327 (gateway metrics, Max clients), 50051 (nodes), 7701 and 7702 on the client PCs (N1 and max-clients agents).
 
 ## 2. On the day
 
@@ -242,7 +242,7 @@ python3 scripts/lab/max_clients.py --layout split [--steps 1000,2000,5000,10000]
   - Query p50/p95/p99;
   - heartbeat errors;
   - each node's entry count;
-  - S3 requests/s (only if `metrics` URLs are set in the config: the gateways must run with `-metricsPort`, which `lab-seaweedfs.sh` does not set);
+  - S3 requests/s, the sum of `SeaweedFS_s3_request_total` over the 3 gateways from the `metrics` URLs in the config (port 9327: `lab-seaweedfs.sh` starts the gateways with `-metricsPort=9327`; empty if a URL is missing or does not answer);
   - the load PCs' CPU % (Linux);
   - the max per repeat and the reason the last step failed.
 

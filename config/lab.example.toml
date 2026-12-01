@@ -23,12 +23,10 @@ weed_bin = "./weed"                    # WEED_BIN of scripts/lab-seaweedfs.sh, r
 gateway = "http://REPLACE-ME:8333"     # this PC's S3 gateway
 master = "http://REPLACE-ME:9333"      # this PC's SeaweedFS master (Raft leader lookup)
 node_grpc = "REPLACE-ME:50051"         # this PC's RescueMesh node (Directory gRPC)
+metrics = "http://REPLACE-ME:9327/metrics"   # gateway metrics (-metricsPort in lab-seaweedfs.sh); max_clients.py
 node_id = 1
 # How the Rebuild test hard-kills and restarts this PC's node (run in repo, over SSH or by you).
 # The [n] keeps pkill from matching the shell that runs it.
-# Optional, max_clients.py only: this PC's SeaweedFS S3 metrics (Prometheus text), for S3 requests/s.
-# Only if the gateway was started with -metricsPort (scripts/lab-seaweedfs.sh does not set it).
-# metrics = "http://<IP>:9327/metrics"
 node_kill = "pkill -KILL -f '[t]arget/release/node --id 1 '"
 node_start = "mkdir -p logs && nohup ./target/release/node --id 1 --config config/nodes.lab.toml >logs/node1.out 2>&1 </dev/null &"
 
@@ -45,6 +43,7 @@ weed_bin = "./weed"
 gateway = "http://REPLACE-ME:8333"
 master = "http://REPLACE-ME:9333"
 node_grpc = "REPLACE-ME:50051"
+metrics = "http://REPLACE-ME:9327/metrics"
 node_id = 2
 node_kill = "pkill -KILL -f '[t]arget/release/node --id 2 '"
 node_start = "mkdir -p logs && nohup ./target/release/node --id 2 --config config/nodes.lab.toml >logs/node2.out 2>&1 </dev/null &"
@@ -62,6 +61,7 @@ weed_bin = "./weed"
 gateway = "http://REPLACE-ME:8333"
 master = "http://REPLACE-ME:9333"
 node_grpc = "REPLACE-ME:50051"
+metrics = "http://REPLACE-ME:9327/metrics"
 node_id = 3
 node_kill = "pkill -KILL -f '[t]arget/release/node --id 3 '"
 node_start = "mkdir -p logs && nohup ./target/release/node --id 3 --config config/nodes.lab.toml >logs/node3.out 2>&1 </dev/null &"
