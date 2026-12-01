@@ -44,6 +44,7 @@ mod s3_directory;
 // P4 (D-17..D-19): the memory-first directory (both backends), its sync and the assignments.
 mod memory_first;
 mod directory_sync;
+mod assignments;
 #[cfg(test)]
 mod fake_s3;
 mod directory_log;
@@ -165,6 +166,7 @@ async fn main() -> anyhow::Result<()> {
     // The directory's storage: P1's in-memory stand-in, or one shared table on SeaweedFS.
     // P4 (D-17): the directory is memory-first on every backend; with s3 the storage is its backup.
     let mut directory_backup: Option<Arc<s3_directory::S3DirectoryStore>> = None;
+    let mut assignment_backup: Option<Arc<s3_store::S3Store>> = None; // P4 (D-20)
     let mut node_state = NodeState::new(args.id, config, peers)
         .with_fault_log(fault_log)
         .with_election_log(election_log)
@@ -175,6 +177,7 @@ async fn main() -> anyhow::Result<()> {
             .with_context(|| format!("cannot reach the shared state at {}/{}", backend.endpoint, backend.bucket))?;
         let s3 = Arc::new(s3);
         directory_backup = Some(Arc::new(s3_directory::S3DirectoryStore::new(s3.clone())));
+        assignment_backup = Some(s3.clone());
         // Every 5 s: give back resources still claimed by already-resolved incidents, and free
         // claims abandoned by a node that died before committing (the snapshot needs this).
         let sweeper = s3.clone();
@@ -258,6 +261,19 @@ async fn main() -> anyhow::Result<()> {
         });
     }
     let directory_store: Arc<dyn DirectoryStore> = memory_first.clone();
+    // P4 (D-20): lease records from the owners; the storage copy is loaded before answering.
+    let assignment_store = Arc::new(assignments::AssignmentStore::new(assignment_backup));
+    assignment_store.spawn_backup();
+    {
+        let store = assignment_store.clone();
+        tokio::spawn(async move {
+            match store.load_backup().await {
+                Ok(n) => tracing::info!(records = n, "assignments: loaded the storage copy"),
+                Err(e) => tracing::warn!(%e, "assignments: storage not reachable at start; owners' next updates refill it"),
+            }
+            store.set_ready();
+        });
+    }
     let directory_rules = DirectoryRules::new(directory_store, state.config.directory);
     let directory = DirectoryService::new(state.clone(), Arc::new(directory_rules))
         .with_log(Arc::new(directory_log));
@@ -270,6 +286,9 @@ async fn main() -> anyhow::Result<()> {
         .add_service(DirectoryServer::new(directory))
         .add_service(common::pb::directory_sync_server::DirectorySyncServer::new(
             directory_sync::SyncService::new(memory_first.clone(), args.id),
+        ))
+        .add_service(common::pb::assignments_server::AssignmentsServer::new(
+            assignments::AssignmentService::new(assignment_store),
         ))
         .serve(listen)
         .await

@@ -564,3 +564,58 @@ message DigestReply {
   repeated fixed64 bucket_hashes = 5;   // 256 values, to see which buckets differ
   bool ready = 6;                       // false while the node is still rebuilding
 }
+
+// ---- Assignments (owner to cloud, P4, D-20; new, for P1's review) ----
+// Contract, "The lease": after every grant, renewal, release or expiry, the resource owner sends
+// an AssignmentUpdate to all three cloud nodes in the background. Each node keeps the highest
+// version per lease_id. It is a record, not a decision: the owner stays the authority, and the
+// cloud never judges expiry from these times. An owner that restarts reloads its active leases
+// from it; the audit reads all of them. Served on the same port as Node and Directory.
+service Assignments {
+  // Keep this record if its version is higher than the one held for the lease (else nothing).
+  rpc RecordAssignment(AssignmentUpdate) returns (AssignmentUpdateReply);
+
+  // An owner reloading after a restart: the ACTIVE records for its own resource_ids.
+  rpc ActiveAssignments(ActiveAssignmentsRequest) returns (AssignmentRecords);
+
+  // The audit: every record held, every state.
+  rpc AuditAssignments(AuditAssignmentsRequest) returns (AssignmentRecords);
+}
+
+// The Contract's lease states.
+enum LeaseState {
+  LEASE_STATE_UNSPECIFIED = 0;
+  LEASE_STATE_ACTIVE = 1;
+  LEASE_STATE_EXPIRED = 2;
+  LEASE_STATE_RELEASED = 3;
+  LEASE_STATE_REVOKED = 4;
+  LEASE_STATE_IN_RECONCILIATION = 5;
+}
+
+// The Contract's AssignmentUpdate, field for field.
+message AssignmentUpdate {
+  string request_id = 1;
+  string lease_id = 2;
+  uint64 resource_id = 3;
+  uint32 holder = 4;                    // the borrowing client's ID
+  optional uint64 incident_id = 5;      // the incident this is for, if any
+  uint64 version = 6;                   // the lease's version: higher replaces lower
+  LeaseState state = 7;
+  uint64 created_at_ms = 8;             // the owner's clock (a record only)
+  uint64 expires_at_ms = 9;             // the owner's clock (a record only; never judged by the cloud)
+}
+
+message AssignmentUpdateReply {
+  bool taken = 1;                       // false: this node already holds this or a higher version
+  uint64 stored_version = 2;            // the version now held for the lease
+}
+
+message ActiveAssignmentsRequest {
+  repeated uint64 resource_ids = 1;     // the owner's own resources
+}
+
+message AuditAssignmentsRequest {}
+
+message AssignmentRecords {
+  repeated AssignmentUpdate records = 1;  // sorted by lease_id
+}
