@@ -18,6 +18,14 @@
 //! Limit (docs/p4-directory.md, "Guarantees and limits"): a node that restarts while the storage
 //! is down misses the records until each owner's next update.
 
+// NOTE(P4 -> P2): the cloud side is done; your lease manager (#58) still has to wire two things.
+// (a) On every lease change (grant, renew, release, expire), send Directory.UpdateAssignment to
+//     all 3 nodes, with owner = the owner's own client_id and a version that rises per lease_id
+//     (starting at 1). An update without owner is refused (InvalidArgument).
+// (b) After the owner restarts, call Assignments.ActiveAssignments(owner) to reload its active
+//     leases. Nothing calls it yet.
+// Details: docs/p4-directory.md, "Assignment records".
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -244,6 +252,10 @@ impl AssignmentStore {
 }
 
 /// What `Directory.UpdateAssignment` accepts (D-29).
+// NOTE(P4 -> P2): this is what Directory.UpdateAssignment checks before `record` stores the
+// update (highest version per lease_id wins; a lower or equal version is a no-op, still OK).
+// Send owner = the owner's own client_id (0 is refused: InvalidArgument) and a version that
+// rises per lease_id, from 1. Send it to all 3 nodes on every grant, renew, release and expire.
 pub(crate) fn check(u: &pb::AssignmentUpdate) -> Result<(), Status> {
     if u.request_id.is_empty() || u.lease_id.is_empty() {
         return Err(Status::invalid_argument("AssignmentUpdate needs request_id and lease_id"));

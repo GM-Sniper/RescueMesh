@@ -274,10 +274,12 @@ The sync code (`directory_sync.rs`) points here and to "Presence rules".
 
 **For P2 (the owner side):** send every grant, renewal, release and expiry with P1's
 `Directory.UpdateAssignment(AssignmentUpdate)` to all three cloud nodes, in the background, with
-`owner` = your own client_id (an update without it is refused: `InvalidArgument`). The reply is
-empty and OK, also for a late or repeated version. After a restart, reload your active leases with
-`Assignments.ActiveAssignments(owner = your client_id)`; `Assignments.AuditAssignments` returns
-every record (for the audit).
+`owner` = your own client_id (an update without it is refused: `InvalidArgument`) and a `version`
+that rises per lease_id, starting at 1 (the highest version wins; a lower or equal one changes
+nothing). The reply is empty and OK, also for a late or repeated version. After a restart, reload
+your active leases with `Assignments.ActiveAssignments(owner = your client_id)`;
+`Assignments.AuditAssignments` returns every record (for the audit). As of Dec 1 the lease manager
+(#58) does neither yet: nothing sends UpdateAssignment and nothing calls ActiveAssignments.
 
 What the node does: `Directory.UpdateAssignment` (P1's handler in `directory_service.rs`, behind
 the same mute gate as every Directory call) stores the update in `assignments.rs`: per lease_id
