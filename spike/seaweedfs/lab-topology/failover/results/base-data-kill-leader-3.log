@@ -1,0 +1,202 @@
+== 02:32:37 base-data-kill-leader-3  MASTER_EXTRA=''
+/usr/bin/weed master -ip=pc1 -port=9333 -mdir=/data/master -peers=pc1:9333,pc2:9333,pc3:9333 -defaultReplication=001 -volumeSizeLimitMB=256 -electionTimeout=3s
+leader pc1:9333.19333; data-kill on pc1
+{
+ "mode": "data-kill",
+ "target": "leader",
+ "pc": "pc1",
+ "old_leader": "pc1:9333.19333",
+ "master_flags": "-electionTimeout=3s ",
+ "fail_at": 1796085195.476,
+ "fail_call_s": 0.046,
+ "live_gateways": [
+  "http://pc2:8333",
+  "http://pc3:8333"
+ ],
+ "live_masters": [
+  "http://pc1:9333",
+  "http://pc2:9333",
+  "http://pc3:9333"
+ ],
+ "leader_changes": [],
+ "new_leader_self_s": 0.14,
+ "new_leader_agreed_s": 0.2,
+ "assign": {
+  "ops": 678,
+  "bad": 0,
+  "slowest_s": 0.01,
+  "statuses": {
+   "200": 678
+  },
+  "recovered_s": 0.0
+ },
+ "write": {
+  "ops": 453,
+  "bad": 17,
+  "slowest_s": 3.01,
+  "statuses": {
+   "200": 436,
+   "503": 17
+  },
+  "recovered_s": 5.82,
+  "first_ok_end_s": 0.02
+ },
+ "read": {
+  "ops": 182,
+  "bad": 0,
+  "slowest_s": 0.02,
+  "statuses": {
+   "200": 182
+  },
+  "recovered_s": 0.0
+ },
+ "load": {
+  "ops": 6006,
+  "bad": 222,
+  "slowest_s": 5.01,
+  "statuses": {
+   "200": 5784,
+   "503": 222
+  },
+  "recovered_s": 6.01,
+  "first_ok_end_s": 0.01
+ },
+ "writes_started_first_2s": [
+  [
+   0.02,
+   0.0,
+   200
+  ],
+  [
+   0.15,
+   3.01,
+   503
+  ],
+  [
+   0.22,
+   3.01,
+   503
+  ],
+  [
+   0.35,
+   0.0,
+   200
+  ],
+  [
+   0.42,
+   0.0,
+   200
+  ],
+  [
+   0.55,
+   0.0,
+   200
+  ],
+  [
+   0.62,
+   0.0,
+   200
+  ],
+  [
+   0.75,
+   0.0,
+   200
+  ],
+  [
+   0.82,
+   0.0,
+   200
+  ],
+  [
+   0.95,
+   3.01,
+   503
+  ],
+  [
+   1.02,
+   0.0,
+   200
+  ],
+  [
+   1.15,
+   0.01,
+   503
+  ],
+  [
+   1.22,
+   0.0,
+   200
+  ],
+  [
+   1.35,
+   0.0,
+   200
+  ],
+  [
+   1.42,
+   0.01,
+   200
+  ],
+  [
+   1.55,
+   0.0,
+   200
+  ],
+  [
+   1.62,
+   0.0,
+   200
+  ],
+  [
+   1.75,
+   0.01,
+   503
+  ],
+  [
+   1.82,
+   0.0,
+   200
+  ],
+  [
+   1.95,
+   0.01,
+   503
+  ]
+ ]
+}
+-- pc1 master.log election lines
+I1201 00:32:39.117252 raft_server.go:253 current cluster leader: 
+I1201 00:32:39.117278 master_server.go:352 [pc1:9333.19333]  - is the leader.
+I1201 00:32:39.118667 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:39.121131 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:40.123125 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:40.124612 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:40.126256 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:40.723273 masterclient.go:844 No existing leader found!
+I1201 00:32:40.723389 master_server.go:317 leader change event:  => pc1:9333.19333
+I1201 00:32:40.723480 master_server.go:320 [pc1:9333.19333] pc1:9333.19333 becomes leader.
+I1201 00:32:40.765141 cluster_commands.go:54 TopologyId generated and applied on leader: 0402facb-f08c-45f8-bb16-a49b5341894c
+I1201 00:32:41.128684 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc1:9333.19333"}
+-- pc2 master.log election lines
+I1201 00:32:39.153540 raft_server.go:253 current cluster leader: 
+I1201 00:32:39.153561 master_server.go:352 [pc2:9333.19333]  - is the leader.
+I1201 00:32:39.156262 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:39.157537 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:39.158313 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:40.162246 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:40.163648 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:40.164385 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:40.725758 master_server.go:317 leader change event:  => pc1:9333.19333
+I1201 00:32:40.725772 master_server.go:320 [pc2:9333.19333] pc1:9333.19333 becomes leader.
+I1201 00:32:41.168679 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc1:9333.19333"}
+-- pc3 master.log election lines
+I1201 00:32:39.089508 raft_server.go:253 current cluster leader: 
+I1201 00:32:39.089527 master_server.go:352 [pc3:9333.19333]  - is the leader.
+I1201 00:32:39.092598 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:40.096262 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:40.097191 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:40.098604 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:32:40.725887 master_server.go:317 leader change event:  => pc1:9333.19333
+I1201 00:32:40.725915 master_server.go:320 [pc3:9333.19333] pc1:9333.19333 becomes leader.
+I1201 00:32:41.103381 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc1:9333.19333"}
+== 02:34:12 done base-data-kill-leader-3

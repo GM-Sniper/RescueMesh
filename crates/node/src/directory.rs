@@ -238,7 +238,8 @@ impl DirectoryRules {
     /// the same epoch is a retry: the stored answer, nothing written (P4, D-09: Register fans out to
     /// all 3 nodes, and a rewrite per retry made them contend on `If-Match`); a lower epoch is
     /// STALE: nothing written, and the reply carries the stored epoch so the client can register
-    /// with stored + 1 (D-09). To extend its lease a client registers with a higher epoch. An
+    /// with stored + 1 (D-09). A client extends its lease with heartbeats (`heartbeat`), not by
+    /// registering again; a same-epoch retry also moves this node's expiry, nothing written. An
     /// expired entry with the same epoch counts as absent: a fresh entry, without the old suspect
     /// flag. The reply carries every unexpired note.
     pub async fn register(
@@ -437,8 +438,13 @@ impl DirectoryRules {
             return Ok((reply(pb::PresenceStatus::Unknown, 0), Outcome::Unknown));
         }
         let lease = self.cfg.registration_lease_ms;
-        // expiry() above found a view for this epoch, so there is one.
-        let live = self.store.live(req.client_id).expect("a live entry has a presence view");
+        // A Deregister or the sweep can remove the view after expiry() above read it, and a
+        // Register can replace it with another epoch's: either way this entry is gone here, so
+        // UNKNOWN (the client registers again), and another epoch's view is left alone.
+        let live = match self.store.live(req.client_id) {
+            Some(live) if live.epoch == cur.epoch => live,
+            _ => return Ok((reply(pb::PresenceStatus::Unknown, 0), Outcome::Unknown)),
+        };
         if req.seq <= live.seq {
             // D-18: seq not above the last one = a late or repeated copy: ignored (so a client's
             // seq must count up per heartbeat).
@@ -1092,6 +1098,81 @@ mod tests {
         let (_, o) = d.register(reg(10_001, 2, 3, 100), NOW + 2 + LEASE).await.unwrap();
         assert_eq!(o, Outcome::Created, "back, same epoch, fresh entry");
         assert_eq!(status(&d, hb(10_001, 100, 7), NOW + 3 + LEASE).await.0, pb::PresenceStatus::Ok);
+    }
+
+    /// The in-memory store with a test hook on the presence view: once armed, the first `live()`
+    /// read answers as usual and every later one answers `then` (None = a Deregister or the sweep
+    /// removed the view; Some = a Register replaced it with another epoch's). Counts `set_live`.
+    #[derive(Default)]
+    struct ViewChangesStore {
+        inner: MemoryDirectoryStore,
+        armed: std::sync::atomic::AtomicBool,
+        reads: std::sync::atomic::AtomicUsize,
+        then: std::sync::Mutex<Option<Live>>,
+        set_lives: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl DirectoryStore for ViewChangesStore {
+        async fn get(&self, id: ClientId) -> Result<Option<(pb::Registration, Version)>, DirectoryError> {
+            self.inner.get(id).await
+        }
+        async fn put(&self, reg: pb::Registration, expected: Option<Version>, now_ms: u64) -> Result<bool, DirectoryError> {
+            self.inner.put(reg, expected, now_ms).await
+        }
+        async fn list(&self) -> Result<Vec<pb::Registration>, DirectoryError> {
+            self.inner.list().await
+        }
+        async fn add_note(&self, note: pb::Note) -> Result<bool, DirectoryError> {
+            self.inner.add_note(note).await
+        }
+        async fn notes_for(&self, id: ClientId) -> Result<Vec<StoredNote>, DirectoryError> {
+            self.inner.notes_for(id).await
+        }
+        async fn ack_note(&self, id: ClientId, note_id: &str) -> Result<(), DirectoryError> {
+            self.inner.ack_note(id, note_id).await
+        }
+        async fn delete_note(&self, id: ClientId, note_id: &str) -> Result<(), DirectoryError> {
+            self.inner.delete_note(id, note_id).await
+        }
+        fn live(&self, id: ClientId) -> Option<Live> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.armed.load(SeqCst) && self.reads.fetch_add(1, SeqCst) >= 1 {
+                return *self.then.lock().unwrap();
+            }
+            self.inner.live(id)
+        }
+        fn set_live(&self, id: ClientId, live: Live) {
+            self.set_lives.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.set_live(id, live)
+        }
+        fn tombstone(&self, id: ClientId, now_ms: u64) -> Option<u64> {
+            self.inner.tombstone(id, now_ms)
+        }
+        async fn remove(&self, id: ClientId, epoch: u64, now_ms: u64) -> Result<(), DirectoryError> {
+            self.inner.remove(id, epoch, now_ms).await
+        }
+    }
+
+    /// P1's review of #54: the view can change between heartbeat()'s expiry() check and its second
+    /// read. That used to panic ("a live entry has a presence view"); now it answers UNKNOWN and
+    /// writes no view.
+    #[tokio::test]
+    async fn a_heartbeat_answers_unknown_if_the_view_changes_between_its_two_reads() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let other_epoch = Live { epoch: 101, seq: 0, until_ms: NOW + LEASE };
+        for then in [None, Some(other_epoch)] {
+            let store = Arc::new(ViewChangesStore::default());
+            let d = DirectoryRules::new(store.clone(), DirectoryConfig::default());
+            d.register(reg(10_001, 2, 3, 100), NOW).await.unwrap();
+            *store.then.lock().unwrap() = then;
+            store.armed.store(true, SeqCst);
+            let set_lives = store.set_lives.load(SeqCst);
+            let got = status(&d, hb(10_001, 100, 1), NOW + 1).await;
+            assert_eq!(got, (pb::PresenceStatus::Unknown, Outcome::Unknown), "view then {then:?}");
+            assert_eq!(store.reads.load(SeqCst), 2, "expiry() and the second read");
+            assert_eq!(store.set_lives.load(SeqCst), set_lives, "no view written (view then {then:?})");
+        }
     }
 
     #[tokio::test]

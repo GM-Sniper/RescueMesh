@@ -272,7 +272,7 @@ Run the live tests (needs a gateway on 127.0.0.1:8333):
 - **P1:** with a truly shared state, a node that loses the election can find the winner's plan already stored and reply with `duplicate = true` first. In the e2e run 151 of 1,000 requests had outcome `duplicate` with 0 retries. That is correct, but "duplicate" no longer means "a retry". Please check what the outcome column should say.
 - **P6:** same point for the reliability script: count `duplicate` as answered, not as a retry.
 - **P2:** the race tests above can be the base of your commit-race and resource-race tests. Lease length is 10 s for now; change `lease_ms` if you decide otherwise.
-- **P3:** `reload()` is ready. Reset script: `curl -X DELETE http://<machine>:8333/rescuemesh`, then restart the nodes.
+- **P3:** `reload()` is ready. Reset script: `echo "s3.bucket.delete -name rescuemesh" | ./weed shell -master=<machine>:9333 -filer=<machine>:8888`, then restart the nodes (P4, Dec 1: `curl -X DELETE` no longer works, SeaweedFS 4.56 answers 409 for a non-empty bucket).
 
 ## Next
 
