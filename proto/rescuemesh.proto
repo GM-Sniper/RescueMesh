@@ -5,6 +5,8 @@
 // v3 (Tue Oct 27): removes LogEntry, ApplyPlan, Replicate* and FetchLog*: shared state moved to a DFS, nodes no longer replicate.
 // v4 (Sat Nov 21): Phase 2, as in the Phase 2 Contract. Directory service (cloud calls), Peer service
 //   (client to client), Resource gets owner and lease_duration_ms, Assignment gets created_at_ms and expires_at_ms.
+// v5 (Mon Nov 30): P4 peer-sync hook (D-08): new PeerSync service and its messages (end of file). Nothing existing changed.
+// v5.1 (Tue Dec 1): D-08c: SyncSince carries the copy's state and per-origin retirement floors. New fields only.
 // Rule: every state-changing message carries request_id.
 // Rule: never change or reuse a field number once it is merged.
 syntax = "proto3";
@@ -87,6 +89,7 @@ enum IncidentStatus {
   INCIDENT_STATUS_OPEN = 1;
   INCIDENT_STATUS_ASSIGNED = 2;
   INCIDENT_STATUS_RESOLVED = 3;
+  INCIDENT_STATUS_EXPIRED = 4;   // v4: its TTL (ttl_secs) ran out; its resources are released as on a resolve
 }
 
 message Zone {             // one cell of the 5x5 grid
@@ -196,6 +199,10 @@ service Directory {
   // Who is online, optionally in one zone and/or offering one resource type.
   rpc Query(QueryRequest) returns (QueryReply);
 
+  // An owner records a lease change (grant, renewal, release, expiry) in the cloud. A record, not a
+  // decision: each node keeps the highest version per lease_id; the owner stays the authority.
+  rpc UpdateAssignment(AssignmentUpdate) returns (AssignmentUpdateReply);
+
   // A client tells the cloud that a peer did not answer within the contact timeout.
   rpc ReportSuspect(ReportSuspectRequest) returns (ReportSuspectReply);
 
@@ -288,6 +295,7 @@ enum NoteKind {
   NOTE_KIND_UNSPECIFIED = 0;
   NOTE_KIND_NEED_RESOURCE = 1;    // "I need your resource"
   NOTE_KIND_RETURN_RESOURCE = 2;  // "give it back"
+  NOTE_KIND_PENDING_UPDATE = 3;   // an incident summary or acknowledgement kept for an offline peer
 }
 
 // A note, stored at notes/<to>/<note_id>. About the current state, not history:
@@ -302,6 +310,10 @@ message Note {
   uint32 urgency = 7;           // NEED_RESOURCE: 1..10; 0 otherwise
   uint64 created_at_ms = 8;     // cloud node's clock, set by the node (the sender leaves it 0)
   uint64 expires_at_ms = 9;     // cloud node's clock, set by the node (default lifetime 120 000 ms)
+  // PENDING_UPDATE only: the update itself, and the incident it is about. A newer update for the
+  // same incident replaces it; it is dropped when the incident is resolved or expired.
+  ForwardMessage update = 10;
+  uint64 incident_id = 11;
 }
 
 message LeaveNoteRequest {
@@ -364,6 +376,12 @@ service Peer {
   // Ask the owner to push updates about one resource.
   rpc Subscribe(SubscribeRequest) returns (SubscribeReply);
 
+  // Ask a peer in these zones to push incident summaries for them (spec: subscribe to zones).
+  rpc SubscribeZones(SubscribeZonesRequest) returns (SubscribeZonesReply);
+
+  // Stop those pushes (zone move, or no longer interested).
+  rpc UnsubscribeZones(UnsubscribeZonesRequest) returns (UnsubscribeZonesReply);
+
   // Owner pushes a change of a resource or lease to a subscriber.
   rpc PushUpdate(Update) returns (UpdateAck);
 
@@ -378,6 +396,34 @@ message Lease {
   uint64 version = 3;           // starts at 1, +1 on every change; an older version is STALE
   uint64 duration_ms = 4;       // how long from the grant's arrival
 }
+
+// The state of a lease, as the owner sees it.
+enum LeaseState {
+  LEASE_STATE_UNSPECIFIED = 0;
+  LEASE_STATE_ACTIVE = 1;
+  LEASE_STATE_EXPIRED = 2;
+  LEASE_STATE_RELEASED = 3;
+  LEASE_STATE_REVOKED = 4;
+  LEASE_STATE_IN_RECONCILIATION = 5;  // an action taken on a lease later found STALE: shown, not accepted
+}
+
+// Owner -> all three cloud nodes, in the background, after every grant, renewal, release or
+// expiry (Directory.UpdateAssignment). Each node keeps the highest version per lease_id. The
+// times are the owner's clock: kept for the audit and the owner's reload, never judged by the cloud.
+message AssignmentUpdate {
+  string request_id = 1;
+  string lease_id = 2;
+  uint64 resource_id = 3;
+  uint32 owner = 4;             // the owner's client_id (who may reload it after a restart)
+  uint32 holder = 5;            // the borrower's client_id
+  uint64 incident_id = 6;       // 0 = not tied to an incident
+  uint64 version = 7;           // the lease version; a lower one than stored changes nothing
+  LeaseState state = 8;
+  uint64 created_at_ms = 9;     // owner's clock: when the lease was granted
+  uint64 expires_at_ms = 10;    // owner's clock: when it ends
+}
+
+message AssignmentUpdateReply {} // OK (also for a lower version: a late copy, ignored)
 
 message ResourceRequest {
   string message_id = 1;
@@ -445,6 +491,25 @@ message SubscribeRequest {
 }
 
 message SubscribeReply {}       // OK
+
+// Sent to the clients registered in those zones (found by a zone Query). The receiver remembers
+// the subscriber for those zones and pushes INCIDENT_SUMMARY to it; a subscriber is dropped after
+// 2 failed pushes. A subscription lasts as long as the subscriber's registration.
+message SubscribeZonesRequest {
+  string message_id = 1;
+  uint32 subscriber = 2;        // the subscriber's client_id; its endpoint is in the directory
+  repeated Zone zones = 3;
+}
+
+message SubscribeZonesReply {}  // OK
+
+message UnsubscribeZonesRequest {
+  string message_id = 1;
+  uint32 subscriber = 2;        // whose subscription to drop
+  repeated Zone zones = 3;
+}
+
+message UnsubscribeZonesReply {} // OK
 
 enum UpdateState {
   UPDATE_STATE_UNSPECIFIED = 0;
@@ -565,57 +630,122 @@ message DigestReply {
   bool ready = 6;                       // false while the node is still rebuilding
 }
 
-// ---- Assignments (owner to cloud, P4, D-20; new, for P1's review) ----
-// Contract, "The lease": after every grant, renewal, release or expiry, the resource owner sends
-// an AssignmentUpdate to all three cloud nodes in the background. Each node keeps the highest
-// version per lease_id. It is a record, not a decision: the owner stays the authority, and the
-// cloud never judges expiry from these times. An owner that restarts reloads its active leases
-// from it; the audit reads all of them. Served on the same port as Node and Directory.
+// ---- Assignments: read calls (P4, D-20, D-29) ----
+// Owners record lease changes with P1's Directory.UpdateAssignment (AssignmentUpdate, LeaseState,
+// above; D-29). Each node keeps the highest version per lease_id, in memory, backed up at
+// assignments/<lease_id>. It is a record, not a decision: the owner stays the authority, and the
+// cloud never judges expiry from these times. These two calls read it back. Served on the same
+// port as Node and Directory; muted like them.
 service Assignments {
-  // Keep this record if its version is higher than the one held for the lease (else nothing).
-  rpc RecordAssignment(AssignmentUpdate) returns (AssignmentUpdateReply);
-
-  // An owner reloading after a restart: the ACTIVE records for its own resource_ids.
+  // An owner reloading after a restart: the ACTIVE records it owns (AssignmentUpdate.owner).
   rpc ActiveAssignments(ActiveAssignmentsRequest) returns (AssignmentRecords);
 
   // The audit: every record held, every state.
   rpc AuditAssignments(AuditAssignmentsRequest) returns (AssignmentRecords);
 }
 
-// The Contract's lease states.
-enum LeaseState {
-  LEASE_STATE_UNSPECIFIED = 0;
-  LEASE_STATE_ACTIVE = 1;
-  LEASE_STATE_EXPIRED = 2;
-  LEASE_STATE_RELEASED = 3;
-  LEASE_STATE_REVOKED = 4;
-  LEASE_STATE_IN_RECONCILIATION = 5;
-}
-
-// The Contract's AssignmentUpdate, field for field.
-message AssignmentUpdate {
-  string request_id = 1;
-  string lease_id = 2;
-  uint64 resource_id = 3;
-  uint32 holder = 4;                    // the borrowing client's ID
-  optional uint64 incident_id = 5;      // the incident this is for, if any
-  uint64 version = 6;                   // the lease's version: higher replaces lower
-  LeaseState state = 7;
-  uint64 created_at_ms = 8;             // the owner's clock (a record only)
-  uint64 expires_at_ms = 9;             // the owner's clock (a record only; never judged by the cloud)
-}
-
-message AssignmentUpdateReply {
-  bool taken = 1;                       // false: this node already holds this or a higher version
-  uint64 stored_version = 2;            // the version now held for the lease
-}
-
 message ActiveAssignmentsRequest {
-  repeated uint64 resource_ids = 1;     // the owner's own resources
+  uint32 owner = 1;                     // the reloading owner's client_id
 }
 
 message AuditAssignmentsRequest {}
 
 message AssignmentRecords {
   repeated AssignmentUpdate records = 1;  // sorted by lease_id
+}
+
+// =====================================================================
+// P4 peer-sync hook (D-08): peer copies of committed records, Bayou-style.
+// New service and new messages only; no existing field or message changed.
+// Served by every cloud node on the same port as Node (crates/node/src/peer_sync.rs).
+// The store stays the referee: a record is pushed only after the store said it committed.
+// =====================================================================
+
+service PeerSync {
+  // After a commit, the winner sends the numbered record to each peer. Fire-and-forget:
+  // the client's reply never waits for it. A receiver that sees a gap asks with SyncSince.
+  rpc PushRecords(PushRecordsRequest) returns (PushRecordsReply);
+
+  // "This is what I hold; send me what I lack." Used on rejoin (full vector), for gap
+  // repair (only_listed = true) and for background anti-entropy.
+  // Debug: only_listed = true with an empty `have` returns no records, only copy_hash.
+  rpc SyncSince(SyncSinceRequest) returns (SyncSinceReply);
+}
+
+// One entry of a version vector.
+message StreamPosition {
+  uint32 origin = 1;       // node that committed the records
+  uint64 incarnation = 2;  // which run of that node (claimed in the store at startup)
+  uint64 seq = 3;          // highest contiguous seq held (records start at 1); 0 = none
+}
+
+// A committed plan (`requests/<request_id>` in the store) with its incident.
+message CommittedPlan {
+  string request_id = 1;
+  Incident incident = 2;
+  Plan plan = 3;
+}
+
+// A resolve (`resolutions/<request_id>` in the store).
+message ResolvedIncident {
+  string request_id = 1;
+  uint64 incident_id = 2;
+}
+
+// One committed record with its number (origin, incarnation, seq).
+message SyncedRecord {
+  uint32 origin = 1;
+  uint64 incarnation = 2;
+  uint64 seq = 3;
+  oneof body {
+    CommittedPlan plan = 4;
+    ResolvedIncident resolution = 5;
+    // Next: directory entries (highest epoch wins) as field 6.
+  }
+}
+
+message PushRecordsRequest {
+  uint32 from_node = 1;
+  repeated SyncedRecord records = 2;  // in seq order per stream
+}
+
+message PushRecordsReply {
+  uint32 node_id = 1;
+}
+
+message SyncSinceRequest {
+  uint32 from_node = 1;
+  repeated StreamPosition have = 2;  // the caller's version vector
+  bool only_listed = 3;              // true: only the streams in `have` (gap repair); false: every stream
+  uint32 max_records = 4;            // 0 = the responder's default page size
+  repeated IncarnationFloor floors = 5;  // D-08c: streams the caller retired (send none of them)
+}
+
+message SyncSinceReply {
+  uint32 node_id = 1;
+  repeated SyncedRecord records = 2;  // what the caller lacks, in seq order per stream
+  repeated StreamPosition has = 3;    // the responder's vector, so the caller can push back what it lacks
+  bool more = 4;                      // page was full: ask again with the updated vector
+  string copy_hash = 5;               // hash over the responder's sorted records (the three must match)
+  uint64 copy_records = 6;            // records in the responder's copy
+  CopyState copy_state = 7;           // D-08c: is the responder's copy complete, or still being filled?
+  repeated IncarnationFloor floors = 8;  // D-08c: streams the responder retired
+  uint64 load_progress = 9;           // D-08c: while LOADING, keys listed + records read so far (a
+                                      // waiter keeps waiting only while this moves)
+}
+
+// D-08c: where a node's copy stands. A rejoining node syncs only from a READY copy.
+enum CopyState {
+  COPY_STATE_UNSPECIFIED = 0;  // a node without D-08c: treated as READY
+  COPY_STATE_STARTING = 1;     // rejoining: asking peers, or waiting for a lower-id loader
+  COPY_STATE_LOADING = 2;      // reading the store (no peer copy was ready); lower ids load first
+  COPY_STATE_READY = 3;        // complete: synced from a ready peer, or loaded and numbered
+}
+
+// D-08c: every stream (origin, incarnation) with incarnation < below is retired: closed (a later
+// incarnation of the origin exists) and held whole by every node. Retired streams leave the
+// vector; their records stay, and a node without this floor (e.g. just restarted) still gets them.
+message IncarnationFloor {
+  uint32 origin = 1;
+  uint64 below = 2;
 }

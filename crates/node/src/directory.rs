@@ -21,6 +21,7 @@
 //! finds it and does not bring it back.
 //! Times are the node's clock in unix ms, passed in as `now_ms` so tests control the clock.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -159,6 +160,9 @@ pub enum Outcome {
     NoteAdded,
     /// LeaveNote: the same note_id was already there (a retry); nothing changed.
     NoteDuplicate,
+    /// LeaveNote: a PENDING_UPDATE already superseded by a newer one for the same incident and
+    /// recipient (D-29, `superseded`): not kept. The sender still gets OK.
+    NoteSuperseded,
     /// AckNotes: the listed notes are marked handled and never delivered again.
     Acked,
     /// Heartbeat: the entry's in-memory expiry moved.
@@ -187,6 +191,7 @@ impl Outcome {
             Outcome::StaleReport => "stale_report",
             Outcome::NoteAdded => "note_added",
             Outcome::NoteDuplicate => "note_duplicate",
+            Outcome::NoteSuperseded => "note_superseded",
             Outcome::Acked => "acked",
             Outcome::Alive => "alive",
             Outcome::HeartbeatIgnored => "heartbeat_ignored",
@@ -494,13 +499,24 @@ impl DirectoryRules {
         note.created_at_ms = now_ms;
         note.expires_at_ms = now_ms + self.cfg.note_lifetime_ms;
         let to = note.to;
+        let note_id = note.note_id.clone();
         if !self.store.add_note(note).await? {
             return Ok(Outcome::NoteDuplicate); // the first copy keeps its times
+        }
+        // D-29: a PENDING_UPDATE superseded by a newer one for the same incident and recipient
+        // is deleted (the new note itself, if an older copy arrived late).
+        let all = self.store.notes_for(to).await?;
+        let old = superseded(&all, now_ms);
+        for id in &old {
+            self.store.delete_note(to, id).await?;
         }
         // Keep at most notes_per_client live notes: drop expired ones (tombstones too), then the
         // oldest. Tombstones do not count toward the cap.
         let mut notes = Vec::new();
-        for s in self.store.notes_for(to).await? {
+        for s in all {
+            if old.contains(&s.note.note_id) {
+                continue;
+            }
             if s.note.expires_at_ms <= now_ms {
                 self.store.delete_note(to, &s.note.note_id).await?;
             } else if !s.acked {
@@ -512,7 +528,7 @@ impl DirectoryRules {
         for n in &notes[..extra] {
             self.store.delete_note(to, &n.note_id).await?;
         }
-        Ok(Outcome::NoteAdded)
+        Ok(if old.contains(&note_id) { Outcome::NoteSuperseded } else { Outcome::NoteAdded })
     }
 
     /// AckNotes: the client handled these notes; mark them so they are never delivered again
@@ -533,17 +549,62 @@ impl DirectoryRules {
         client_id: ClientId,
         now_ms: u64,
     ) -> Result<Vec<pb::Note>, DirectoryError> {
+        let all = self.store.notes_for(client_id).await?;
+        // D-29: never deliver a superseded PENDING_UPDATE, whatever this node's copy holds (e.g.
+        // both reloaded from a backup written before the delete).
+        let old = superseded(&all, now_ms);
         let mut notes = Vec::new();
-        for s in self.store.notes_for(client_id).await? {
+        for s in all {
             if s.note.expires_at_ms <= now_ms {
                 self.store.delete_note(client_id, &s.note.note_id).await?;
-            } else if !s.acked {
+            } else if !s.acked && !old.contains(&s.note.note_id) {
                 notes.push(s.note);
             }
         }
         notes.sort_by(|a, b| (a.created_at_ms, &a.note_id).cmp(&(b.created_at_ms, &b.note_id)));
         Ok(notes)
     }
+}
+
+/// D-29: the unacked PENDING_UPDATE notes (note_ids) that a newer one replaces.
+///
+/// The rule (docs/p4-directory.md, "PENDING_UPDATE replacement"): two PENDING_UPDATEs for the same
+/// recipient (`to`) and `incident_id` are compared only if their updates come from the same
+/// `origin`; the newer is the one with the higher `update.created_at_ms` (the origin's own
+/// clock), and it replaces the older. Updates from different origins, or with equal times, are
+/// not comparable: both are kept. A same `update.message_id` is the same update: the copy with
+/// the lower note_id is kept. The cloud's own `created_at_ms` (this node's arrival time) is never
+/// used, so every node keeps the same note whatever order the copies arrived in.
+///
+/// An acked (delivered) newer note still replaces older ones: an older copy that arrives after
+/// the newer one was delivered is not delivered. Unexpired notes only.
+fn superseded(all: &[StoredNote], now_ms: u64) -> HashSet<String> {
+    let pending: Vec<(&StoredNote, &pb::ForwardMessage)> = all
+        .iter()
+        .filter(|s| s.note.kind == pb::NoteKind::PendingUpdate as i32 && s.note.expires_at_ms > now_ms)
+        .filter_map(|s| s.note.update.as_ref().map(|u| (s, u)))
+        .collect();
+    let mut out = HashSet::new();
+    for &(old, ou) in &pending {
+        if old.acked {
+            continue; // already delivered: nothing to drop
+        }
+        let replaced = pending.iter().any(|&(new, nu)| {
+            new.note.note_id != old.note.note_id
+                && new.note.to == old.note.to
+                && new.note.incident_id == old.note.incident_id
+                && nu.origin == ou.origin
+                && if nu.message_id == ou.message_id {
+                    new.note.note_id < old.note.note_id // the same update twice: keep one
+                } else {
+                    nu.created_at_ms > ou.created_at_ms
+                }
+        });
+        if replaced {
+            out.insert(old.note.note_id.clone());
+        }
+    }
+    out
 }
 
 /// A new entry from a Register: no suspect flag.
@@ -625,7 +686,13 @@ fn check_note(n: &pb::Note) -> Result<(), DirectoryError> {
         Ok(pb::NoteKind::ReturnResource) if n.lease_id.is_empty() => Err(DirectoryError::Invalid(
             format!("note {}: RETURN_RESOURCE needs a lease_id", n.note_id),
         )),
-        Ok(pb::NoteKind::NeedResource | pb::NoteKind::ReturnResource) => Ok(()),
+        Ok(pb::NoteKind::PendingUpdate) if n.update.is_none() || n.incident_id == 0 => {
+            Err(DirectoryError::Invalid(format!(
+                "note {}: PENDING_UPDATE needs the update and its incident_id",
+                n.note_id
+            )))
+        }
+        Ok(pb::NoteKind::NeedResource | pb::NoteKind::ReturnResource | pb::NoteKind::PendingUpdate) => Ok(()),
         _ => Err(DirectoryError::Invalid(format!(
             "note {}: no valid kind",
             n.note_id
@@ -705,8 +772,86 @@ mod tests {
                 urgency: 5,
                 created_at_ms: 0,
                 expires_at_ms: 0,
+                ..Default::default()
             }),
         }
+    }
+
+    /// A PENDING_UPDATE for client 10_001 about `incident`, from `origin`, made at `at` on the
+    /// origin's clock.
+    fn pending(id: &str, origin: ClientId, incident: u64, at: u64, message_id: &str) -> pb::LeaveNoteRequest {
+        let mut req = note(id, 10_001);
+        let n = req.note.as_mut().unwrap();
+        n.kind = pb::NoteKind::PendingUpdate as i32;
+        n.resource_id = 0;
+        n.urgency = 0;
+        n.from = origin;
+        n.incident_id = incident;
+        n.update = Some(pb::ForwardMessage {
+            message_id: message_id.into(),
+            origin,
+            kind: pb::ForwardKind::IncidentSummary as i32,
+            payload: vec![0, 1, 255],
+            hops_left: 2,
+            created_at_ms: at,
+            ..Default::default()
+        });
+        req
+    }
+
+    async fn pending_ids(d: &DirectoryRules, now: u64) -> Vec<String> {
+        let mut ids: Vec<String> = d.pending_notes(10_001, now).await.unwrap().into_iter().map(|n| n.note_id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// D-29: a newer PENDING_UPDATE (same recipient, incident and origin; a higher origin time)
+    /// replaces the older one, in every arrival order, so all nodes keep the same note.
+    #[tokio::test]
+    async fn a_newer_pending_update_replaces_the_older_in_any_arrival_order() {
+        let copies = [("a", 100, "m1"), ("b", 300, "m3"), ("c", 200, "m2")];
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let d = rules();
+            let mut outcomes = Vec::new();
+            for i in order {
+                let (id, at, m) = copies[i];
+                outcomes.push(d.leave_note(pending(id, 10_002, 42, at, m), NOW).await.unwrap());
+            }
+            assert_eq!(pending_ids(&d, NOW).await, vec!["b"], "order {order:?}");
+            // The newest is never refused; a copy older than one already stored is.
+            assert_eq!(outcomes[order.iter().position(|&i| i == 1).unwrap()], Outcome::NoteAdded);
+        }
+    }
+
+    /// D-29: what is not comparable is kept: another origin (another clock), another incident,
+    /// another recipient, or the same time. Other kinds of notes are never touched.
+    #[tokio::test]
+    async fn pending_updates_that_cannot_be_compared_are_all_kept() {
+        let d = rules();
+        d.leave_note(pending("a", 10_002, 42, 200, "m1"), NOW).await.unwrap();
+        d.leave_note(pending("b", 10_003, 42, 100, "m2"), NOW).await.unwrap(); // another origin, older clock
+        d.leave_note(pending("c", 10_002, 43, 100, "m3"), NOW).await.unwrap(); // another incident
+        d.leave_note(pending("d", 10_002, 42, 200, "m4"), NOW).await.unwrap(); // the same time
+        d.leave_note(note("e", 10_001), NOW).await.unwrap(); // a NEED_RESOURCE
+        let mut other = pending("f", 10_002, 42, 900, "m5");
+        other.note.as_mut().unwrap().to = 10_005; // another recipient
+        d.leave_note(other, NOW).await.unwrap();
+        assert_eq!(pending_ids(&d, NOW).await, vec!["a", "b", "c", "d", "e"]);
+    }
+
+    /// D-29: the same update twice (same message_id, two note_ids) is kept once; an older copy
+    /// arriving after the newer one was delivered (acked) is not delivered.
+    #[tokio::test]
+    async fn the_same_update_twice_is_kept_once_and_an_acked_newer_one_still_wins() {
+        let d = rules();
+        d.leave_note(pending("n2", 10_002, 42, 300, "m1"), NOW).await.unwrap();
+        d.leave_note(pending("n1", 10_002, 42, 300, "m1"), NOW).await.unwrap();
+        assert_eq!(pending_ids(&d, NOW).await, vec!["n1"], "lower note_id kept");
+        let ack = pb::AckNotesRequest { request_id: "k".into(), client_id: 10_001, note_ids: vec!["n1".into()] };
+        d.ack_notes(&ack).await.unwrap();
+        let late = d.leave_note(pending("n0", 10_002, 42, 100, "m0"), NOW).await.unwrap();
+        assert_eq!(late, Outcome::NoteSuperseded);
+        assert!(pending_ids(&d, NOW).await.is_empty());
     }
 
     #[tokio::test]
@@ -921,6 +1066,15 @@ mod tests {
         let mut n = note("n1", 10_001);
         n.note.as_mut().unwrap().kind = pb::NoteKind::ReturnResource as i32; // without a lease_id
         assert!(d.leave_note(n, NOW).await.is_err());
+        let mut n = note("n1", 10_001);
+        n.note.as_mut().unwrap().kind = pb::NoteKind::PendingUpdate as i32; // without the update
+        assert!(d.leave_note(n, NOW).await.is_err());
+        let mut n = note("n2", 10_001);
+        let pending = n.note.as_mut().unwrap();
+        pending.kind = pb::NoteKind::PendingUpdate as i32;
+        pending.incident_id = 42;
+        pending.update = Some(pb::ForwardMessage { message_id: "m1".into(), ..Default::default() });
+        assert!(d.leave_note(n, NOW).await.is_ok(), "a full PENDING_UPDATE is stored");
 
         d.register(reg(10_001, 2, 3, 1), NOW).await.unwrap();
         let itself = pb::ReportSuspectRequest { request_id: "s".into(), reporter: 10_001, target: 10_001, epoch: 0 };

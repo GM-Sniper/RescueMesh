@@ -39,6 +39,10 @@ pub async fn rejoin(state: &NodeState, fault_id: &str) {
         sleep(CHECK_EVERY).await;
     }
 
+    // P4 peer-sync hook (D-08): refill this node's copy of committed records from a live
+    // peer, or from the store if no peer answers within 2 s. Returns at once without a copy.
+    crate::peer_sync::rejoin_condition(state).await;
+
     // 3. A peer heard since we woke. A node with no peers has nobody to hear.
     let has_peers = state.peers.ids().next().is_some();
     while has_peers && !state.heard_any_since(woke) {

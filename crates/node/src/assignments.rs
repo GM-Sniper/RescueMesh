@@ -1,6 +1,11 @@
 //! P4, decision D-20: the cloud's record of every lease (Contract, "The lease", "Assignment
 //! updates to the cloud").
 //!
+//! D-29 (Dec 1): the message is P1's `AssignmentUpdate` (with `owner`), sent with P1's
+//! `Directory.UpdateAssignment` (`directory_service.rs`, which calls `record` here). This file
+//! keeps the store and the two read calls of the `Assignments` service: `ActiveAssignments`
+//! (an owner's reload, by owner) and `AuditAssignments`.
+//!
 //! Each node keeps lease_id -> the highest-version AssignmentUpdate in memory, backed up at
 //! `assignments/<lease_id>` in the storage, moving forward only by version (a stored record is
 //! replaced only by a higher version), in the background: the owner never waits on the storage.
@@ -13,7 +18,7 @@
 //! Limit (docs/p4-directory.md, "Guarantees and limits"): a node that restarts while the storage
 //! is down misses the records until each owner's next update.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,14 +46,17 @@ fn key(lease_id: &str) -> String {
     k
 }
 
-/// The stored body: the Contract's fields.
+/// The stored body: the Contract's fields. `owner` is new with D-29: a copy written before it
+/// reads back as owner 0 (found by the audit, not by an owner's reload).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct AssignmentRecord {
     request_id: String,
     lease_id: String,
     resource_id: u64,
+    #[serde(default)]
+    owner: u32,
     holder: u32,
-    incident_id: Option<u64>,
+    incident_id: Option<u64>, // None = not tied to an incident (the proto's 0)
     version: u64,
     state: i32,
     created_at_ms: u64,
@@ -61,8 +69,9 @@ impl AssignmentRecord {
             request_id: u.request_id.clone(),
             lease_id: u.lease_id.clone(),
             resource_id: u.resource_id,
+            owner: u.owner,
             holder: u.holder,
-            incident_id: u.incident_id,
+            incident_id: (u.incident_id != 0).then_some(u.incident_id),
             version: u.version,
             state: u.state,
             created_at_ms: u.created_at_ms,
@@ -74,8 +83,9 @@ impl AssignmentRecord {
             request_id: self.request_id.clone(),
             lease_id: self.lease_id.clone(),
             resource_id: self.resource_id,
+            owner: self.owner,
             holder: self.holder,
-            incident_id: self.incident_id,
+            incident_id: self.incident_id.unwrap_or(0),
             version: self.version,
             state: self.state,
             created_at_ms: self.created_at_ms,
@@ -108,7 +118,7 @@ impl AssignmentStore {
         self.ready.store(true, Ordering::Release);
     }
 
-    fn check_ready(&self) -> Result<(), Status> {
+    pub(crate) fn check_ready(&self) -> Result<(), Status> {
         if self.ready.load(Ordering::Acquire) { Ok(()) } else { Err(Status::unavailable("assignments: still loading")) }
     }
 
@@ -132,15 +142,14 @@ impl AssignmentStore {
         (taken, v)
     }
 
-    /// The records an owner reloads: state ACTIVE (as the owner last said), for its resources.
-    pub fn active(&self, resource_ids: &[u64]) -> Vec<pb::AssignmentUpdate> {
-        let want: HashSet<u64> = resource_ids.iter().copied().collect();
+    /// The records an owner reloads: state ACTIVE (as the owner last said), owned by `owner`.
+    pub fn active(&self, owner: u32) -> Vec<pb::AssignmentUpdate> {
         let mut out: Vec<_> = self
             .map
             .lock()
             .unwrap()
             .values()
-            .filter(|u| u.state == pb::LeaseState::Active as i32 && want.contains(&u.resource_id))
+            .filter(|u| u.state == pb::LeaseState::Active as i32 && u.owner == owner)
             .cloned()
             .collect();
         out.sort_by(|a, b| a.lease_id.cmp(&b.lease_id));
@@ -234,9 +243,14 @@ impl AssignmentStore {
     }
 }
 
-fn check(u: &pb::AssignmentUpdate) -> Result<(), Status> {
+/// What `Directory.UpdateAssignment` accepts (D-29).
+pub(crate) fn check(u: &pb::AssignmentUpdate) -> Result<(), Status> {
     if u.request_id.is_empty() || u.lease_id.is_empty() {
         return Err(Status::invalid_argument("AssignmentUpdate needs request_id and lease_id"));
+    }
+    if u.owner == 0 {
+        // The owner's reload (ActiveAssignments) finds records by owner.
+        return Err(Status::invalid_argument("AssignmentUpdate needs the owner"));
     }
     if u.version == 0 {
         return Err(Status::invalid_argument("AssignmentUpdate: version starts at 1"));
@@ -265,9 +279,9 @@ impl AssignmentService {
         self
     }
 
-    fn log(&self, call: &'static str, request_id: &str, holder: u32, version: Option<u64>, outcome: &str, took: std::time::Duration) {
+    fn log(&self, call: &'static str, request_id: &str, client_id: u32, version: Option<u64>, outcome: &str, took: std::time::Duration) {
         if let Some(log) = &self.log {
-            log.record(crate::directory_log::DirectoryLogRow { call, request_id, client_id: holder, epoch: version, outcome, took });
+            log.record(crate::directory_log::DirectoryLogRow { call, request_id, client_id, epoch: version, outcome, took });
         }
     }
 
@@ -289,32 +303,19 @@ impl AssignmentService {
 
 #[tonic::async_trait]
 impl pb::assignments_server::Assignments for AssignmentService {
-    async fn record_assignment(&self, r: Request<pb::AssignmentUpdate>) -> Result<Response<pb::AssignmentUpdateReply>, Status> {
-        self.gate().await?;
-        self.store.check_ready()?;
-        let start = std::time::Instant::now();
-        let u = r.into_inner();
-        let (request_id, holder, version) = (u.request_id.clone(), u.holder, u.version);
-        if let Err(e) = check(&u) {
-            self.log("assignment_update", &request_id, holder, Some(version), "error:invalid", start.elapsed());
-            return Err(e);
-        }
-        let (taken, stored_version) = self.store.record(u);
-        let outcome = if taken { "taken" } else { "kept_higher_or_same" };
-        self.log("assignment_update", &request_id, holder, Some(version), outcome, start.elapsed());
-        self.gate().await?; // muted meanwhile: the reply never leaves
-        Ok(Response::new(pb::AssignmentUpdateReply { taken, stored_version }))
-    }
-
-    // NOTE(P4 -> P2): AssignmentUpdates are stored per lease_id, highest version kept. An owner
-    // reloads its active leases with ActiveAssignments(resource_ids), passing its own resource ids;
-    // there is no owner field, so the Contract is unchanged.
+    // NOTE(P4 -> P2): send AssignmentUpdates with Directory.UpdateAssignment (D-29); they are stored
+    // per lease_id, highest version kept. An owner reloads its active leases with
+    // ActiveAssignments(owner = its own client_id).
     async fn active_assignments(&self, r: Request<pb::ActiveAssignmentsRequest>) -> Result<Response<pb::AssignmentRecords>, Status> {
         self.gate().await?;
         self.store.check_ready()?;
         let start = std::time::Instant::now();
-        let records = self.store.active(&r.into_inner().resource_ids);
-        self.log("active_assignments", "", 0, None, &format!("found:{}", records.len()), start.elapsed());
+        let owner = r.into_inner().owner;
+        if owner == 0 {
+            return Err(Status::invalid_argument("ActiveAssignments needs the owner"));
+        }
+        let records = self.store.active(owner);
+        self.log("active_assignments", "", owner, None, &format!("found:{}", records.len()), start.elapsed());
         Ok(Response::new(pb::AssignmentRecords { records }))
     }
 

@@ -1,4 +1,5 @@
-//! Tests of `assignments.rs` (D-20): the fake gateway for the backup.
+//! Tests of `assignments.rs` (D-20, D-29: P1's AssignmentUpdate with `owner`): the fake gateway
+//! for the backup. UpdateAssignment through the Directory service: `directory_service.rs` tests.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,13 +10,15 @@ use common::pb;
 use super::*;
 use crate::fake_s3::FakeS3;
 
-fn update(lease: &str, resource_id: u64, version: u64, state: pb::LeaseState) -> pb::AssignmentUpdate {
+/// Resource 501 is owned by client 10_001, 502 by 10_002 (owner = 10_000 + resource_id - 500).
+pub(crate) fn update(lease: &str, resource_id: u64, version: u64, state: pb::LeaseState) -> pb::AssignmentUpdate {
     pb::AssignmentUpdate {
         request_id: format!("u-{lease}-{version}"),
         lease_id: lease.into(),
         resource_id,
-        holder: 10_002,
-        incident_id: Some(7),
+        owner: (10_000 + resource_id - 500) as u32,
+        holder: 10_009,
+        incident_id: 7,
         version,
         state: state as i32,
         created_at_ms: 1_000,
@@ -84,8 +87,9 @@ fn active_is_what_the_owner_last_said_never_judged_by_time() {
     long_expired.expires_at_ms = 1; // the owner's clock: not judged here
     s.record(long_expired);
     let ids = |v: Vec<pb::AssignmentUpdate>| v.into_iter().map(|u| u.lease_id).collect::<Vec<_>>();
-    assert_eq!(ids(s.active(&[501])), vec!["L1", "L4"]);
-    assert_eq!(ids(s.active(&[501, 502])), vec!["L1", "L3", "L4"]);
+    assert_eq!(ids(s.active(10_001)), vec!["L1", "L4"], "by owner");
+    assert_eq!(ids(s.active(10_002)), vec!["L3"]);
+    assert!(s.active(10_009).is_empty(), "the holder is not the owner");
     assert_eq!(ids(s.audit()), vec!["L1", "L2", "L3", "L4"]);
 }
 
@@ -121,5 +125,34 @@ async fn the_backup_moves_forward_only_and_a_restarted_node_reloads_it() {
     assert_eq!(fresh.load_backup().await.unwrap(), 2);
     let all = fresh.audit();
     assert_eq!((all[0].lease_id.as_str(), all[0].version, all[0].state), ("L1", 4, Released as i32));
-    assert_eq!(fresh.active(&[501, 502]).len(), 1, "only L2 is active");
+    assert_eq!((all[0].owner, all[0].holder, all[0].incident_id), (10_001, 10_009, 7), "fields survive the backup");
+    assert!(fresh.active(10_001).is_empty(), "L1 was released");
+    assert_eq!(fresh.active(10_002).len(), 1, "only L2 is active");
+}
+
+/// D-29: a record backed up before `owner` existed (and with no incident) still loads: owner 0
+/// (the audit shows it; no owner's reload does), incident 0.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backup_written_before_the_owner_field_still_loads() {
+    let fake = FakeS3::start().await;
+    let s3 = s3(&fake, "asg-old").await;
+    let old = serde_json::json!({
+        "request_id": "u-old", "lease_id": "L9", "resource_id": 501, "holder": 10_009,
+        "incident_id": null, "version": 3, "state": pb::LeaseState::Active as i32,
+        "created_at_ms": 1_000, "expires_at_ms": 2_000
+    });
+    assert!(matches!(s3.put(&key("L9"), &old, Cond::IfAbsent).await.unwrap(), Put::Done(_)));
+    let f = AssignmentStore::new(Some(s3));
+    assert_eq!(f.load_backup().await.unwrap(), 1);
+    let all = f.audit();
+    assert_eq!((all[0].owner, all[0].incident_id, all[0].version), (0, 0, 3));
+    assert!(f.active(10_001).is_empty());
+}
+
+#[test]
+fn an_update_needs_its_owner() {
+    let mut u = update("L1", 501, 1, pb::LeaseState::Active);
+    assert!(check(&u).is_ok());
+    u.owner = 0;
+    assert_eq!(check(&u).unwrap_err().code(), tonic::Code::InvalidArgument);
 }
