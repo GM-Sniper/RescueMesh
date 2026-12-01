@@ -122,6 +122,51 @@ Results:
   - memory, 200 rounds: 48 + 54 / 52 / 46;
   - live SeaweedFS, 50 rounds: 18 + 18 / 7 / 7.
 
+## Query latency with 300 clients: full scan vs index (D7, Dec 1)
+
+**Question:** is the full scan (D-06) fast enough, or does Query need a per-zone index?
+**Rule set beforehand:** try an index only if Query p99 is above 100 ms.
+
+**Setup:**
+- 3 release `node` binaries from `72c1b6d` with `backend = "s3"`, bucket `p4dir`, each node on its own gateway of a fresh `deploy/seaweedfs-docker` cluster (SeaweedFS 4.56, one laptop).
+- The load tool is `crates/node/examples/dir_bench.rs`. It is an example, so it is not in the main build path.
+- It registered **300 synthetic clients** (ids 10000–10299), 12 in each of the 25 zones, each with 1–3 random offers (type and quantity) in its own zone, through all 3 nodes: 300 of 300 OK in 4.0 s.
+- Then **1,000 Queries per kind** were sent to node 1, one at a time, after 20 warm-up queries:
+
+| Query | p50 | p95 | p99 | max | Results per query |
+|---|---|---|---|---|---|
+| zone (random zone) | 34.4 ms | 43.7 ms | **52.6 ms** | 67.8 ms | 12.0 |
+| zone + capability (random zone and type) | 36.3 ms | 44.9 ms | **50.8 ms** | 88.3 ms | 5.2 |
+
+**p99 is about 53 ms, under 100 ms, so the index was not measured.** Every Query costs the same either way, because the scan lists `directory/` and reads all 300 records (32 GETs in flight) before the rules filter.
+
+**Recommendation: keep the full scan behind `list_candidates`.**
+- **Why:** it is simple, has no second write per Register and no index to keep in step, and it is fast enough at 300 clients.
+- **When to revisit (an estimate, not measured):** the scan grows with the number of registrations. At about 600 or more clients p99 would pass 100 ms; then add the per-zone index behind `list_candidates`.
+- **The index design** (a trial was built but not run): one extra create-if-absent entry `directory-zone/<x>-<y>/<client_id>` per Register, written before the record, so the index is always a superset. Query for one zone then lists only that prefix and reads about 12 records instead of 300.
+
+```bash
+cargo build --release -p node --bin node && cargo build --release -p node --example dir_bench
+# start 3 nodes with backend = "s3", then:
+target/release/examples/dir_bench register --nodes 127.0.0.1:50051,127.0.0.1:50052,127.0.0.1:50053 --count 300
+target/release/examples/dir_bench query --nodes 127.0.0.1:50051 --queries 1000
+```
+
+## Restart: the same answers (D8, Dec 1)
+
+Same cluster and the same 300 clients. `dir_bench snapshot` sends a fixed set of **126 Queries**: every zone, every zone × capability, and one for everything. It hashes all the replies, field by field.
+
+| When | Node 1 | Node 2 | Node 3 |
+|---|---|---|---|
+| Before | `3910601ce731afc8` (300 registrations, 1,119 rows) | same | same |
+| Node 1 killed hard (TerminateProcess) | no answer (transport error) | **`3910601ce731afc8`** | **`3910601ce731afc8`** |
+| Node 1 restarted (down 10.2 s, READY 0.06 s after start) | **`3910601ce731afc8`** | same | same |
+
+**Pass:**
+- The other nodes answered identically while node 1 was down.
+- After node 1's restart its answers were identical to before.
+- No state lives in the node: everything is read from the shared table.
+
 ## Notes
 
 - `S3Store` changes: `get`, `put`, `try_delete_if_match`, `Cond` and `Put` are now `pub(crate)`; new `list_keys`, `delete_any` and (tests only) `drop_bucket`; `put` treats 404 on `If-Match` as a lost swap.
