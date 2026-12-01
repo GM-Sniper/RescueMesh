@@ -270,6 +270,26 @@ between nodes (owners send to all three). `ActiveAssignments(resource_ids)` retu
 owner needs after a restart (state ACTIVE as the owner last said it); `AuditAssignments` returns
 all. It is a record, not a decision: the cloud never judges expiry from these times.
 
+## Experiment logs (for P6)
+
+Same conventions as the other node logs: one file per node under `logs/`, a `run_id` column,
+`wall_ts_us` (microseconds since 1970) so rows join by time, the header written once, columns
+found by name. No agreed format for the sync and digest rows existed; these columns are P4's.
+
+| File | Columns | One row per |
+|---|---|---|
+| `directory-node<ID>.csv` (P1's) | `run_id,node_id,call,request_id,client_id,epoch,outcome,duration_us,wall_ts_us` | Directory call: register, heartbeat, deregister, query, report_suspect, leave_note, ack_notes; P4 adds `assignment_update` (client_id = holder, epoch = the lease version), `active_assignments`, `audit_assignments` |
+| `directory-sync-node<ID>.csv` | `run_id,node_id,kind,peer,buckets_compared,buckets_differing,pulled,pushed,duration_us,outcome,wall_ts_us` | anti-entropy round: `kind` = start / periodic; `outcome` = ok / no_peer / error:<reason> |
+| `directory-digest-node<ID>.csv` | `run_id,node_id,digest,entries,tombstones,ready,wall_ts_us` | 5 s: the digest over the 256 buckets (hex), entry and tombstone counts, ready |
+
+`scripts/directory_metrics.py <logs folders...> [--run-id RUN]` (standard library only) prints:
+discovery latency on the node side (Query handling time, p50/p95/p99/max, per node); the other
+calls' times; Register propagation (per client and epoch, the first node's row to the last's, and
+how many reached all three); presence-table convergence (each Register to the first 5 s sample
+where all digests are equal and ready); and the anti-entropy rounds. Example, the 1,000-client
+10 s churn run: Query p50 6.4 ms, p99 39.0 ms on the nodes; 13,000 of 13,000 registrations
+reached all 3 nodes, first-to-last spread p50 3.2 ms, p99 502 ms.
+
 ## Before and after: Query under load (D-17, Dec 1)
 
 Same harness both times (`crates/client/examples/dir_load.rs` on `p4/directory-e2e`): 3 release
