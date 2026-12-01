@@ -9,6 +9,9 @@
 //! to all of them at once, the first reply with a plan wins, and a request with no plan
 //! before the attempt deadline is retried with the same request_id (`RetryPolicy`).
 
+pub mod peer; // P5, Phase 2: direct client-to-client calls, subscriptions, client fault injection
+pub mod presence; // P1, Phase 2: registering with the directory on all three nodes
+pub mod acquire; // P1, Phase 2: getting a resource from another client (candidate order)
 use std::sync::Arc; // shared ownership: the late-plan counter is shared with background tasks
 use std::sync::atomic::{AtomicU64, Ordering}; // a counter many tasks can add to without a lock
 use std::time::{Duration, Instant}; // Duration = a length of time; Instant = a stopwatch reading

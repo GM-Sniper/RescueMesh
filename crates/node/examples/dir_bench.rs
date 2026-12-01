@@ -162,7 +162,7 @@ async fn query(node: &str, queries: usize, seed: u64, out: Option<String>) -> an
     let mut rng = Rng(seed.max(1));
     // warm-up: connections and the gateway's caches
     for _ in 0..20 {
-        c.query(pb::QueryRequest { zone: Some(zone(0)), capability: 0, online_only: false, limit: 0 }).await?;
+        c.query(pb::QueryRequest { zone: Some(zone(0)), capability: 0, online_only: false, limit: 0, client_id: 0 }).await?;
     }
     let mut report = serde_json::Map::new();
     for kind in ["zone", "zone+cap"] {
@@ -173,7 +173,7 @@ async fn query(node: &str, queries: usize, seed: u64, out: Option<String>) -> an
             let cap = if kind == "zone" { 0 } else { TYPES[rng.below(4) as usize] as i32 };
             let t = Instant::now();
             let r = c
-                .query(pb::QueryRequest { zone: Some(z), capability: cap, online_only: false, limit: 0 })
+                .query(pb::QueryRequest { zone: Some(z), capability: cap, online_only: false, limit: 0, client_id: 0 })
                 .await?;
             lat.push(t.elapsed().as_secs_f64() * 1000.0);
             found += r.into_inner().registrations.len();
@@ -200,12 +200,12 @@ async fn query(node: &str, queries: usize, seed: u64, out: Option<String>) -> an
 fn fixed_queries() -> Vec<pb::QueryRequest> {
     let mut qs = Vec::new();
     for i in 0..25 {
-        qs.push(pb::QueryRequest { zone: Some(zone(i)), capability: 0, online_only: false, limit: 0 });
+        qs.push(pb::QueryRequest { zone: Some(zone(i)), capability: 0, online_only: false, limit: 0, client_id: 0 });
         for t in TYPES {
-            qs.push(pb::QueryRequest { zone: Some(zone(i)), capability: t as i32, online_only: false, limit: 0 });
+            qs.push(pb::QueryRequest { zone: Some(zone(i)), capability: t as i32, online_only: false, limit: 0, client_id: 0 });
         }
     }
-    qs.push(pb::QueryRequest { zone: None, capability: 0, online_only: false, limit: 0 });
+    qs.push(pb::QueryRequest { zone: None, capability: 0, online_only: false, limit: 0, client_id: 0 });
     qs
 }
 

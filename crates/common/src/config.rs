@@ -41,6 +41,9 @@ pub struct ClusterConfig {
     /// Discovery/Presence service (P1, Phase 2). Optional; missing values use the Contract's defaults.
     #[serde(default)]
     pub directory: DirectoryConfig,
+    /// Client-to-client calls (P5, Phase 2). Optional; missing values use the Contract defaults.
+    #[serde(default)]
+    pub peer: PeerSettings,
 }
 
 /// One `[[nodes]]` entry.
@@ -149,6 +152,17 @@ pub struct DirectoryConfig {
     pub note_lifetime_ms: u64,
     /// Most notes kept per recipient; past this the oldest is dropped. Contract default: 20.
     pub notes_per_client: usize,
+    /// Client side: how long one directory call to one node may take before that node counts as
+    /// silent for this try. Contract contact timeout: 1 s.
+    pub call_timeout_ms: u64,
+    /// Client side: after a call that changes the directory succeeded on at least one node, each
+    /// node that did not answer gets it again in the background until it answers (or a newer
+    /// call replaces it, or the client is disconnected): no fixed count, so a mute of any length
+    /// is covered. This is the first wait; it doubles after each silent try.
+    pub retry_gap_ms: u64,
+    /// Client side: the longest wait between those resends, so a node that stays dead costs one
+    /// small call per this period. Default 30 s.
+    pub retry_gap_max_ms: u64,
 }
 
 impl Default for DirectoryConfig {
@@ -157,6 +171,9 @@ impl Default for DirectoryConfig {
             registration_lease_ms: 30 * 60 * 1_000,
             note_lifetime_ms: 120_000,
             notes_per_client: 20,
+            call_timeout_ms: 1_000,
+            retry_gap_ms: 2_000,
+            retry_gap_max_ms: 30_000,
         }
     }
 }
@@ -168,6 +185,72 @@ impl DirectoryConfig {
         }
         if self.notes_per_client == 0 {
             bail!("directory.notes_per_client must be at least 1");
+        }
+        if self.call_timeout_ms == 0 || self.retry_gap_ms == 0 {
+            bail!("directory: call_timeout_ms and retry_gap_ms must be greater than 0");
+        }
+        if self.retry_gap_max_ms < self.retry_gap_ms {
+            bail!("directory.retry_gap_max_ms must be at least retry_gap_ms");
+        }
+        Ok(())
+    }
+
+    /// The wait after `gap`: twice as long, but never more than `retry_gap_max_ms`.
+    pub fn next_retry_gap(&self, gap: Duration) -> Duration {
+        (gap * 2).min(Duration::from_millis(self.retry_gap_max_ms))
+    }
+
+    pub fn call_timeout(&self) -> Duration {
+        Duration::from_millis(self.call_timeout_ms)
+    }
+
+    pub fn retry_gap(&self) -> Duration {
+        Duration::from_millis(self.retry_gap_ms)
+    }
+}
+
+/// The `[peer]` table (P5, Phase 2): direct client-to-client calls. The defaults are the
+/// Contract's; the table lets a run try other values without rebuilding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PeerSettings {
+    /// Wait this long for a peer before treating it as silent.
+    pub contact_timeout_ms: u64,
+    /// Keep the reply to a message_id this long, so a retry gets the same answer.
+    pub reply_memory_ms: u64,
+    /// Drop a subscriber after this many failed pushes in a row.
+    pub max_failed_pushes: u32,
+}
+
+impl Default for PeerSettings {
+    fn default() -> Self {
+        PeerSettings {
+            contact_timeout_ms: 1_000,
+            reply_memory_ms: 120_000,
+            max_failed_pushes: 2,
+        }
+    }
+}
+
+impl PeerSettings {
+    pub fn contact_timeout(&self) -> Duration {
+        Duration::from_millis(self.contact_timeout_ms)
+    }
+    pub fn reply_memory(&self) -> Duration {
+        Duration::from_millis(self.reply_memory_ms)
+    }
+
+    pub fn check(&self) -> anyhow::Result<()> {
+        if self.contact_timeout_ms == 0 {
+            bail!("peer.contact_timeout_ms must be greater than zero");
+        }
+        // A retry comes after one or more contact timeouts; it must still find the reply,
+        // or the owner would decide twice for one message_id.
+        if self.reply_memory_ms < 10 * self.contact_timeout_ms {
+            bail!("peer.reply_memory_ms must be at least 10 x contact_timeout_ms");
+        }
+        if self.max_failed_pushes == 0 {
+            bail!("peer.max_failed_pushes must be at least 1");
         }
         Ok(())
     }
@@ -282,6 +365,7 @@ impl ClusterConfig {
         self.faults.check()?;
         self.shared_state.check()?;
         self.directory.check()?;
+        self.peer.check()?;
         Ok(())
     }
 
@@ -481,7 +565,31 @@ mod tests {
         }
     }
 
-    #[test]    
+    #[test]
+    fn peer_settings_default_to_the_contract_and_are_checked() {
+        let cfg = ClusterConfig::parse(THREE_NODES).unwrap();
+        assert_eq!(cfg.peer, PeerSettings::default());
+        assert_eq!(cfg.peer.contact_timeout(), Duration::from_millis(1_000));
+        assert_eq!(cfg.peer.reply_memory(), Duration::from_millis(120_000));
+        assert_eq!(cfg.peer.max_failed_pushes, 2);
+
+        let some = format!("{THREE_NODES}\n[peer]\ncontact_timeout_ms = 500\n");
+        let cfg = ClusterConfig::parse(&some).unwrap();
+        assert_eq!(cfg.peer.contact_timeout_ms, 500);
+        assert_eq!(cfg.peer.reply_memory_ms, 120_000); // other values keep their defaults
+
+        for bad in [
+            "contact_timeout_ms = 0",
+            "reply_memory_ms = 5000",                         // under 10 x the 1 s default timeout
+            "contact_timeout_ms = 20000",                     // 120 s memory is under 10 x 20 s
+            "max_failed_pushes = 0",
+        ] {
+            let text = format!("{THREE_NODES}\n[peer]\n{bad}\n");
+            assert!(ClusterConfig::parse(&text).is_err(), "should be refused: {bad}");
+        }
+    }
+
+    #[test]
     fn minimal_file_uses_defaults() {
         let cfg = ClusterConfig::parse(THREE_NODES).unwrap();
         assert_eq!(cfg.timing.heartbeat_interval_ms, 500);
@@ -529,6 +637,16 @@ mod tests {
         assert_eq!(cfg.directory.registration_lease_ms, 1_800_000);
         assert_eq!(cfg.directory.note_lifetime_ms, 120_000);
         assert_eq!(cfg.directory.notes_per_client, 20);
+        assert_eq!(cfg.directory.call_timeout(), Duration::from_secs(1));
+        assert_eq!(cfg.directory.retry_gap(), Duration::from_secs(2));
+        // 2 s, 4, 8, 16, then capped at 30 s.
+        let mut gap = cfg.directory.retry_gap();
+        let mut gaps = vec![gap];
+        for _ in 0..5 {
+            gap = cfg.directory.next_retry_gap(gap);
+            gaps.push(gap);
+        }
+        assert_eq!(gaps, [2, 4, 8, 16, 30, 30].map(Duration::from_secs));
         let some = format!("{THREE_NODES}\n[directory]\nregistration_lease_ms = 30000\n");
         let cfg = ClusterConfig::parse(&some).unwrap();
         assert_eq!(cfg.directory.registration_lease_ms, 30_000);
@@ -537,6 +655,9 @@ mod tests {
             "registration_lease_ms = 0",
             "note_lifetime_ms = 0",
             "notes_per_client = 0",
+            "call_timeout_ms = 0",
+            "retry_gap_ms = 0",
+            "retry_gap_ms = 5000\nretry_gap_max_ms = 1000",
             "note_lifetime = 5",
         ] {
             let text = format!("{THREE_NODES}\n[directory]\n{bad}\n");

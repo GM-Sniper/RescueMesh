@@ -324,10 +324,16 @@ impl DirectoryRules {
                 )));
             }
         };
-        let mut found: Vec<pb::Registration> = self
-            .store
-            .list_candidates(req.zone)
-            .await?
+        let candidates = if req.client_id != 0 {
+            // One client (the endpoint lookup, on every subscription push): read that one entry
+            // instead of all of them. On SeaweedFS that is one GET instead of one per client.
+            need_client_id(req.client_id, "client_id")?;
+            self.store.get(req.client_id).await?.map(|(r, _)| r).into_iter().collect()
+        } else {
+            // P4 (D-06): the registrations this zone needs (a superset is fine: filtered below).
+            self.store.list_candidates(req.zone).await?
+        };
+        let mut found: Vec<pb::Registration> = candidates
             .into_iter()
             .filter(|r| r.expires_at_ms > now_ms)
             .filter(|r| zone.is_none_or(|z| r.zone.is_some_and(|rz| same_zone(rz, z))))
@@ -588,7 +594,7 @@ mod tests {
     }
 
     fn query_all() -> pb::QueryRequest {
-        pb::QueryRequest { zone: None, capability: 0, online_only: false, limit: 0 }
+        pb::QueryRequest { zone: None, capability: 0, online_only: false, limit: 0, client_id: 0 }
     }
 
     fn ids(found: &[pb::Registration]) -> Vec<ClientId> {
@@ -690,7 +696,16 @@ mod tests {
         let mut q = query_all();
         q.limit = 2;
         assert_eq!(ids(&d.query(&q, NOW).await.unwrap()), vec![10_001, 10_002]);
+        // One client by id (to find its endpoint); an unknown id finds nothing.
+        let mut q = query_all();
+        q.client_id = 10_002;
+        assert_eq!(ids(&d.query(&q, NOW).await.unwrap()), vec![10_002]);
+        q.client_id = 10_077;
+        assert!(d.query(&q, NOW).await.unwrap().is_empty());
         // Bad filters are refused.
+        let mut q = query_all();
+        q.client_id = 42; // not a client id
+        assert!(matches!(d.query(&q, NOW).await, Err(DirectoryError::Invalid(_))));
         let mut q = query_all();
         q.zone = Some(pb::Zone { x: 5, y: 0 });
         assert!(matches!(d.query(&q, NOW).await, Err(DirectoryError::Invalid(_))));
@@ -872,6 +887,62 @@ mod tests {
         d.register(reg(10_003, 2, 3, 200), NOW).await.unwrap();
         let (_, o) = d.register(reg(10_003, 2, 3, 100), NOW + LEASE + 1).await.unwrap();
         assert_eq!(o, Outcome::IgnoredOlder);
+    }
+
+    /// The in-memory store, counting full listings (each one is a read per client on SeaweedFS).
+    #[derive(Default)]
+    struct CountingStore {
+        inner: MemoryDirectoryStore,
+        lists: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl DirectoryStore for CountingStore {
+        async fn get(&self, id: ClientId) -> Result<Option<(pb::Registration, Version)>, DirectoryError> {
+            self.inner.get(id).await
+        }
+        async fn put(&self, reg: pb::Registration, expected: Option<Version>, now_ms: u64) -> Result<bool, DirectoryError> {
+            self.inner.put(reg, expected, now_ms).await
+        }
+        async fn list(&self) -> Result<Vec<pb::Registration>, DirectoryError> {
+            self.lists.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.list().await
+        }
+        async fn add_note(&self, note: pb::Note) -> Result<bool, DirectoryError> {
+            self.inner.add_note(note).await
+        }
+        async fn notes_for(&self, id: ClientId) -> Result<Vec<StoredNote>, DirectoryError> {
+            self.inner.notes_for(id).await
+        }
+        async fn ack_note(&self, id: ClientId, note_id: &str) -> Result<(), DirectoryError> {
+            self.inner.ack_note(id, note_id).await
+        }
+        async fn delete_note(&self, id: ClientId, note_id: &str) -> Result<(), DirectoryError> {
+            self.inner.delete_note(id, note_id).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_query_for_one_client_reads_only_that_entry() {
+        let store = Arc::new(CountingStore::default());
+        let d = DirectoryRules::new(store.clone(), DirectoryConfig::default());
+        for id in 10_001..10_011 {
+            d.register(reg(id, 2, 3, 100), NOW).await.unwrap();
+        }
+        let mut one = query_all();
+        one.client_id = 10_004;
+        assert_eq!(ids(&d.query(&one, NOW).await.unwrap()), vec![10_004]);
+        // The other filters still apply to that one entry.
+        one.zone = Some(pb::Zone { x: 0, y: 0 });
+        assert!(d.query(&one, NOW).await.unwrap().is_empty(), "registered in (2,3), not (0,0)");
+        assert_eq!(store.lists.load(std::sync::atomic::Ordering::SeqCst), 0, "no full listing");
+        // Expired: not returned.
+        let mut one = query_all();
+        one.client_id = 10_004;
+        assert!(d.query(&one, NOW + LEASE).await.unwrap().is_empty());
+        // Any client: a full listing, as before.
+        d.query(&query_all(), NOW).await.unwrap();
+        assert_eq!(store.lists.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
