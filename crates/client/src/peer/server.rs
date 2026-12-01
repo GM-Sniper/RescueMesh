@@ -177,4 +177,19 @@ impl Peer for PeerService {
         }, |_| "OK".into())
         .await
     }
+
+    /// Contract, "Zone subscriptions and incident updates": P5 adds these.
+    async fn subscribe_zones(
+        &self,
+        _req: Request<pb::SubscribeZonesRequest>,
+    ) -> Result<Response<pb::SubscribeZonesReply>, Status> {
+        Err(Status::unimplemented("SubscribeZones: not built yet (P5)"))
+    }
+
+    async fn unsubscribe_zones(
+        &self,
+        _req: Request<pb::UnsubscribeZonesRequest>,
+    ) -> Result<Response<pb::UnsubscribeZonesReply>, Status> {
+        Err(Status::unimplemented("UnsubscribeZones: not built yet (P5)"))
+    }
 }
