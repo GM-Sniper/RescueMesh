@@ -46,14 +46,32 @@ Every script repeats its test 3 times by default (`--repeats`). It writes raw ro
    - Every digest poll records which source it used.
 5. **Open ports** to the client PCs: 8333 (gateways), 9333 (masters, for the Raft leader), 50051 (nodes), 7701 on the client PCs (N1 agents).
 
-## 2. On the day: start state (≈10 min, both versions)
+## 2. On the day
 
-1. On each cloud PC, run `./scripts/lab-seaweedfs.sh version`. It must say `weed 4.56 (604d39101): OK, pinned version`. Then start SeaweedFS on all 3 PCs together, as in `docs/lab-bringup.md`.
-2. From the PC that runs the scripts, `curl -s -o /dev/null -w '%{http_code}\n' http://<ip>:8333/` must give 200 for all 3 PCs.
-3. Nodes:
-   - For N1, N2 and N3, stop the RescueMesh nodes and send no client load, so only the test talks to SeaweedFS.
-   - Storage stopped and Rebuild need the nodes running with `[shared_state] backend = "s3"` and the memory-first directory.
-4. Write down the start time, `git rev-parse HEAD` on every PC, and which PC runs the scripts.
+### Step 0: SeaweedFS 4.56 on all 3 PCs (≈10 min, both versions)
+
+Every test runs on 4.56. The upgrade from 4.48 is necessary (`docs/p4-storage-investigation.md`). The 3 PCs go down and come back **together**: never run mixed versions, and never wipe one PC while the others run. The full checklist is "Upgrading from 4.48" in `docs/lab-bringup.md`. In short, do each step on **all 3** cloud PCs before the next:
+
+1. Stop the RescueMesh node (Ctrl+C).
+2. `./scripts/lab-seaweedfs.sh wipe`. This stops master, volume, filer and gateway and deletes `~/rescuemesh-seaweed` (test data only). `./scripts/lab-seaweedfs.sh status` must show 4 × `NOT running`.
+3. `git pull`, then `grep '^SEAWEEDFS_VERSION' scripts/lab-seaweedfs.sh` must show `SEAWEEDFS_VERSION=4.56`.
+4. `./scripts/lab-seaweedfs.sh download`. It must print `OK` twice and end with `weed 4.56 (604d39101): OK, pinned version`.
+5. Start all 3 within about 8 s of each other (one person says "go"): `./scripts/lab-seaweedfs.sh start <THIS-PC-IP> $IP1,$IP2,$IP3`.
+6. Check on each PC with `./scripts/lab-seaweedfs.sh version`, then check the **running** version from any PC:
+   ```bash
+   for ip in $IP1 $IP2 $IP3; do echo "$ip: $(curl -s http://$ip:9333/dir/status | grep -o '"Version":"[^"]*"')"; done
+   # every line must say:  "Version":"30GB 4.56 604d39101"
+   ```
+   A PC that shows another version is not upgraded. Stop all 3 and start from step 2 again.
+
+### Start state (≈5 min, both versions)
+
+1. From the PC that runs the scripts, `curl -s -o /dev/null -w '%{http_code}
+' http://<ip>:8333/` must give 200 for all 3 PCs.
+2. Nodes:
+   - For N1, N2 and N3, keep the RescueMesh nodes stopped and send no client load, so only the test talks to SeaweedFS.
+   - Storage stopped and Rebuild need the nodes running with `[shared_state] backend = "s3"` and the memory-first directory. Start them just before step 3.
+3. Write down the start time, `git rev-parse HEAD` on every PC, and which PC runs the scripts.
 
 Every script prints the plan and asks "Start the test?" (`--yes` skips it). Prompts starting with `>>>` wait for Enter.
 
@@ -63,14 +81,15 @@ The order runs the least disruptive tests first and leaves the power cuts for la
 
 | Step | Short version (~1.5 h) | Est. | Full version | Est. |
 |---|---|---|---|---|
-| 0 Start state | Section 2 | 10 min | Section 2 | 10 min |
+| 0 SeaweedFS 4.56 | Section 2, step 0 | 10 min | Section 2, step 0 | 10 min |
+| Start state | Section 2 | 5 min | Section 2 | 5 min |
 | 1 N2 | `n2_stale.py --repeats 1 --tag short` | 2 min | `n2_stale.py --tag full` | 5 min |
 | 2 N1 | `n1_race.py --layout split --rounds 500 --repeats 1 --tag short` | 35–40 min | `n1_race.py --layout split --tag full` (1,000 rounds, 3 repeats) | 3.5 h |
-| 3 Storage stopped | not in the short version | (≈3 min with `--repeats 1`) | `storage_stopped.py --tag full` | 9 min |
+| 3 Storage stopped | `storage_stopped.py --tag short` (3 repeats) | 9 min | `storage_stopped.py --tag full` | 9 min |
 | 4 Rebuild | `rebuild.py --tag short` (3 repeats) | 5 min | `rebuild.py --tag full` | 5 min |
 | 5 N3, leader | `n3_outage.py --victim leader --tag short-leader` (3 repeats) | 20–25 min | `n3_outage.py --victim leader --tag full-leader` | 20–25 min |
 | 6 N3, non-leader | not in the short version | – | `n3_outage.py --victim non-leader --tag full-nonleader` | 20–25 min |
-| **Total** | | **~1.3–1.4 h** | | **~4.6–4.8 h** |
+| **Total** | | **~1.4–1.6 h** | | **~4.7–4.9 h** |
 
 Run every command from the repo root as `python3 scripts/lab/<script> …`.
 
@@ -227,3 +246,31 @@ echo "s3.bucket.delete -name lab-n1" | ./weed shell -master=127.0.0.1:9333 -file
 | `dirtool not found` | build it (Section 1.4); needs `p4/directory` merged |
 | `the 3 digests did not match ... before the kill` | the nodes disagree before the test starts; check `digests.jsonl` and the node logs |
 | A script stops in the middle | the run folder keeps every row written so far; start a new run (new run_id) |
+
+## 7. Dry run without the lab
+
+`scripts/lab/dryrun/` lets every script run end to end on one machine: Linux, or Windows with Git Bash on the PATH. Use it to check the plumbing after a change: prompts, kills, phases, raw rows, summaries. It is **not** SeaweedFS, so the numbers mean nothing.
+
+| File | What it is |
+|---|---|
+| `fake_s3.py` | A fake 3-PC SeaweedFS: S3 gateways on `127.0.0.1-3:18333` (conditional PUTs, 412/404), masters on `:19333` (`/cluster/status`), a control port on `127.0.0.1:19900`. `--lag-ms/--lag-prob` makes N2 see stale reads; `--double-prob` makes N1 see double winners |
+| `fake_operator.py` | Plays the operator. It runs one script with its output piped and answers every prompt by doing the step locally: SIGKILL/start SeaweedFS = drop/restore a fake gateway, power off = the gateway stops answering, bucket reset, N1 agents on `127.0.0.4-6`, node kill/start = the local node processes |
+| `lab.dryrun.toml` | The config for it: every PC in manual mode, so every step is a prompt |
+
+```bash
+# terminal 1
+python3 scripts/lab/dryrun/fake_s3.py --lag-ms 300 --lag-prob 0.05 --double-prob 0.01
+# terminal 2 (small numbers: a few minutes in all)
+D="--config scripts/lab/dryrun/lab.dryrun.toml --results-dir /tmp/dryrun --yes"
+python3 scripts/lab/dryrun/fake_operator.py -- scripts/lab/n2_stale.py $D --iterations 200 --repeats 1
+python3 scripts/lab/dryrun/fake_operator.py -- scripts/lab/n1_race.py  $D --layout split --rounds 30 --repeats 1 --settle-s 1
+python3 scripts/lab/dryrun/fake_operator.py -- scripts/lab/n3_outage.py $D --repeats 1 --warmup-s 5 --down-s 5 --tail-s 5
+# Storage stopped and Rebuild also need dirtool and target/release/node with the directory code
+# (p4/directory merged in). --start-nodes runs 3 nodes from config/nodes.toml (memory backend).
+python3 scripts/lab/dryrun/fake_operator.py --start-nodes -- scripts/lab/rebuild.py $D --repeats 1 --clients 50
+python3 scripts/lab/dryrun/fake_operator.py --start-nodes -- scripts/lab/storage_stopped.py $D --repeats 1 --clients 10 --outage-s 5
+```
+- Every run must end with `[fake operator] script exited with 0` and a `summary.md`.
+- With `--results-dir` the dry runs stay out of `results/`.
+- Expected in a dry run: Storage stopped's backup catch-up shows `n/a` / `False`, because the memory backend stores nothing in the fake S3. Its "works" can be `False` when the first Query reaches a node a few ms before that node got the new Registers (Register returns at the first node's OK).
+- Node and agent logs: `--log-dir` (default `<temp>/rescuemesh-dryrun`).
