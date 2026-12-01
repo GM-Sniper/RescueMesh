@@ -275,6 +275,9 @@ Objects: `resources/<id>` (written once, create-if-absent), `claims/<resource_id
 | `If-Match` on release | Plain DELETE | A plain DELETE could remove another node's newer claim |
 | Muted node: every state call returns `StateUnavailable` at once (`MuteGatedStore`) | Wait until the mute ends | Waiting would commit a plan made from a snapshot up to 20 s old. Failing behaves like a crash |
 
+**D-08: peer copies of committed records, Bayou-style sync; the store stays the referee and the fallback.** (Nov 30, P4: each node keeps an in-memory copy of committed plans and resolutions, numbered (origin, incarnation, seq) with the incarnation claimed by create-if-absent on `incarnations/<node_id>/<n>`; pushed after the store says `Committed`, gaps repaired with `SyncSince`, refilled from the first peer to answer on rejoin, else from the store after 2 s; lookups read through to the store on a miss. Claims stay store-only. S3 backend only. Code `crates/node/src/peer_sync.rs`; hooks and results in docs/p4-peer-sync.md.)
+**D-08c: records a node loads from the store sync like any other.** (Dec 1, P4: the loader numbers them as its own, `(self, incarnation, 1..N)` in key order; the lowest id loads and the others wait for its READY copy (`SyncSinceReply.copy_state`): at most 5 s while it is STARTING, and while it is LOADING only as long as `load_progress` moves; then they load themselves; a second number for a key already held is recorded, not stored (contents differ: conflict and store re-read); closed streams of dead incarnations leave the vector once every node holds them whole, records kept (`IncarnationFloor`); the hash covers every record. Details and tests in docs/p4-peer-sync.md.)
+
 ### Evidence (Oct 31, localhost, SeaweedFS 4.48 on Linux, one gateway)
 
 | Check | Result |

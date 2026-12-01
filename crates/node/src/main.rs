@@ -22,6 +22,8 @@ mod load;
 // BELOW. NOTHING ELSE IN THIS FILE CHANGED. PLEASE KEEP BOTH LINES WHEN YOU MERGE MAIN INTO STEPA/P1.
 mod node_metrics;
 mod peers;
+// P4 peer-sync hook (D-08): peer copies of committed records (peer_sync.rs).
+mod peer_sync;
 // P3: rejoin readiness rule after a mute (Step C).
 mod rejoin;
 // P1: START/END row per Submit, for P6's measurements (Step C).
@@ -167,6 +169,7 @@ async fn main() -> anyhow::Result<()> {
         .with_fault_log(fault_log)
         .with_election_log(election_log)
         .with_request_log(request_log);
+    let mut peer_sync = None; // P4 peer-sync hook (D-08): only with the S3 backend
     if backend.backend == StateBackend::S3 {
         let s3 = s3_store::S3Store::connect(&backend, store::default_resources())
             .await
@@ -186,10 +189,16 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         });
-        node_state = node_state.with_store(s3);
+        // P4 peer-sync hook (D-08): commits and resolves go through the copy, which pushes them.
+        let sync = peer_sync::PeerSync::start(args.id, &node_state.config).await?;
+        node_state = node_state.with_store(sync.wrap(s3));
+        peer_sync = Some(sync);
     }
     tracing::info!(backend = ?backend.backend, endpoint = %backend.endpoint, bucket = %backend.bucket, "shared state");
     let state = Arc::new(node_state);
+    if let Some(sync) = &peer_sync {
+        sync.attach(&state); // P4 peer-sync hook (D-08)
+    }
 
     // 6. Background tasks: CPU sampling for the load score (P3), heartbeats to
     //    each peer, and the detector ticker.
@@ -225,6 +234,7 @@ async fn main() -> anyhow::Result<()> {
     tonic::transport::Server::builder()
         .add_service(NodeServer::new(NodeService::new(state)))
         .add_service(DirectoryServer::new(directory))
+        .add_optional_service(peer_sync.as_ref().map(|s| s.server())) // P4 peer-sync hook (D-08)
         .serve(listen)
         .await
         .with_context(|| format!("server on {listen} stopped"))?;
