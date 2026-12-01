@@ -377,7 +377,7 @@ This is still not one instant, unlike `docker kill`. **Never use `lab-seaweedfs.
 
 **4. Fix 2, network cut.** Same three commands with `fix2-lab-cut-*` file names. Instead of the plug, unplug that PC's network cable. If that is not possible, use `sudo ip link set <interface> down` on that PC; that needs sudo.
 
-**5. Afterwards.** Plug the PC back in, run `./scripts/lab-seaweedfs.sh start <ip> <ips>` on it, then reset with `curl -X DELETE http://127.0.0.1:8333/p4race` and `curl -X DELETE http://127.0.0.1:8333/p4fix2`. **Never reuse these bucket names for the nodes' bucket.**
+**5. Afterwards.** Plug the PC back in, run `./scripts/lab-seaweedfs.sh start <ip> <ips>` on it, then reset with `echo "s3.bucket.delete -name p4race" | ./weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888` and the same with `-name p4fix2` (not `curl -X DELETE`: 4.56 answers 409 for a non-empty bucket). **Never reuse these bucket names for the nodes' bucket.**
 
 **Docker, on any laptop** (Windows Git Bash: put `MSYS_NO_PATHCONV=1` in front of every command). `SEAWEEDFS_VERSION` picks the image; the spike compose file defaults to 4.48 so the bug can be reproduced:
 ```bash
