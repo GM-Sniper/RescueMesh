@@ -169,7 +169,14 @@ from `Phase2/P1-Heartbeat` are used as P1 wrote them):
 | Service | RPCs | New messages |
 |---|---|---|
 | `DirectorySync` (node to node) | `SyncDigest`, `SyncBuckets`, `SyncFetch`, `SyncPush`, `Digest` | `SyncDigestRequest/Reply`, `SyncBucketsRequest/Reply`, `EntrySummary`, `SyncFetchRequest/Reply`, `SyncItem`, `SyncPushRequest/Reply`, `DigestRequest/Reply` |
-| `Assignments` (owner to cloud) | `RecordAssignment`, `ActiveAssignments`, `AuditAssignments` | `AssignmentUpdate` (the Contract's fields), `AssignmentUpdateReply`, `ActiveAssignmentsRequest`, `AuditAssignmentsRequest`, `AssignmentRecords`; enum `LeaseState` |
+| `Assignments` (cloud reads) | `ActiveAssignments`, `AuditAssignments` | `ActiveAssignmentsRequest` (`uint32 owner = 1`), `AuditAssignmentsRequest`, `AssignmentRecords` |
+
+**D-29 (Dec 1): P1's AssignmentUpdate is the one.** #62 added `Directory.UpdateAssignment`,
+`AssignmentUpdate` (with `owner`), `AssignmentUpdateReply` and `LeaseState`. This branch had its
+own copies of those three in its `Assignments` service; they are removed, with its
+`RecordAssignment` RPC. Owners send `Directory.UpdateAssignment`; the node stores it (see
+[Assignment records](#assignment-records-d-20-d-29)). The `Assignments` service keeps only the two
+read calls, and `ActiveAssignments` now takes the owner's client_id instead of its resource ids.
 
 No client code calls the Directory yet, so no client changes are needed. A client should register with `stored_epoch + 1` after `stale = true`, and send the epoch it saw in ReportSuspect.
 
@@ -222,7 +229,9 @@ others), each passed 5 runs in a row:
 | Deregister missed by a node | a late copy of the Register is STALE; anti-entropy removes the entry on the node that missed it; gone everywhere |
 | Dead client | gone from all three within one lease of its last heartbeat, with anti-entropy every 100 ms: no ping-pong |
 | Sync over gRPC (`directory_sync_tests.rs`) | 350 clients, zone moves and a Deregister: equal after one round; start-up takes the first peer that answers and gives up after 2 s; a rebuilding node does not take part; the Digest call |
-| AssignmentUpdate (`assignments_tests.rs`) | the highest version kept in all 120 arrival orders; a repeated version is a no-op; active = the owner's last state; the backup never moves back and a restarted node reloads it |
+| AssignmentUpdate (`assignments_tests.rs`) | the highest version kept in all 120 arrival orders; a repeated version is a no-op; active = the owner's last state, found by owner; the backup never moves back and a restarted node reloads it, owner included; a pre-D-29 backup still loads; an update without its owner is refused |
+| UpdateAssignment (`directory_service.rs`, D-29) | stored through P1's handler; a late or repeated version is OK and changes nothing; no owner = `InvalidArgument`; no store = `Unimplemented`; muted = held, then dropped, nothing recorded |
+| PENDING_UPDATE (`directory.rs`, `s3_directory_tests.rs`, D-29) | the newest kept in all 6 arrival orders of 3 copies; other origins, incidents, recipients and equal times all kept; the same update twice kept once; an acked newer one still wins; the update and incident_id survive the storage copy |
 
 **Live** (`crates/client/tests/directory_d17_live.rs`: 3 release nodes, SeaweedFS 4.56, P1's
 real client, `--test-threads=1`), 5 / 5 passed:
@@ -261,14 +270,49 @@ The sync code (`directory_sync.rs`) points here and to "Presence rules".
   entry and tombstone counts, and the 256 bucket hashes: equal digests on all three nodes = the
   same copy.
 
-## Assignment records (D-20)
+## Assignment records (D-20, D-29)
 
-`Assignments.RecordAssignment` keeps, per lease_id, the AssignmentUpdate with the highest version
-(the Contract's fields); a repeated version changes nothing. Backup at `assignments/<lease_id>`,
-moving forward only by version, queued while the storage is down; loaded at start; not synced
-between nodes (owners send to all three). `ActiveAssignments(resource_ids)` returns the records an
-owner needs after a restart (state ACTIVE as the owner last said it); `AuditAssignments` returns
-all. It is a record, not a decision: the cloud never judges expiry from these times.
+**For P2 (the owner side):** send every grant, renewal, release and expiry with P1's
+`Directory.UpdateAssignment(AssignmentUpdate)` to all three cloud nodes, in the background, with
+`owner` = your own client_id (an update without it is refused: `InvalidArgument`). The reply is
+empty and OK, also for a late or repeated version. After a restart, reload your active leases with
+`Assignments.ActiveAssignments(owner = your client_id)`; `Assignments.AuditAssignments` returns
+every record (for the audit).
+
+What the node does: `Directory.UpdateAssignment` (P1's handler in `directory_service.rs`, behind
+the same mute gate as every Directory call) stores the update in `assignments.rs`: per lease_id
+the AssignmentUpdate with the highest version; a repeated or lower version changes nothing. In
+memory first; backup at `assignments/<lease_id>`, moving forward only by version, queued while the
+storage is down; loaded at start; not synced between nodes (owners send to all three).
+`ActiveAssignments(owner)` returns the records with that owner and state ACTIVE (as the owner last
+said it). It is a record, not a decision: the cloud never judges expiry from these times. A backup
+written before `owner` existed loads as owner 0: the audit shows it, no owner's reload does.
+
+## PENDING_UPDATE replacement (D-29)
+
+P1's `NOTE_KIND_PENDING_UPDATE` note carries an `update` (a `ForwardMessage`) and its
+`incident_id`. The proto says a newer update for the same incident replaces the older one. The
+rule here (`directory.rs`, `superseded`):
+
+- **Compared:** two PENDING_UPDATEs for the same recipient (`to`) and the same `incident_id`, whose
+  updates come from the same `origin`.
+- **Newer:** the higher `update.created_at_ms`, the origin's own clock. The older one is deleted
+  when the newer arrives, and an older copy that arrives later is not kept (`note_superseded`;
+  the sender still gets OK). An acked (already delivered) newer note still wins.
+- **Not compared, both kept:** different origins, or equal times. The same `update.message_id`
+  twice (two note_ids) is the same update: the lower note_id is kept.
+- **Never used:** the note's `created_at_ms`, which is this node's arrival time. Notes are not
+  synced between nodes, so a rule on arrival time would let the three nodes keep different notes.
+- Delivery (Register's notes) also skips a superseded note, so a node whose copy holds both
+  (e.g. reloaded from a backup written before the delete) still delivers only the newer.
+
+**Why this choice (flagged for P1 and P3):** it is the safest one. It never compares two clients'
+clocks, so clock skew can never drop the update that is really the newest; the cost is that a
+recipient can get more than one PENDING_UPDATE for an incident when several peers sent one, and it
+must handle that. It trusts one origin's clock to move forward; if that clock jumps back, that
+origin's later update looks older and is dropped. Not done here: dropping PENDING_UPDATEs when the
+incident is resolved or expired (the proto comment mentions it; the directory does not see
+incident states).
 
 ## Experiment logs (for P6)
 
@@ -296,9 +340,9 @@ Columns common to all three: `run_id` (the node run's id, the same in all the no
 |---|---|
 | `call` | `register`, `heartbeat`, `deregister`, `query`, `report_suspect`, `leave_note`, `ack_notes`; P4 adds `assignment_update`, `active_assignments`, `audit_assignments` |
 | `request_id` | the request's id, empty when the call has none (query, the assignment reads) |
-| `client_id` | the client the call is about: register / heartbeat / deregister / ack_notes = the client, report_suspect = the target, leave_note = the recipient, `assignment_update` = the holder; 0 for query and the assignment reads |
+| `client_id` | the client the call is about: register / heartbeat / deregister / ack_notes = the client, report_suspect = the target, leave_note = the recipient, `assignment_update` = the owner (D-29; the holder before), `active_assignments` = the owner; 0 for query and the assignment reads |
 | `epoch` | register, heartbeat, deregister: the client's epoch; `assignment_update`: the lease's version; empty otherwise |
-| `outcome` | register: `created`, `replaced`, `retry` (same epoch; was `refreshed`), `ignored_older`; heartbeat: `alive`, `heartbeat_ignored`, `unknown`; deregister: `deregistered`, `already_gone`; report_suspect: `marked`, `already_suspect`, `unknown_target`, `stale_report` (new: the reporter saw another epoch); leave_note: `note_added`, `note_duplicate`; ack_notes: `acked`; query and the assignment reads: `found:<n>`; `assignment_update`: `taken` or `kept_higher_or_same`; any call: `error:<code>` |
+| `outcome` | register: `created`, `replaced`, `retry` (same epoch; was `refreshed`), `ignored_older`; heartbeat: `alive`, `heartbeat_ignored`, `unknown`; deregister: `deregistered`, `already_gone`; report_suspect: `marked`, `already_suspect`, `unknown_target`, `stale_report` (new: the reporter saw another epoch); leave_note: `note_added`, `note_duplicate`, `note_superseded` (D-29); ack_notes: `acked`; query and the assignment reads: `found:<n>`; `assignment_update`: `taken` or `kept_higher_or_same`; any call: `error:<code>` |
 | `duration_us` | time spent handling the call on this node |
 
 **`directory-sync-node<ID>.csv`**:

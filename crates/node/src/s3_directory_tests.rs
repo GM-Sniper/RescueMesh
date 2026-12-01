@@ -16,6 +16,35 @@ use crate::fake_s3::FakeS3;
 use crate::s3_store::{Cond, Put, S3Store};
 
 const NOW: u64 = 1_764_513_600_000;
+
+/// D-29: a PENDING_UPDATE's update and incident_id survive the storage copy (payload bytes
+/// included), and a note stored before those fields existed reads back without them.
+#[test]
+fn a_pending_update_survives_the_stored_note() {
+    let n = pb::Note {
+        note_id: "p1".into(),
+        to: 10_001,
+        from: 10_002,
+        kind: pb::NoteKind::PendingUpdate as i32,
+        incident_id: 42,
+        update: Some(pb::ForwardMessage {
+            message_id: "m1".into(),
+            origin: 10_002,
+            kind: pb::ForwardKind::IncidentSummary as i32,
+            zone_scope: Some(pb::Zone { x: 2, y: 3 }),
+            payload: vec![0x00, 0x7f, 0xff, 0x10],
+            hops_left: 2,
+            created_at_ms: 1_000,
+        }),
+        ..Default::default()
+    };
+    let rec = NoteRecord::from_pb(&n, false);
+    let back: NoteRecord = serde_json::from_str(&serde_json::to_string(&rec).unwrap()).unwrap();
+    assert_eq!(back.to_stored().note, n);
+    let old = r#"{"note_id":"o","to":10001,"from":10002,"kind":1,"resource_id":7,"lease_id":"","urgency":5,"created_at_ms":1,"expires_at_ms":2,"acked":false,"write_id":"w"}"#;
+    let old: NoteRecord = serde_json::from_str(old).unwrap();
+    assert_eq!((old.to_stored().note.update, old.to_stored().note.incident_id), (None, 0));
+}
 const LEASE: u64 = 30_000; // the Contract's registration lease (P1-Heartbeat's default)
 
 fn cfg(endpoint: &str, bucket: &str) -> SharedStateConfig {
@@ -431,6 +460,7 @@ async fn fake_notes_are_create_if_absent_and_acks_are_tombstones() {
             urgency: 5,
             created_at_ms: 0,
             expires_at_ms: 0,
+            ..Default::default()
         }),
     };
     assert_eq!(d.leave_note(note("n1"), NOW).await.unwrap(), Outcome::NoteAdded);

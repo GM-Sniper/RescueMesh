@@ -17,6 +17,7 @@ use common::pb;
 use common::pb::directory_server::Directory;
 use tonic::{Request, Response, Status};
 
+use crate::assignments::AssignmentStore;
 use crate::directory::{DirectoryError, DirectoryRules};
 use crate::directory_log::{DirectoryLog, DirectoryLogRow};
 use crate::state::NodeState;
@@ -27,11 +28,20 @@ pub struct DirectoryService {
     rules: Arc<DirectoryRules>,
     /// None in tests, so they write no files.
     log: Option<Arc<DirectoryLog>>,
+    /// P4 (D-29): where UpdateAssignment records go (`assignments.rs`). None = not served
+    /// (UNIMPLEMENTED), as before D-29.
+    assignments: Option<Arc<AssignmentStore>>,
 }
 
 impl DirectoryService {
     pub fn new(state: Arc<NodeState>, rules: Arc<DirectoryRules>) -> Self {
-        DirectoryService { state, rules, log: None }
+        DirectoryService { state, rules, log: None, assignments: None }
+    }
+
+    /// P4 (D-29): back UpdateAssignment with the node's assignment store (main does this).
+    pub fn with_assignments(mut self, store: Arc<AssignmentStore>) -> Self {
+        self.assignments = Some(store);
+        self
     }
 
     /// Turns on the directory CSV (main does this; tests leave it off).
@@ -248,6 +258,40 @@ impl Directory for DirectoryService {
         self.gate().await?;
         result.map(|_| Response::new(pb::DeregisterReply {})).map_err(to_status)
     }
+
+    /// Contract, "Assignment updates to the cloud". Muted like every other call. P4 (D-29): stored
+    /// in the node's assignment store (`assignments.rs`): the highest version per lease_id, in
+    /// memory, backed up in the background. A lower or equal version is a late copy or a retry:
+    /// nothing changes, and the answer is still OK. Read back with Assignments.ActiveAssignments
+    /// (an owner's reload) and Assignments.AuditAssignments.
+    async fn update_assignment(
+        &self,
+        request: Request<pb::AssignmentUpdate>,
+    ) -> Result<Response<pb::AssignmentUpdateReply>, Status> {
+        self.gate().await?;
+        let Some(store) = &self.assignments else {
+            return Err(Status::unimplemented("UpdateAssignment: no assignment store on this node"));
+        };
+        store.check_ready()?;
+        let start = Instant::now();
+        let u = request.into_inner();
+        let (request_id, owner, version) = (u.request_id.clone(), u.owner, u.version);
+        let result = crate::assignments::check(&u).map(|()| store.record(u));
+        self.log(DirectoryLogRow {
+            call: "assignment_update",
+            request_id: &request_id,
+            client_id: owner,
+            epoch: Some(version), // the lease version, in the epoch column
+            outcome: match &result {
+                Ok((true, _)) => "taken",
+                Ok((false, _)) => "kept_higher_or_same",
+                Err(_) => "error:invalid",
+            },
+            took: start.elapsed(),
+        });
+        self.gate().await?; // muted meanwhile: the reply never leaves
+        result.map(|_| Response::new(pb::AssignmentUpdateReply {}))
+    }
 }
 
 #[cfg(test)]
@@ -292,6 +336,52 @@ mod tests {
             .registrations;
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].client_id, 10_001);
+    }
+
+    /// D-29: P1's UpdateAssignment, backed by P4's assignment store: stored, a late or repeated
+    /// version is OK and changes nothing, an update without its owner is refused, a node without
+    /// the store answers UNIMPLEMENTED, and the mute gate holds the call and then drops it.
+    #[tokio::test]
+    async fn update_assignment_records_the_highest_version_per_lease() {
+        use crate::assignments::AssignmentStore;
+        use pb::LeaseState::*;
+        let u = |version: u64, state: pb::LeaseState| pb::AssignmentUpdate {
+            request_id: format!("u-{version}"),
+            lease_id: "L1".into(),
+            resource_id: 501,
+            owner: 10_001,
+            holder: 10_002,
+            incident_id: 7,
+            version,
+            state: state as i32,
+            created_at_ms: 1_000,
+            expires_at_ms: 11_000,
+        };
+        assert_eq!(
+            service().update_assignment(Request::new(u(1, Active))).await.unwrap_err().code(),
+            tonic::Code::Unimplemented,
+            "no store"
+        );
+        let store = Arc::new(AssignmentStore::new(None));
+        store.set_ready();
+        let svc = service().with_assignments(store.clone());
+        svc.update_assignment(Request::new(u(2, Active))).await.unwrap();
+        svc.update_assignment(Request::new(u(1, Released))).await.unwrap(); // a late copy: OK
+        svc.update_assignment(Request::new(u(2, Released))).await.unwrap(); // a retry: OK
+        let all = store.audit();
+        assert_eq!((all.len(), all[0].version, all[0].state), (1, 2, Active as i32));
+        assert_eq!(store.active(10_001).len(), 1);
+        let mut no_owner = u(3, Active);
+        no_owner.owner = 0;
+        let err = svc.update_assignment(Request::new(no_owner)).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        // Muted: held until the mute ends, then dropped (UNAVAILABLE); nothing recorded.
+        svc.state.mute_for(Duration::from_millis(200));
+        let held = std::time::Instant::now();
+        let err = svc.update_assignment(Request::new(u(4, Released))).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::Unavailable);
+        assert!(held.elapsed() >= Duration::from_millis(150), "held while muted");
+        assert_eq!(store.audit()[0].version, 2, "a muted node records nothing");
     }
 
     #[tokio::test]

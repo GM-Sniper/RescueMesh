@@ -1052,6 +1052,12 @@ pub(crate) mod tests {
             self.0.deregisters.lock().unwrap().push(r.into_inner());
             Ok(Response::new(pb::DeregisterReply {}))
         }
+        async fn update_assignment(
+            &self,
+            _: Request<pb::AssignmentUpdate>,
+        ) -> Result<Response<pb::AssignmentUpdateReply>, Status> {
+            Ok(Response::new(pb::AssignmentUpdateReply {}))
+        }
     }
 
     fn note(id: &str) -> pb::Note {

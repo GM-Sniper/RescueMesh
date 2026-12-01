@@ -95,6 +95,55 @@ pub struct NoteRecord {
     pub expires_at_ms: u64,
     pub acked: bool,
     pub write_id: String,
+    /// PENDING_UPDATE only (P1's Note fields 10 and 11, D-29); absent in older copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<ForwardRec>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub incident_id: u64,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+/// A PENDING_UPDATE's `ForwardMessage`, as stored (the payload as hex: the node does not use prost).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForwardRec {
+    pub message_id: String,
+    pub origin: ClientId,
+    pub kind: i32,
+    pub zone_scope: Option<ZoneRec>,
+    pub payload_hex: String,
+    pub hops_left: u32,
+    pub created_at_ms: u64,
+}
+
+impl ForwardRec {
+    fn from_pb(m: &pb::ForwardMessage) -> Self {
+        ForwardRec {
+            message_id: m.message_id.clone(),
+            origin: m.origin,
+            kind: m.kind,
+            zone_scope: zone_rec(m.zone_scope),
+            payload_hex: m.payload.iter().map(|b| format!("{b:02x}")).collect(),
+            hops_left: m.hops_left,
+            created_at_ms: m.created_at_ms,
+        }
+    }
+
+    fn to_pb(&self) -> pb::ForwardMessage {
+        let h = self.payload_hex.as_bytes();
+        let nib = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+        pb::ForwardMessage {
+            message_id: self.message_id.clone(),
+            origin: self.origin,
+            kind: self.kind,
+            zone_scope: zone_pb(self.zone_scope),
+            payload: h.chunks(2).map(|p| (nib(p[0]) << 4) | p.get(1).map_or(0, |&c| nib(c))).collect(),
+            hops_left: self.hops_left,
+            created_at_ms: self.created_at_ms,
+        }
+    }
 }
 
 fn zone_rec(z: Option<pb::Zone>) -> Option<ZoneRec> {
@@ -185,6 +234,8 @@ impl NoteRecord {
             expires_at_ms: n.expires_at_ms,
             acked,
             write_id: write_id(),
+            update: n.update.as_ref().map(ForwardRec::from_pb),
+            incident_id: n.incident_id,
         }
     }
 
@@ -200,6 +251,8 @@ impl NoteRecord {
                 urgency: self.urgency,
                 created_at_ms: self.created_at_ms,
                 expires_at_ms: self.expires_at_ms,
+                update: self.update.as_ref().map(ForwardRec::to_pb),
+                incident_id: self.incident_id,
             },
             acked: self.acked,
         }
