@@ -199,6 +199,8 @@ impl Directory for DirectoryService {
         result.map(|_| Response::new(pb::AckNotesReply {})).map_err(to_status)
     }
 
+    /// Presence heartbeat (D-18, D-19a). The rules: `DirectoryRules::heartbeat`, and for client
+    /// writers docs/p4-directory.md, "Presence rules (read this if you write client code)".
     async fn heartbeat(
         &self,
         request: Request<pb::PresenceHeartbeat>,
@@ -222,6 +224,8 @@ impl Directory for DirectoryService {
         result.map(|(reply, _)| Response::new(reply)).map_err(to_status)
     }
 
+    /// Deregister (D-18: removed, 60 s deleted marker). The rules: `DirectoryRules::deregister`,
+    /// and docs/p4-directory.md, "Presence rules (read this if you write client code)".
     async fn deregister(
         &self,
         request: Request<pb::DeregisterRequest>,

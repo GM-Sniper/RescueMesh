@@ -401,6 +401,8 @@ impl DirectoryRules {
 
     /// Presence heartbeat (Contract, "Presence: heartbeat and lease"). Moves this node's in-memory
     /// expiry to its own receipt time plus the lease; nothing is written to the storage.
+    /// Every case, and what the client must do: docs/p4-directory.md, "Presence rules (read this
+    /// if you write client code)".
     ///
     /// | Heartbeat | Answer |
     /// |---|---|
