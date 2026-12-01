@@ -42,6 +42,7 @@ struct Args {
     secs: u64,
     reg_every_s: u64, // 0 = no re-registration
     total_qps: f64,   // > 0: all clients together send this many Queries/s (open loop)
+    heartbeats: bool, // P1's presence heartbeat loop on every client (every 10 s, D-18)
     gateways: Vec<String>,
     metrics: Vec<String>,
     bucket: String,
@@ -58,6 +59,7 @@ impl Args {
             secs: 120,
             reg_every_s: 30,
             total_qps: 0.0,
+            heartbeats: false,
             gateways: "http://127.0.0.1:8331,http://127.0.0.1:8332,http://127.0.0.1:8333".split(',').map(str::to_string).collect(),
             metrics: "127.0.0.1:9341,127.0.0.1:9342,127.0.0.1:9343".split(',').map(str::to_string).collect(),
             bucket: "dirload".into(),
@@ -75,6 +77,7 @@ impl Args {
                 "--secs" => a.secs = val().parse().unwrap(),
                 "--reg-every-s" => a.reg_every_s = val().parse().unwrap(),
                 "--total-qps" => a.total_qps = val().parse().unwrap(),
+                "--heartbeats" => { a.heartbeats = true; i += 1; continue; }
                 "--bucket" => a.bucket = val(),
                 "--out" => a.out = val(),
                 "--node-bin" => a.node_bin = val(),
@@ -277,6 +280,8 @@ async fn main() {
     eprintln!("{} clients registered in {:?}", a.clients, t.elapsed());
     tokio::time::sleep(Duration::from_secs(5)).await; // let background resends settle
 
+    // D-18: P1's heartbeat loop (every 10 s to all three nodes), started before the measurement.
+    let beats: Vec<_> = if a.heartbeats { clients.iter().map(|p| p.spawn_heartbeats()).collect() } else { Vec::new() };
     let stats = Arc::new(Mutex::new(Stats::default()));
     let sent = Arc::new(AtomicU64::new(0));
     let regs_sent = Arc::new(AtomicU64::new(0));
@@ -360,6 +365,9 @@ async fn main() {
     for t in tasks {
         let _ = t.await;
     }
+    for b in beats {
+        b.abort();
+    }
     let secs = a.secs as f64;
 
     let s = stats.lock().unwrap();
@@ -396,7 +404,7 @@ async fn main() {
     let d: Vec<String> = delta.iter().map(|(k, v)| format!("{k:?}: {v}")).collect();
     let text = format!(
         "{{
-  \"clients\": {}, \"mode\": {:?}, \"secs\": {}, \"reg_every_s\": {}, \"total_qps\": {},
+  \"clients\": {}, \"mode\": {:?}, \"secs\": {}, \"reg_every_s\": {}, \"total_qps\": {}, \"heartbeats\": {},
   \"queries_sent\": {n_sent}, \"queries_ok\": {}, \"achieved_ok_qps\": {},
   \"query_errors\": {},
   \"query_ms\": {},
@@ -408,7 +416,7 @@ async fn main() {
   \"s3_computed_query_rps_if_all_run\": {},
   \"node_logs\": {:?}
 }}",
-        a.clients, a.mode, a.secs, a.reg_every_s, a.total_qps, q.len(), f(q.len() as f64 / secs),
+        a.clients, a.mode, a.secs, a.reg_every_s, a.total_qps, a.heartbeats, q.len(), f(q.len() as f64 / secs),
         errs(count_errs(&s.q_err)), pcts(&q),
         regs_sent.load(Ordering::Relaxed), r.len(), errs(count_errs(&s.r_err)), pcts(&r),
         f(total / secs), f(by_type("GET") / secs), f(by_type("LIST") / secs), f(by_type("PUT") / secs),
