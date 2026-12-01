@@ -94,8 +94,9 @@ down does not cut the others off.
 - [ ] In `config/nodes.lab.toml`, set `backend = "s3"` in `[shared_state]`. If SeaweedFS
   will not work, `backend = "memory"` still runs everything, but each node then has its own
   state, and the report must say so.
-- [ ] Reset between runs: `curl -X DELETE http://127.0.0.1:8333/rescuemesh` once, from any
-  PC, then restart the nodes. Never a new bucket name per run (it uses up the volumes).
+- [ ] Reset between runs: `echo "s3.bucket.delete -name rescuemesh" | ./weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888` once, from any
+  PC (in the repo folder), then restart the nodes. Not `curl -X DELETE`: SeaweedFS 4.56 refuses to
+  delete a non-empty bucket (409). Never a new bucket name per run (it uses up the volumes).
 
 **With 3 client PCs** (6 PCs in total): follow `docs/lab-clients.md` on the client PCs.
 
