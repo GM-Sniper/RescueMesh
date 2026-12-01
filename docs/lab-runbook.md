@@ -80,25 +80,26 @@ Every script prints the plan and asks "Start the test?" (`--yes` skips it). Prom
 
 The order runs the least disruptive tests first and leaves the power cuts for last, since a PC that does not come back would end the day.
 
-| Step | Short version (~1.5 h) | Est. | Full version | Est. |
+| Step | Short version (~6.8–6.9 h, see the N1 note) | Est. | Full version | Est. |
 |---|---|---|---|---|
 | 0 SeaweedFS 4.56 | Section 2, step 0 | 10 min | Section 2, step 0 | 10 min |
 | Start state | Section 2 | 5 min | Section 2 | 5 min |
 | 1 N2 | `n2_stale.py --repeats 1 --tag short` | 2 min | `n2_stale.py --tag full` | 5 min |
-| 2 N1 | `n1_race.py --layout split --rounds 500 --repeats 1 --tag short` | 35–40 min | `n1_race.py --layout split --tag full` (1,000 rounds, 3 repeats) | 3.5 h |
+| 2 N1 | `n1_race.py --layout split --rounds 500 --repeats 1 --tag short` | **~5.9 h** | `n1_race.py --layout split --tag full` (1,000 rounds, 3 repeats) | **~35 h** |
 | 3 Storage stopped | `storage_stopped.py --tag short` (3 repeats) | 9 min | `storage_stopped.py --tag full` | 9 min |
 | 4 Rebuild | `rebuild.py --tag short` (3 repeats) | 5 min | `rebuild.py --tag full` | 5 min |
 | 4b Max clients (**optional**) | not in the short version | – | `max_clients.py --layout split --tag full` (3 repeats) | 20–35 min |
 | 5 N3, leader | `n3_outage.py --victim leader --tag short-leader` (3 repeats) | 20–25 min | `n3_outage.py --victim leader --tag full-leader` | 20–25 min |
 | 6 N3, non-leader | not in the short version | – | `n3_outage.py --victim non-leader --tag full-nonleader` | 20–25 min |
-| **Total** | | **~1.4–1.6 h** | | **~4.7–4.9 h** (+20–35 min with step 4b) |
+| **Total** | | **~6.8–6.9 h** (N1 ~5.9 h + the rest 51–56 min) | | **~36.5–36.7 h** (N1 ~35 h + the rest 74–84 min; +20–35 min with step 4b) |
 
 Run every command from the repo root as `python3 scripts/lab/<script> …`.
 
 Steps 3, 4 and 4b run only once `p4/directory` is merged in and dirtool is built (Section 1.4).
 
 **How the estimates were made.** They are estimates, not measurements:
-- **N1**: about 1.0 s per round. A round lasts as long as its slowest writer, and losers wait about 1 s on the gateway's lock (4.56, 3 writers: `spike/seaweedfs/lab-topology/results/race-docker-breakdown-200-serial.json`, trial p50 1,008 ms). 24 writers per round have not been measured. A short-version repeat is 2 modes × 2 phases × 500 rounds = 2,000 rounds; a full repeat is 4,000. Each progress line (every 100 rounds) and `mode_done` gives the real pace. If it is well above 1 s per round, the N1 estimate grows in proportion.
+- **N1** (calibrated Dec 1 on **one machine with local Docker**: `deploy/seaweedfs-docker`, SeaweedFS 4.56, `--layout single`, 24 writers, 50 rounds per mode, 1 repeat, both phases, PC3 = one container `docker kill`ed; raw: `D:\Temp\storage-scratch
+1-calib\`): measured seconds per round, mean: all-up create **9.74**, all-up cas **8.69**, one-down create **11.88**, one-down cas **12.05**, so **42.4 s for one round of each of the 4 modes** (the old estimate assumed 4 × 1.0 s). The whole run (200 rounds, kill, 10 s settles, restart) took 36.1 min; 200 of 200 rounds had exactly one winner. Why so slow: the losers of a round get their 412s one at a time, about 1 s apart, **across all three gateways** (SeaweedFS 4.56 lock retry, not CPU: the containers sat at about 2% CPU), so 24 writers always run into the 10 s per-PUT `--timeout`; the writers still waiting then count as `timeout` (on average 6.3 per round in all-up create, 3.8 in cas, 4.4 with PC3 down, plus 8 `client_error` for the writers aimed at the dead gateway). A round therefore lasts about `--timeout` (10 s; about 12 s with one PC down). Short version: 500 × 42.4 s ≈ 5.9 h; full: 3 × 1,000 × 42.4 s ≈ 35 h. **Neither fits the lab session as written**: at this pace `--rounds 100` is about 71 min per repeat and `--rounds 50` about 35 min. The lab network may change the pace a little, but the 1 s lock steps and the timeout cap come from SeaweedFS and the script, so expect about the same; check the first progress line.
 - **N2**: about 20–40 ms per iteration.
 - **N3**: about 6–8 min per repeat, mostly the PC's boot. The rest is warm-up 20 s, down 30 s, SeaweedFS start ~20 s, tail 30 s, read-back 1–2 min.
 - **Storage stopped**: about 3 min per repeat.
