@@ -238,7 +238,8 @@ impl DirectoryRules {
     /// the same epoch is a retry: the stored answer, nothing written (P4, D-09: Register fans out to
     /// all 3 nodes, and a rewrite per retry made them contend on `If-Match`); a lower epoch is
     /// STALE: nothing written, and the reply carries the stored epoch so the client can register
-    /// with stored + 1 (D-09). To extend its lease a client registers with a higher epoch. An
+    /// with stored + 1 (D-09). A client extends its lease with heartbeats (`heartbeat`), not by
+    /// registering again; a same-epoch retry also moves this node's expiry, nothing written. An
     /// expired entry with the same epoch counts as absent: a fresh entry, without the old suspect
     /// flag. The reply carries every unexpired note.
     pub async fn register(
