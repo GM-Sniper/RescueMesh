@@ -148,22 +148,26 @@ So the peer path is about **7× faster than reading the store**. Against the ful
 
 These are localhost numbers against an in-process fake, in a debug build. In the lab the store side will be slower: SeaweedFS is behind a real gateway and each GET is a network round trip. The peer side is one gRPC message of about 300 KB. **Neither number has been measured on the lab machines yet.**
 
-### Live run: real binaries + SeaweedFS 4.56 (2026-12-01)
+### Live run: real binaries + SeaweedFS 4.56, after D-08c (2026-12-01, rerun)
 
-Three release `node` binaries on one laptop, `backend = "s3"`, bucket `p4sync`, each node on its own gateway (8331/8332/8333). Load: `loadgen`, 8 clients, 40 req/s, resolves after up to 400 ms. In each round a node was killed with TerminateProcess (the Windows SIGKILL) 5 s into the load, stayed down 20 s under load, then restarted.
+Three release `node` binaries built from `d7313f2` on one laptop, `backend = "s3"`, bucket `p4sync`, each node on its own gateway (8331/8332/8333) of a fresh `deploy/seaweedfs-docker` cluster (4.56). Load: `loadgen`, 8 clients, 40 req/s, resolves after up to 400 ms (one 1,800-request run per round; seeds 100,000 apart, since the incident id is `seed + n`). In each round a node was killed with TerminateProcess (the Windows SIGKILL) 5 s into the load, stayed down 20 s under load, then restarted. Then the two full-restart cases. After each case, `peer_copy_hash`. "Start to READY" is the node's own `rejoin: ready took_ms` (from the start of its readiness rule; the process itself starts in about 0.1 s).
 
-| Round | Killed | Refill on restart | Refill time | Start to READY | `peer_copy_hash` after the load |
-|---|---|---|---|---|---|
-| 1 | node 1 | from node 2, 1,323 records | 6 ms | 34 ms | MATCH, 2,983 records on each node |
-| 2 | node 2 | from node 1, 2,663 records | 67 ms | 293 ms | MATCH, 6,161 |
-| 3 | node 3 | from node 1, 5,000 records (first page; the rest followed in the background) | 35 ms | 84 ms | MATCH, 9,270 |
-| fallback | node 1, then nodes 2 and 3 | node 1 restarted alone: from the **store**, 18,868 records | 3,143 ms (2 s wait + about 1.1 s load) | 5,439 ms (it also waits to hear a peer, P3 step 3) | MATCH, 0 numbered records; after new load, MATCH, 299 |
+| Case | Refill on restart | Refill time | Start to READY | `peer_copy_hash` |
+|---|---|---|---|---|
+| Round 1: kill node 1 | from node 3, 1,398 records | 7 ms | 24 ms | MATCH, 3,459 records on each node |
+| Round 2: kill node 2 | from node 1, 4,852 records | 26 ms | 50 ms | MATCH, 6,901 |
+| Round 3: kill node 3 | from node 2, 5,000 records (first page; the rest followed in the background) | 34 ms | 52 ms | MATCH, 10,324 |
+| All 3 killed, restarted one after another, 5 s apart | node 1: from the **store**, 10,325 records, numbered as its own; node 2: from node 1, 10,325; node 3: from node 1, 5,000 (first page) | 1,513 ms; 57 ms; 35 ms | 5,065 ms (it also waits to hear a peer, P3 step 3, until node 2 starts); 78 ms; 60 ms | **MATCH, 10,325**; after 400 more requests, MATCH, 11,125 |
+| All 3 killed, restarted at the same moment | node 1 (lowest id) loads from the store, 11,125 records; nodes 2 and 3 wait for it, then sync from it | 1,618 ms; 1,667 ms; 1,667 ms | 1,637 ms; 1,690 ms; 1,691 ms | **MATCH, 11,125**; after 400 more requests, MATCH, 11,925 |
 
-An earlier pass of rounds 1 to 3 (its hash output was lost to a script bug) gave refill times of 5, 22 and 38 ms and READY at 43, 39 and 60 ms.
+- **D-08c works live.** After a full restart, every node holds every record and the hash covers them. In the first live run (before D-08c) the store-loaded records stayed unnumbered, and the copies MATCHed over 0 records. In the simultaneous case only node 1 loaded; the other two waited about 1.6 s for it, then synced.
+- **No errors on the D-08 path.** No ERROR lines, no peer-sync warnings, no merge conflicts, every restarted node READY.
+- **Load:** rounds 1 and 2: 1,800 of 1,800 requests ok. Round 3: 1,798 of 1,800. The two failures are on the claim path, not on D-08's: one request lost on `resource_taken` in all 3 plan attempts (10 resources at 40 req/s) and then a 2.5 s store timeout; the other ran out of attempts on `resource_taken`. The nodes logged about 80 `shared state unavailable (the client retries)` gateway timeouts on claim writes over the whole run, as in the first live run.
+- Each restart claimed the next incarnation from the store.
 
-Each restart claimed the next incarnation from the store (3, then 4). No peer-sync warnings and no merge conflicts. The node logs do show 90 claim-write timeouts and three `PUT claims/N: HTTP 404` errors, all retried by the client. These are on the claim path, which D-08 does not touch.
-
-**The fallback MATCH says less than it seems.** After all three nodes died, node 1 reloaded 18,868 records from the store into its *unnumbered* map. Nodes 2 and 3 then synced from node 1 and got nothing, because only numbered records travel between peers. So the copies differ (18,868 records vs 0), yet the hash matches, since it covers numbered records only. Lookups stay correct through read-through to the store. **Fixed by D-08c** (section 1): the loading node now numbers what it loads, so nodes 2 and 3 would get all 18,868 records from node 1, and the hash would cover them. The in-process test of exactly this case passes (`full_restart_sequential_boots_sync_from_the_first_loader`). It has not been re-run live yet.
+**The first live run (before D-08c, same day):**
+- **Rounds 1–3:** refill times of 6, 67 and 35 ms; MATCH at 2,983, 6,161 and 9,270 records.
+- **Fallback (node 1 restarted alone after all 3 died):** 18,868 records from the store in 3,143 ms. The copies MATCHed over **0 numbered records**, which is the limit D-08c fixes.
 
 ## 4. The edge case: a commit that was never pushed
 

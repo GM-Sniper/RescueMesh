@@ -84,19 +84,20 @@ Hook (a) is a store wrapper rather than a call in `handle_submit`. It covers all
 ## Rejoin times
 In-process, 2,000 records: peer sync **about 42 ms** (35–64); store load alone about 300 ms; full fallback about 2.35 s.
 
-Live: 3 release binaries on one laptop, SeaweedFS 4.56 (one gateway per node), load at 40 req/s, node killed with TerminateProcess, 20 s down under load, then restarted.
+Live, rerun after D-08c (Dec 1, `d7313f2`): 3 release binaries on one laptop, SeaweedFS 4.56 (fresh `deploy/seaweedfs-docker` cluster, one gateway per node), `loadgen` 8 clients at 40 req/s with resolves. In each round one node was killed with TerminateProcess 5 s into the load, stayed down 20 s under load, then restarted. "Start to READY" is the node's own `rejoin: ready took_ms`.
 
-| Round | Refill | Refill time | Start to READY | `peer_copy_hash` |
+| Case | Refill | Refill time | Start to READY | `peer_copy_hash` |
 |---|---|---|---|---|
-| kill node 1 | from a peer, 1,323 records | 6 ms | 34 ms | MATCH (2,983) |
-| kill node 2 | from a peer, 2,663 records | 67 ms | 293 ms | MATCH (6,161) |
-| kill node 3 | from a peer, 5,000 records (first page) | 35 ms | 84 ms | MATCH (9,270) |
-| all 3 killed, node 1 restarted alone | from the store, 18,868 records | 3,143 ms (2 s wait + 1.1 s load) | 5,439 ms (also waits to hear a peer) | MATCH |
+| kill node 1 | from node 3, 1,398 records | 7 ms | 24 ms | MATCH, 3,459 on each node |
+| kill node 2 | from node 1, 4,852 records | 26 ms | 50 ms | MATCH, 6,901 |
+| kill node 3 | from node 2, 5,000 records (first page) | 34 ms | 52 ms | MATCH, 10,324 |
+| **all 3 killed, restarted one after another** (5 s apart) | node 1: from the **store**, 10,325 records; nodes 2 and 3: from node 1 | 1,513 ms; 57 ms; 35 ms | 5,065 ms (waits to hear a peer); 78 ms; 60 ms | **MATCH, 10,325 on each node**; after 400 more requests, MATCH, 11,125 |
+| **all 3 killed, restarted at the same moment** | node 1 loads from the store, 11,125 records; nodes 2 and 3 wait, then sync from node 1 | 1,618 ms; 1,667 ms; 1,667 ms | 1,637 ms; 1,690 ms; 1,691 ms | **MATCH, 11,125**; after 400 more requests, MATCH, 11,925 |
 
-There were no peer-sync warnings and no merge conflicts. Claim-write timeouts and three `PUT claims/N: HTTP 404` errors did occur; the client retried them all, and they are not on the D-08 path. The live run predates the rebase: a 404 on an `If-Match` PUT is the case `e1f4606` ("a lost swap, not an error") now handles.
+So the D-08c fix works live: after a full restart every node holds every record and the hash covers them (the earlier live fallback run had MATCHed over 0 numbered records). No ERROR lines, no peer-sync warnings, no merge conflicts. The client-retried claim-path timeouts are still there (about 80 `shared state unavailable` warnings over the run), and in round 3 2 of 1,800 requests failed after their retries, on the claim path: `resource_taken` on all 3 plan attempts, then a 2.5 s store timeout. Neither is on the D-08 path.
 
 ## Mute-to-ready effect (P3, P6)
 Readiness now also waits for the copy refill. With a live peer that adds about **+40 ms** (live: 6–67 ms). If no peer answers it adds **+2 s plus a store load** (live: about 1.1 s for 18.9k records). This lengthens P6's MUTE_END → READY only in that case. With D-08c, a node that finds no ready copy may also wait for a lower-id node: **at most 5 s** while it is still starting, and while it is loading only as long as its load makes progress. A lower-id node hung in its boot therefore costs the others about 5 s, well inside the 20 s failure budget.
 
 ## Fixed in this PR (D-08c): records loaded from the store now sync
-In the first live fallback run, the node that reloaded from the store kept those records unnumbered. So its peers never received them, and the hash MATCHed over 0 numbered records. Now the loading node numbers everything it loads as its own, `(self, incarnation, 1..N)` in key order, and the lowest id loads while the others wait. Test (a) above is exactly that live scenario: all three end with every record and a non-zero MATCH. The live run has not been repeated since the fix.
+In the first live fallback run, the node that reloaded from the store kept those records unnumbered. So its peers never received them, and the hash MATCHed over 0 numbered records. Now the loading node numbers everything it loads as its own, `(self, incarnation, 1..N)` in key order, and the lowest id loads while the others wait. Test (a) above is exactly that live scenario: all three end with every record and a non-zero MATCH. The live rerun on Dec 1 confirms it (sequential restart: MATCH at 10,325 records; simultaneous: MATCH at 11,125).
