@@ -54,7 +54,11 @@ A muted node sends nothing (its outboxes skip) and answers nothing: incoming cal
 Before D-08c, a node that loaded from the store kept those records in a separate unnumbered map. They served lookups, but they never travelled to peers and were not in the hash. So after a whole-cluster restart the first node held everything, its peers held nothing, and `peer_copy_hash` still said MATCH (the live fallback run below). D-08c makes these records ordinary.
 
 1. **Store-loaded records are numbered.** The loading node numbers every record it reads as its own, `(self, incarnation, next seq)` in key order: 1..N in a fresh process. Ordinary `SyncSince` then carries them. The loaded records are not pushed through the outboxes. Peers fetch them by `SyncSince`, either on their own rejoin or by anti-entropy.
-2. **Lowest id loads, the others wait.** A rejoining node syncs only from a peer whose copy is READY. If none answers within 2 s, it checks the peers that did answer. If a lower-id one is still STARTING or LOADING, it polls that node every 100 ms until its copy is ready, then syncs from it. Otherwise it loads itself. Each wait is only for a lower id, so waits cannot form a cycle. The total wait is capped at 60 s. The state travels in `SyncSinceReply.copy_state`: STARTING, LOADING or READY. A node without D-08c sends UNSPECIFIED, which counts as READY.
+2. **Lowest id loads, the others wait.** A rejoining node syncs only from a peer whose copy is READY. If none answers within 2 s, it checks the peers that did answer. If a lower-id one is still STARTING or LOADING, it polls that node every 100 ms. Once that node's copy is ready, it syncs from it. Each wait is only for a lower id, so waits cannot form a cycle. The state travels in `SyncSinceReply.copy_state`: STARTING, LOADING or READY. A node without D-08c sends UNSPECIFIED, which counts as READY.
+   - **STARTING: at most 5 s**, counted from that node's first "starting" answer. A healthy node turns LOADING or READY well within that. One hung in its boot must not keep the others unready past the 20 s failure budget.
+   - **LOADING: only while it makes progress.** The loader reports `SyncSinceReply.load_progress`: keys listed plus records read so far. The wait lasts as long as that number moves. 5 s without progress ends it.
+   - **No answer:** the wait ends at once.
+   - **When a wait ends without a ready copy,** the node loads from the store itself, straight away, with no second round of asking. If the lower node loads too after all, the safety net (item 3) records the second numbers without storing anything twice.
    - *Beyond the brief:* the brief said to wait for a lower id that is *loading*. Waiting for one that is still *starting* as well is what makes a simultaneous boot of all three load once rather than three times (tested).
 3. **Safety net.** Some records arrive under a number this node doesn't hold, for a key (request id) it already holds. Two loaders produce these, and so does a store load meeting copies of the same commits.
    - **Identical contents:** the record is not stored again. The number *is* recorded: the stream's entry points at the record already held (the same allocation), so the vector advances and nothing is resent or seen as a gap. Counted in `duplicates`.
@@ -69,7 +73,7 @@ Before D-08c, a node that loaded from the store kept those records in a separate
    - *Why a floor rather than deleting the line:* a peer that has not retired yet would see the stream missing from the vector and resend all of it every round. And a restarted node could never get the stream at all.
 5. **The hash covers every record by key.** With no unnumbered map left, `copy_hash` and `copy_records` describe the whole copy.
 
-Proto (new fields only): `SyncSinceRequest.floors = 5`; `SyncSinceReply.copy_state = 7` and `floors = 8`; new `enum CopyState` and `message IncarnationFloor`.
+Proto (new fields only): `SyncSinceRequest.floors = 5`; `SyncSinceReply.copy_state = 7`, `floors = 8` and `load_progress = 9`; new `enum CopyState` and `message IncarnationFloor`.
 
 ## 2. The hooks in other people's code
 
@@ -79,7 +83,7 @@ Everything else is new files: `peer_sync.rs`, `peer_sync_tests.rs` and `examples
 |---|---|---|---|
 | (a) push after a successful commit | `main.rs` (P1; the S3 branch is P5's) | `+12 −1` | Wraps the S3 store with `PeerSync::wrap`. The wrapper calls the real store and, only on `Committed` or a successful resolve, numbers the record and queues the push. Also `attach` (mute and readiness handle, anti-entropy) and one `add_optional_service` line to serve the RPCs. Plus the `mod peer_sync;` line. |
 | (b) extra readiness condition | `rejoin.rs` (P3), `state.rs` (P1) | `+4`, `+4` | `rejoin.rs`: one call, `peer_sync::rejoin_condition(state)`, after the store reload and before "a peer was heard". `state.rs`: one `peer_sync` field (a `OnceLock`, empty on the memory backend) so the rule can reach the copy. |
-| (c) the two RPCs | `proto/rescuemesh.proto` (P1) | `+96` | A new `PeerSync` service and new messages at the end of the file (76 lines for D-08, 20 for D-08c's new fields, enum and message). No existing field, message or service changed. |
+| (c) the two RPCs | `proto/rescuemesh.proto` (P1) | `+98` | A new `PeerSync` service and new messages at the end of the file (76 lines for D-08, 22 for D-08c's new fields, enum and message). No existing field, message or service changed. |
 
 ### Where this differs from the brief, and why
 
@@ -121,7 +125,7 @@ Each test runs in-process: 3 nodes, real gRPC between them over localhost, one f
 | `no_peer_answers_so_the_store_is_used_after_2_s` | Peers are configured, none answers. | The copy comes from the store after 2.0–4.0 s (asserted). The restart took the next incarnation (n + 1). |
 | `a_node_started_alone_becomes_ready_through_the_store_fallback` | A 1-node config, run through `rejoin.rs` (hook b). | Ready. Source: Store, 1 record. The lookup is answered from the copy. |
 
-**D-08c tests** (after rebasing on `p4/f4-check` 7fc0ec0). All 13 peer-sync tests ran 4 times: 52 of 52 passed. The full workspace is green: node 199 passed, 15 ignored (the live-gateway tests). The other session's SeaweedFS tests were running at the same time, so these timings are about 4× the quiet-machine ones.
+**D-08c tests** (after rebasing on `p4/f4-check` 7fc0ec0). All 13 peer-sync tests ran 4 times: 52 of 52 passed. After the 5 s cap was added there are 14, run 3 times: 42 of 42. The full workspace is green: node 200 passed, 15 ignored (the live-gateway tests). The other session's SeaweedFS tests were running at the same time, so these timings are about 4× the quiet-machine ones.
 
 | Test | What it shows | Result |
 |---|---|---|
@@ -130,6 +134,7 @@ Each test runs in-process: 3 nodes, real gRPC between them over localhost, one f
 | `simultaneous_boot_lowest_id_loads_and_the_others_wait` (b) | All three boot at once. | Only node 1 loads (Store, 58–132 ms, with no 2 s wait since every peer answered "starting"). Nodes 2 and 3 wait, then sync from a ready peer (115–200 ms). 0 duplicates anywhere, so there was one loader. |
 | `closed_streams_retire_and_the_vector_shrinks` (c) | Node 1 commits 10, restarts, commits 5 more. Then three rounds of exchanges. | Vector lines **[2, 2, 2] → [1, 1, 1]**, floors `{1: 2}` on every node. 15 records still on each. Node 3 is then restarted (no floor): it gets all 15, the retired stream's included, and retires it in turn. |
 | `two_versions_of_one_key_are_a_conflict_and_reread` | Unit test of the safety net. | The same record under a second number is recorded as a duplicate. A different version is a conflict, and the key is queued for a store re-read. Every number is in the vector. |
+| `a_lower_node_hung_in_startup_delays_the_others_at_most_5_s` | Node 1 answers but stays STARTING forever (its rejoin never runs). Node 3 is down. Node 2 boots. | Node 2 waits for node 1 for 5 s, then loads its 20 records from the store. **Ready after 5,042–5,087 ms** (3 runs; asserted between 5 and 7 s). Node 1 is still STARTING. |
 
 ### Rejoin times, 2,000 records (5 runs; the peer path and the store load 3 times per run)
 
