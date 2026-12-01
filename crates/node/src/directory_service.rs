@@ -57,7 +57,7 @@ impl DirectoryService {
 }
 
 /// The node's wall clock in unix ms: registration and note expiry use it (Contract rule 3).
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 

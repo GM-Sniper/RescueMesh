@@ -291,6 +291,12 @@ pub struct SharedStateConfig {
     pub lease_ms: u64,
     /// Per HTTP call, not per request.
     pub request_timeout_ms: u64,
+    /// P4 (D-18): how long a Deregister's tombstone is kept (Contract decision: 60 s).
+    pub directory_tombstone_ms: u64,
+    /// P4 (D-19): how often each node runs an anti-entropy round with one live peer.
+    pub directory_sync_ms: u64,
+    /// P4 (D-17): how often each node removes expired entries and old tombstones.
+    pub directory_sweep_ms: u64,
 }
 
 impl Default for SharedStateConfig {
@@ -302,6 +308,9 @@ impl Default for SharedStateConfig {
             lease_ms: 10_000,
             // Racing writers can wait ~1 s on the gateway's lock (measured Oct 31).
             request_timeout_ms: 2_500,
+            directory_tombstone_ms: 60_000,
+            directory_sync_ms: 30_000,
+            directory_sweep_ms: 1_000,
         }
     }
 }
@@ -318,6 +327,9 @@ impl SharedStateConfig {
         }
         if self.request_timeout_ms == 0 {
             bail!("shared_state.request_timeout_ms must be greater than zero");
+        }
+        if self.directory_tombstone_ms == 0 || self.directory_sync_ms == 0 || self.directory_sweep_ms == 0 {
+            bail!("shared_state.directory_tombstone_ms, directory_sync_ms and directory_sweep_ms must be greater than zero");
         }
         // The commit gives up if half the lease passes before the record is written,
         // so the lease must comfortably exceed a few HTTP calls.

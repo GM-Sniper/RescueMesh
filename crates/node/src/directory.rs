@@ -21,8 +21,7 @@
 //! finds it and does not bring it back.
 //! Times are the node's clock in unix ms, passed in as `now_ms` so tests control the clock.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use common::config::{ClientIdentity, DirectoryConfig, FIRST_CLIENT_ID};
@@ -96,92 +95,43 @@ pub trait DirectoryStore: Send + Sync {
 
     /// Removes one note for good. A note that is not there is fine.
     async fn delete_note(&self, client_id: ClientId, note_id: &str) -> Result<(), DirectoryError>;
+
+    /// P4 (D-17): this node's own presence view of the client (expiry and last heartbeat seq),
+    /// counted from this node's receipt times. Never written to the storage.
+    fn live(&self, client_id: ClientId) -> Option<Live>;
+
+    /// P4 (D-17): sets this node's presence view of the client.
+    fn set_live(&self, client_id: ClientId, live: Live);
+
+    /// P4 (D-18): the epoch of an unexpired deleted marker (tombstone) for the client, if any.
+    fn tombstone(&self, client_id: ClientId, now_ms: u64) -> Option<u64>;
+
+    /// P4 (D-18): Deregister. Removes the entry (if its epoch is `epoch` or older) and this
+    /// node's presence view, and keeps a tombstone (client_id, epoch) for the tombstone time, so
+    /// a late copy of an older Register cannot bring the client back.
+    async fn remove(&self, client_id: ClientId, epoch: u64, now_ms: u64) -> Result<(), DirectoryError>;
 }
 
-/// The in-memory stand-in: one table per node, gone on restart.
-#[derive(Default)]
-pub struct MemoryDirectoryStore {
-    inner: Mutex<MemoryInner>,
+/// P4 (D-17): a client's presence on this node, in memory only (Contract: a heartbeat is never
+/// written to the storage). Each node counts it from its own receipt time, so no clocks are
+/// compared. Moved from P1's `DirectoryRules` into the store (Dec 1), so the store's table, its
+/// sweep and its sync see one entry per client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Live {
+    /// The registration it belongs to: a heartbeat for another epoch does not count.
+    pub epoch: u64,
+    /// The highest heartbeat seq seen for this epoch (0 = only the Register so far).
+    pub seq: u64,
+    /// This node's clock, unix ms: the entry is live until then.
+    pub until_ms: u64,
 }
 
-#[derive(Default)]
-struct MemoryInner {
-    registrations: HashMap<ClientId, (pb::Registration, Version)>,
-    notes: HashMap<ClientId, HashMap<String, StoredNote>>, // recipient -> note_id -> note
-    last_version: u64,
-}
+/// P4 (D-18): how long a deleted marker is kept by default (Contract decision, 60 s).
+pub const DEFAULT_TOMBSTONE_MS: u64 = 60_000;
 
-impl MemoryDirectoryStore {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-#[async_trait]
-impl DirectoryStore for MemoryDirectoryStore {
-    async fn get(
-        &self,
-        client_id: ClientId,
-    ) -> Result<Option<(pb::Registration, Version)>, DirectoryError> {
-        Ok(self.inner.lock().unwrap().registrations.get(&client_id).cloned())
-    }
-
-    async fn put(
-        &self,
-        reg: pb::Registration,
-        expected: Option<Version>,
-        _now_ms: u64,
-    ) -> Result<bool, DirectoryError> {
-        let mut inner = self.inner.lock().unwrap();
-        let current = inner.registrations.get(&reg.client_id).map(|(_, v)| v.as_str());
-        if current != expected.as_deref() {
-            return Ok(false); // someone wrote in between: the caller reads again
-        }
-        inner.last_version += 1;
-        let version = inner.last_version.to_string();
-        inner.registrations.insert(reg.client_id, (reg, version));
-        Ok(true)
-    }
-
-    async fn list(&self) -> Result<Vec<pb::Registration>, DirectoryError> {
-        let inner = self.inner.lock().unwrap();
-        Ok(inner.registrations.values().map(|(r, _)| r.clone()).collect())
-    }
-
-    async fn add_note(&self, note: pb::Note) -> Result<bool, DirectoryError> {
-        let mut inner = self.inner.lock().unwrap();
-        let mine = inner.notes.entry(note.to).or_default();
-        if mine.contains_key(&note.note_id) {
-            return Ok(false);
-        }
-        mine.insert(note.note_id.clone(), StoredNote { note, acked: false });
-        Ok(true)
-    }
-
-    async fn notes_for(&self, client_id: ClientId) -> Result<Vec<StoredNote>, DirectoryError> {
-        let inner = self.inner.lock().unwrap();
-        Ok(inner
-            .notes
-            .get(&client_id)
-            .map(|m| m.values().cloned().collect())
-            .unwrap_or_default())
-    }
-
-    async fn ack_note(&self, client_id: ClientId, note_id: &str) -> Result<(), DirectoryError> {
-        let mut inner = self.inner.lock().unwrap();
-        if let Some(n) = inner.notes.get_mut(&client_id).and_then(|m| m.get_mut(note_id)) {
-            n.acked = true;
-        }
-        Ok(())
-    }
-
-    async fn delete_note(&self, client_id: ClientId, note_id: &str) -> Result<(), DirectoryError> {
-        if let Some(mine) = self.inner.lock().unwrap().notes.get_mut(&client_id) {
-            mine.remove(note_id);
-        }
-        Ok(())
-    }
-}
+/// The in-memory stand-in: P4 (D-17, Dec 1) the memory-first store without a storage backup, so
+/// both backends run the same table, presence, tombstone, sweep and sync code.
+pub type MemoryDirectoryStore = crate::memory_first::MemoryFirstStore;
 
 /// What a call did. Goes into the node's directory log, so convergence can be measured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,51 +200,37 @@ impl Outcome {
 /// client retry. With one entry per client, only the client's own retries race, so 8 is plenty.
 const MAX_SWAP_ATTEMPTS: usize = 8;
 
-/// A client's presence on this node, in memory only (Contract: a heartbeat is never written to
-/// the storage). Each node counts it from its own receipt time, so no clocks are compared.
-#[derive(Debug, Clone, Copy)]
-struct Live {
-    /// The registration it belongs to: a heartbeat for another epoch does not count.
-    epoch: u64,
-    /// The highest heartbeat seq seen for this epoch (0 = only the Register so far).
-    seq: u64,
-    /// This node's clock, unix ms: the entry is live until then.
-    until_ms: u64,
-}
-
 /// The Contract's rules, on top of any [`DirectoryStore`].
 pub struct DirectoryRules {
     store: Arc<dyn DirectoryStore>,
     cfg: DirectoryConfig,
-    /// client_id -> presence on this node (see `Live`). The stored `expires_at_ms` is only the
-    /// fallback, for an entry this node has not seen a Register or heartbeat for (e.g. read back
-    /// from the storage after a restart).
-    presence: Mutex<HashMap<ClientId, Live>>,
+    // P4 (D-17, Dec 1): P1's `presence` map moved into the store (`DirectoryStore::live`).
 }
 
 impl DirectoryRules {
     pub fn new(store: Arc<dyn DirectoryStore>, cfg: DirectoryConfig) -> Self {
-        DirectoryRules { store, cfg, presence: Mutex::new(HashMap::new()) }
+        DirectoryRules { store, cfg }
     }
 
-    /// When `reg` stops being live on this node: the in-memory presence for its epoch if there is
-    /// one, otherwise the stored expiry.
+    /// When `reg` stops being live on this node: this node's presence view for its epoch.
+    /// P4 (D-18, Dec 1): no fallback to the stored `expires_at_ms` (another machine's clock). The
+    /// view comes from this node's own receipt time, the reload lease or a synced remaining lease;
+    /// an entry without one counts as expired.
     fn expiry(&self, reg: &pb::Registration) -> u64 {
-        match self.presence.lock().unwrap().get(&reg.client_id) {
+        match self.store.live(reg.client_id) {
             Some(live) if live.epoch == reg.epoch => live.until_ms,
-            _ => reg.expires_at_ms,
+            _ => 0,
         }
     }
 
     /// The entry is live (as Register or a heartbeat said) until `until_ms`. A newer epoch starts
     /// over at seq 0; the same epoch keeps its highest seq.
     fn set_live(&self, client_id: ClientId, epoch: u64, until_ms: u64) {
-        let mut presence = self.presence.lock().unwrap();
-        let seq = match presence.get(&client_id) {
+        let seq = match self.store.live(client_id) {
             Some(live) if live.epoch == epoch => live.seq,
             _ => 0,
         };
-        presence.insert(client_id, Live { epoch, seq, until_ms });
+        self.store.set_live(client_id, Live { epoch, seq, until_ms });
     }
 
     /// Register: a higher epoch replaces the entry, clears the suspect flag and sets a new expiry;
@@ -311,6 +247,19 @@ impl DirectoryRules {
     ) -> Result<(pb::RegisterReply, Outcome), DirectoryError> {
         check_register(&req)?;
         let lease = self.cfg.registration_lease_ms;
+        if let Some(dead) = self.store.tombstone(req.client_id, now_ms) {
+            if req.epoch <= dead {
+                // D-18: deregistered at epoch `dead`. A copy of that or an older Register is
+                // STALE, so a late retry cannot bring the client back; a higher epoch registers.
+                let reply = pb::RegisterReply {
+                    expires_in_ms: 0,
+                    notes: self.pending_notes(req.client_id, now_ms).await?,
+                    stale: true,
+                    stored_epoch: dead,
+                };
+                return Ok((reply, Outcome::IgnoredOlder));
+            }
+        }
         for _ in 0..MAX_SWAP_ATTEMPTS {
             let (new, expected, outcome) = match self.store.get(req.client_id).await? {
                 None => (fresh(&req, now_ms + lease), None, Outcome::Created),
@@ -422,8 +371,12 @@ impl DirectoryRules {
             let Some((mut cur, v)) = self.store.get(req.target).await? else {
                 return Ok(Outcome::UnknownTarget);
             };
-            if self.expiry(&cur) <= now_ms {
-                return Ok(Outcome::UnknownTarget); // expired: Query already leaves it out
+            // P4 (D-17): one read of this node's presence view. If it already belongs to another
+            // epoch, a Register replaced the entry after our read: read again.
+            match self.store.live(req.target) {
+                Some(l) if l.epoch != cur.epoch => continue,
+                Some(l) if l.until_ms > now_ms => {}
+                _ => return Ok(Outcome::UnknownTarget), // expired: Query already leaves it out
             }
             if req.epoch != 0 && req.epoch != cur.epoch {
                 return Ok(Outcome::StaleReport); // about another registration than the stored one
@@ -465,36 +418,40 @@ impl DirectoryRules {
             expires_in_ms,
         };
         let Some((cur, _)) = self.store.get(req.client_id).await? else {
+            // D-18: no entry here (never registered, deregistered or swept): register again.
             return Ok((reply(pb::PresenceStatus::Unknown, 0), Outcome::Unknown));
         };
         if req.epoch < cur.epoch {
+            // D-18: an older epoch is a late copy from before the client re-registered: ignored.
             return Ok((reply(pb::PresenceStatus::Ignored, 0), Outcome::HeartbeatIgnored));
         }
-        if req.epoch > cur.epoch || self.expiry(&cur) <= now_ms {
+        if req.epoch > cur.epoch {
+            // D-19a: newer epoch => UNKNOWN; this node missed a Register, the client re-registers.
+            return Ok((reply(pb::PresenceStatus::Unknown, 0), Outcome::Unknown));
+        }
+        if self.expiry(&cur) <= now_ms {
+            // D-18: expired here: UNKNOWN, the client registers again.
             return Ok((reply(pb::PresenceStatus::Unknown, 0), Outcome::Unknown));
         }
         let lease = self.cfg.registration_lease_ms;
-        let mut presence = self.presence.lock().unwrap();
-        let live = presence
-            .entry(req.client_id)
-            .and_modify(|l| {
-                if l.epoch != cur.epoch {
-                    *l = Live { epoch: cur.epoch, seq: 0, until_ms: l.until_ms };
-                }
-            })
-            .or_insert(Live { epoch: cur.epoch, seq: 0, until_ms: cur.expires_at_ms });
+        // expiry() above found a view for this epoch, so there is one.
+        let live = self.store.live(req.client_id).expect("a live entry has a presence view");
         if req.seq <= live.seq {
+            // D-18: seq not above the last one = a late or repeated copy: ignored (so a client's
+            // seq must count up per heartbeat).
             return Ok((reply(pb::PresenceStatus::Ignored, 0), Outcome::HeartbeatIgnored));
         }
-        live.seq = req.seq;
-        live.until_ms = now_ms + lease;
+        // D-18: same epoch, newer seq: live until this node's own receipt time + lease.
+        self.store.set_live(req.client_id, Live { epoch: cur.epoch, seq: req.seq, until_ms: now_ms + lease });
         Ok((reply(pb::PresenceStatus::Ok, lease), Outcome::Alive))
     }
 
-    /// Deregister: a clean exit. The entry stops being live on this node now (a later Register
-    /// brings it back: the same epoch starts fresh, as for any expired entry). A Deregister with an
-    /// older epoch than stored is ignored, so a late one cannot remove a newer registration. Safe
-    /// to repeat. The stored entry is kept, expired, so its epoch still orders later messages.
+    /// Deregister: a clean exit (docs/p4-directory.md, "Presence rules"). P4 (D-18, Dec 1),
+    /// replacing P1's soft delete: with an epoch at or above the stored one, the entry is removed
+    /// and a tombstone (client_id, epoch) is kept for 60 s, so a late copy of an older Register
+    /// cannot bring the client back; the storage copy is deleted in the background only if it is
+    /// not newer. An older epoch is ignored, so a late Deregister cannot remove a newer
+    /// registration. Safe to repeat. A node without the entry still keeps the tombstone.
     pub async fn deregister(
         &self,
         req: &pb::DeregisterRequest,
@@ -502,27 +459,15 @@ impl DirectoryRules {
     ) -> Result<Outcome, DirectoryError> {
         need_request_id(&req.request_id)?;
         need_client_id(req.client_id, "client_id")?;
-        for _ in 0..MAX_SWAP_ATTEMPTS {
-            let Some((mut cur, v)) = self.store.get(req.client_id).await? else {
-                return Ok(Outcome::AlreadyGone);
-            };
-            if req.epoch < cur.epoch {
-                return Ok(Outcome::IgnoredOlder);
-            }
-            if self.expiry(&cur) <= now_ms {
-                self.presence.lock().unwrap().remove(&req.client_id);
-                return Ok(Outcome::AlreadyGone);
-            }
-            cur.expires_at_ms = now_ms;
-            if self.store.put(cur, Some(v), now_ms).await? {
-                self.presence.lock().unwrap().remove(&req.client_id);
-                return Ok(Outcome::Deregistered);
-            }
+        let cur = self.store.get(req.client_id).await?.map(|(r, _)| r);
+        if cur.as_ref().is_some_and(|c| req.epoch < c.epoch) {
+            // D-18: older than the stored registration: a late Deregister, ignored.
+            return Ok(Outcome::IgnoredOlder);
         }
-        Err(DirectoryError::Unavailable(format!(
-            "client {}: entry kept changing during deregister",
-            req.client_id
-        )))
+        let was_live = cur.as_ref().is_some_and(|c| self.expiry(c) > now_ms);
+        // D-18: epoch >= stored: removed, tombstone (client_id, epoch) for 60 s.
+        self.store.remove(req.client_id, req.epoch, now_ms).await?;
+        Ok(if was_live { Outcome::Deregistered } else { Outcome::AlreadyGone })
     }
 
     /// LeaveNote: store it unless the same note_id is there (a retry). The node stamps the times.
@@ -1060,6 +1005,18 @@ mod tests {
         }
         async fn delete_note(&self, id: ClientId, note_id: &str) -> Result<(), DirectoryError> {
             self.inner.delete_note(id, note_id).await
+        }
+        fn live(&self, id: ClientId) -> Option<Live> {
+            self.inner.live(id)
+        }
+        fn set_live(&self, id: ClientId, live: Live) {
+            self.inner.set_live(id, live)
+        }
+        fn tombstone(&self, id: ClientId, now_ms: u64) -> Option<u64> {
+            self.inner.tombstone(id, now_ms)
+        }
+        async fn remove(&self, id: ClientId, epoch: u64, now_ms: u64) -> Result<(), DirectoryError> {
+            self.inner.remove(id, epoch, now_ms).await
         }
     }
 

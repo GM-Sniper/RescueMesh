@@ -41,6 +41,8 @@ mod dispatch;
 mod directory;
 // P4, Phase 2: the directory on SeaweedFS (D-10), used when [shared_state] backend = "s3".
 mod s3_directory;
+// P4 (D-17..D-19): the memory-first directory (both backends), its sync and the assignments.
+mod memory_first;
 #[cfg(test)]
 mod fake_s3;
 mod directory_log;
@@ -58,7 +60,7 @@ use common::pb::directory_server::DirectoryServer;
 use common::pb::node_server::NodeServer;
 use tracing_subscriber::EnvFilter;
 
-use crate::directory::{DirectoryRules, DirectoryStore, MemoryDirectoryStore};
+use crate::directory::{DirectoryRules, DirectoryStore};
 use crate::directory_log::DirectoryLog;
 use crate::directory_service::DirectoryService;
 use crate::election_log::ElectionLog;
@@ -160,7 +162,8 @@ async fn main() -> anyhow::Result<()> {
     // "s3" connects to the SeaweedFS S3 gateway named in [shared_state] (see s3_store.rs).
     let backend = config.shared_state.clone();
     // The directory's storage: P1's in-memory stand-in, or one shared table on SeaweedFS.
-    let mut directory_store: Arc<dyn DirectoryStore> = Arc::new(MemoryDirectoryStore::new());
+    // P4 (D-17): the directory is memory-first on every backend; with s3 the storage is its backup.
+    let mut directory_backup: Option<Arc<s3_directory::S3DirectoryStore>> = None;
     let mut node_state = NodeState::new(args.id, config, peers)
         .with_fault_log(fault_log)
         .with_election_log(election_log)
@@ -170,7 +173,7 @@ async fn main() -> anyhow::Result<()> {
             .await
             .with_context(|| format!("cannot reach the shared state at {}/{}", backend.endpoint, backend.bucket))?;
         let s3 = Arc::new(s3);
-        directory_store = Arc::new(s3_directory::S3DirectoryStore::new(s3.clone()));
+        directory_backup = Some(Arc::new(s3_directory::S3DirectoryStore::new(s3.clone())));
         // Every 5 s: give back resources still claimed by already-resolved incidents, and free
         // claims abandoned by a node that died before committing (the snapshot needs this).
         let sweeper = s3.clone();
@@ -214,6 +217,26 @@ async fn main() -> anyhow::Result<()> {
     let directory_log_path = format!("logs/directory-node{}.csv", args.id);
     let directory_log = DirectoryLog::open(&directory_log_path, args.id, &run_id)
         .with_context(|| format!("cannot open directory log {directory_log_path}"))?;
+    let times = memory_first::Times {
+        lease_ms: state.config.directory.registration_lease_ms,
+        tombstone_ms: backend.directory_tombstone_ms,
+    };
+    let memory_first = Arc::new(memory_first::MemoryFirstStore::unready(directory_backup, times));
+    memory_first.spawn_background(std::time::Duration::from_millis(backend.directory_sweep_ms));
+    {
+        // D-19: rebuild before answering: the storage copy (one lease from now), then a peer.
+        // Until then every directory call answers Unavailable.
+        let store = memory_first.clone();
+        tokio::spawn(async move {
+            match store.load_backup(directory_service::now_ms()).await {
+                Ok((regs, notes)) => tracing::info!(regs, notes, "directory: loaded the storage copy"),
+                Err(e) => tracing::warn!(?e, "directory: storage not reachable at start; peers only"),
+            }
+            store.set_ready();
+            tracing::info!("directory: ready");
+        });
+    }
+    let directory_store: Arc<dyn DirectoryStore> = memory_first.clone();
     let directory_rules = DirectoryRules::new(directory_store, state.config.directory);
     let directory = DirectoryService::new(state.clone(), Arc::new(directory_rules))
         .with_log(Arc::new(directory_log));
