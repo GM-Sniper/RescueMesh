@@ -40,7 +40,8 @@ struct Args {
     clients: u32,
     mode: String, // open | closed
     secs: u64,
-    reg_every_s: u64,
+    reg_every_s: u64, // 0 = no re-registration
+    total_qps: f64,   // > 0: all clients together send this many Queries/s (open loop)
     gateways: Vec<String>,
     metrics: Vec<String>,
     bucket: String,
@@ -56,6 +57,7 @@ impl Args {
             mode: String::new(),
             secs: 120,
             reg_every_s: 30,
+            total_qps: 0.0,
             gateways: "http://127.0.0.1:8331,http://127.0.0.1:8332,http://127.0.0.1:8333".split(',').map(str::to_string).collect(),
             metrics: "127.0.0.1:9341,127.0.0.1:9342,127.0.0.1:9343".split(',').map(str::to_string).collect(),
             bucket: "dirload".into(),
@@ -72,6 +74,7 @@ impl Args {
                 "--mode" => a.mode = val(),
                 "--secs" => a.secs = val().parse().unwrap(),
                 "--reg-every-s" => a.reg_every_s = val().parse().unwrap(),
+                "--total-qps" => a.total_qps = val().parse().unwrap(),
                 "--bucket" => a.bucket = val(),
                 "--out" => a.out = val(),
                 "--node-bin" => a.node_bin = val(),
@@ -283,8 +286,10 @@ async fn main() {
     let mut tasks = Vec::new();
     for (k, p) in clients.iter().enumerate() {
         let mut rng = Rng(0xA5A5_5A5A_1234_5678 ^ (k as u64 + 1));
-        let phase = Duration::from_millis(rng.below(1000));
-        let reg_phase = Duration::from_millis(rng.below(a.reg_every_s * 1000));
+        // Each client's Query period: 1 s, or N / total_qps s when a total rate is given.
+        let period = if a.total_qps > 0.0 { Duration::from_secs_f64(f64::from(a.clients) / a.total_qps) } else { Duration::from_secs(1) };
+        let phase = Duration::from_micros(rng.below(period.as_micros() as u64));
+        let reg_phase = Duration::from_millis(rng.below(a.reg_every_s.max(1) * 1000));
         // Queries.
         {
             let (p, stats, sent) = (p.clone(), stats.clone(), sent.clone());
@@ -315,11 +320,11 @@ async fn main() {
                     };
                     if open {
                         inflight.push(tokio::spawn(one));
-                        next += Duration::from_secs(1);
+                        next += period;
                     } else {
                         let sent_at = tokio::time::Instant::now();
                         one.await;
-                        next = (sent_at + Duration::from_secs(1)).max(tokio::time::Instant::now());
+                        next = (sent_at + period).max(tokio::time::Instant::now());
                     }
                 }
                 for t in inflight {
@@ -328,7 +333,7 @@ async fn main() {
             }));
         }
         // Re-registrations (new epoch each), every reg_every_s.
-        {
+        if a.reg_every_s > 0 {
             let (p, stats, regs_sent) = (p.clone(), stats.clone(), regs_sent.clone());
             let every = Duration::from_secs(a.reg_every_s);
             tasks.push(tokio::spawn(async move {
@@ -391,7 +396,7 @@ async fn main() {
     let d: Vec<String> = delta.iter().map(|(k, v)| format!("{k:?}: {v}")).collect();
     let text = format!(
         "{{
-  \"clients\": {}, \"mode\": {:?}, \"secs\": {}, \"reg_every_s\": {},
+  \"clients\": {}, \"mode\": {:?}, \"secs\": {}, \"reg_every_s\": {}, \"total_qps\": {},
   \"queries_sent\": {n_sent}, \"queries_ok\": {}, \"achieved_ok_qps\": {},
   \"query_errors\": {},
   \"query_ms\": {},
@@ -403,7 +408,7 @@ async fn main() {
   \"s3_computed_query_rps_if_all_run\": {},
   \"node_logs\": {:?}
 }}",
-        a.clients, a.mode, a.secs, a.reg_every_s, q.len(), f(q.len() as f64 / secs),
+        a.clients, a.mode, a.secs, a.reg_every_s, a.total_qps, q.len(), f(q.len() as f64 / secs),
         errs(count_errs(&s.q_err)), pcts(&q),
         regs_sent.load(Ordering::Relaxed), r.len(), errs(count_errs(&s.r_err)), pcts(&r),
         f(total / secs), f(by_type("GET") / secs), f(by_type("LIST") / secs), f(by_type("PUT") / secs),
