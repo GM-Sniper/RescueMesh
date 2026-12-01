@@ -331,7 +331,7 @@ Fault rounds appear in `logs/elections-node*.csv` with `request_id = fault-<roun
 
 ## P3: Notes mailbox and offline behaviour (Phase 2, Nov 30)
 
-Code: `crates/client/src/offline/`. Policy: `docs/p3-offline-policy.md`. Cloud-side note rules stay in P1's directory rules and P4's storage.
+Code: `crates/client/src/offline/`. Policy: `docs/p3-offline-policy.md`. Delivery of notes (send, receive, duplicates, acks) is P1's `presence.rs`; P3's `Offline` is the `NoteHandler` it calls. Cloud-side note rules stay in P1's directory rules and P4's storage.
 
 | Decision | Alternatives | Why |
 |---|---|---|

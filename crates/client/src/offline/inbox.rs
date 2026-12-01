@@ -1,5 +1,7 @@
-//! Handles the notes that arrive in the Register reply (P3, Phase 2). Runs before any other
-//! action after a Register (Contract: "must handle them before doing anything else").
+//! What a note means to this client (P3, Phase 2). Delivery is P1's (`presence.rs`): the
+//! Register reply's notes go, one at a time and oldest first, to the `NoteHandler`, which is
+//! [`super::Offline`] calling [`Inbox::handle`], before the client goes back to normal work
+//! (Contract: "must handle them before doing anything else"). P1 acks a note after it returns.
 //!
 //! | Note | What happens |
 //! |---|---|
@@ -10,9 +12,9 @@
 //! | NEED_RESOURCE for a resource it no longer owns | no longer relevant: dropped |
 //!
 //! Notes are about the current state, not history: handling one never replays old actions.
-//! Every handled note is acked. With the in-memory directory stand-in each node keeps its own
-//! notes, so the same note can arrive again from another node before the ack reaches it; the
-//! inbox remembers handled note_ids for a while and handles each one once.
+//! P1's delivery already filters out the copies from the three nodes, but a note can still,
+//! rarely, come twice (for example from a node that missed the ack), so handling must be safe to
+//! repeat: the inbox remembers handled note_ids for the note lifetime and handles each one once.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -63,7 +65,7 @@ pub enum NoteOutcome {
     PassedToOwner { resource_id: u64 },
     /// NEED_RESOURCE for a resource this client does not own (any more): no longer relevant.
     NotMine { resource_id: u64 },
-    /// The same note_id was handled before (delivered again before the ack arrived).
+    /// The same note_id was handled before (delivered again, e.g. by a node that missed the ack).
     AlreadyHandled,
     /// Addressed to another client, or of an unknown kind: ignored.
     Ignored(String),
@@ -75,14 +77,6 @@ pub struct HandledNote {
     pub from: u32,
     pub kind: i32,
     pub outcome: NoteOutcome,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InboxReport {
-    /// Every note, in the order it arrived (the cloud sends the oldest first).
-    pub handled: Vec<HandledNote>,
-    /// The note_ids to ack (every note addressed to this client).
-    pub ack: Vec<String>,
 }
 
 pub struct Inbox {
@@ -99,39 +93,25 @@ impl Inbox {
         Inbox { me, held, owner, seen: Mutex::new(HashMap::new()), seen_memory }
     }
 
-    /// Handles `notes` in order and says what to ack.
-    pub async fn handle(&self, notes: Vec<pb::Note>) -> InboxReport {
+    /// Handles one note. A note_id handled before (within `seen_memory`) is not handled again.
+    pub async fn handle(&self, note: pb::Note) -> HandledNote {
         let now = Instant::now();
-        // Mark them seen first (the lock is never held across an await).
-        let marked: Vec<(pb::Note, bool)> = {
+        let first = {
+            // The lock is never held across an await.
             let mut seen = self.seen.lock().unwrap();
             seen.retain(|_, at| now.duration_since(*at) < self.seen_memory);
-            notes
-                .into_iter()
-                .map(|n| {
-                    let first = n.to != self.me || seen.insert(n.note_id.clone(), now).is_none();
-                    (n, first)
-                })
-                .collect()
+            note.to != self.me || seen.insert(note.note_id.clone(), now).is_none()
         };
-
-        let mut report = InboxReport::default();
-        for (note, first) in marked {
-            let outcome = if first { self.handle_one(&note).await } else { NoteOutcome::AlreadyHandled };
-            if note.to == self.me {
-                report.ack.push(note.note_id.clone());
-            }
-            eprintln!(
-                "[offline] client {}: note {} from {} ({}): {:?}",
-                self.me,
-                note.note_id,
-                note.from,
-                kind_name(note.kind),
-                outcome
-            );
-            report.handled.push(HandledNote { note_id: note.note_id, from: note.from, kind: note.kind, outcome });
-        }
-        report
+        let outcome = if first { self.handle_one(&note).await } else { NoteOutcome::AlreadyHandled };
+        eprintln!(
+            "[offline] client {}: note {} from {} ({}): {:?}",
+            self.me,
+            note.note_id,
+            note.from,
+            kind_name(note.kind),
+            outcome
+        );
+        HandledNote { note_id: note.note_id, from: note.from, kind: note.kind, outcome }
     }
 
     async fn handle_one(&self, note: &pb::Note) -> NoteOutcome {
@@ -239,9 +219,8 @@ mod tests {
     async fn return_resource_from_the_owner_drops_the_lease() {
         let (held, _, inbox) = setup();
         held.on_grant(20002, &lease("L1"));
-        let report = inbox.handle(vec![note("n1", 20002, pb::NoteKind::ReturnResource, 7, "L1")]).await;
-        assert_eq!(report.handled[0].outcome, NoteOutcome::LeaseDropped { lease_id: "L1".into() });
-        assert_eq!(report.ack, vec!["n1".to_string()]);
+        let done = inbox.handle(note("n1", 20002, pb::NoteKind::ReturnResource, 7, "L1")).await;
+        assert_eq!(done.outcome, NoteOutcome::LeaseDropped { lease_id: "L1".into() });
         assert!(held.check_use("L1").is_err(), "the client stopped using it");
     }
 
@@ -249,29 +228,20 @@ mod tests {
     async fn return_resource_from_someone_else_or_for_a_gone_lease_changes_nothing() {
         let (held, _, inbox) = setup();
         held.on_grant(20002, &lease("L1"));
-        let report = inbox
-            .handle(vec![
-                note("n1", 30003, pb::NoteKind::ReturnResource, 7, "L1"),
-                note("n2", 20002, pb::NoteKind::ReturnResource, 7, "L-old"),
-            ])
-            .await;
-        assert_eq!(report.handled[0].outcome, NoteOutcome::NotFromOwner { lease_id: "L1".into(), owner: 20002 });
-        assert_eq!(report.handled[1].outcome, NoteOutcome::LeaseAlreadyGone { lease_id: "L-old".into() });
-        assert_eq!(report.ack.len(), 2, "both are acked: neither will ever become relevant");
+        let other = inbox.handle(note("n1", 30003, pb::NoteKind::ReturnResource, 7, "L1")).await;
+        let gone = inbox.handle(note("n2", 20002, pb::NoteKind::ReturnResource, 7, "L-old")).await;
+        assert_eq!(other.outcome, NoteOutcome::NotFromOwner { lease_id: "L1".into(), owner: 20002 });
+        assert_eq!(gone.outcome, NoteOutcome::LeaseAlreadyGone { lease_id: "L-old".into() });
         assert!(held.check_use("L1").is_ok());
     }
 
     #[tokio::test]
     async fn need_resource_reaches_the_owner_only_if_it_still_owns_it() {
         let (_, owner, inbox) = setup();
-        let report = inbox
-            .handle(vec![
-                note("n1", 30003, pb::NoteKind::NeedResource, 5, ""),
-                note("n2", 30003, pb::NoteKind::NeedResource, 6, ""),
-            ])
-            .await;
-        assert_eq!(report.handled[0].outcome, NoteOutcome::PassedToOwner { resource_id: 5 });
-        assert_eq!(report.handled[1].outcome, NoteOutcome::NotMine { resource_id: 6 });
+        let mine = inbox.handle(note("n1", 30003, pb::NoteKind::NeedResource, 5, "")).await;
+        let not_mine = inbox.handle(note("n2", 30003, pb::NoteKind::NeedResource, 6, "")).await;
+        assert_eq!(mine.outcome, NoteOutcome::PassedToOwner { resource_id: 5 });
+        assert_eq!(not_mine.outcome, NoteOutcome::NotMine { resource_id: 6 });
         let got = owner.got.lock().unwrap().clone();
         assert_eq!(got.len(), 1);
         assert_eq!(
@@ -281,23 +251,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_note_delivered_twice_is_handled_once_but_acked_again() {
+    async fn a_note_delivered_twice_is_handled_once() {
         let (_, owner, inbox) = setup();
-        inbox.handle(vec![note("n1", 30003, pb::NoteKind::NeedResource, 5, "")]).await;
-        let again = inbox.handle(vec![note("n1", 30003, pb::NoteKind::NeedResource, 5, "")]).await;
-        assert_eq!(again.handled[0].outcome, NoteOutcome::AlreadyHandled);
-        assert_eq!(again.ack, vec!["n1".to_string()]);
+        inbox.handle(note("n1", 30003, pb::NoteKind::NeedResource, 5, "")).await;
+        let again = inbox.handle(note("n1", 30003, pb::NoteKind::NeedResource, 5, "")).await;
+        assert_eq!(again.outcome, NoteOutcome::AlreadyHandled);
         assert_eq!(owner.got.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
-    async fn a_note_for_another_client_is_ignored_and_not_acked() {
+    async fn a_note_for_another_client_is_ignored() {
         let (_, owner, inbox) = setup();
         let mut n = note("n1", 30003, pb::NoteKind::NeedResource, 5, "");
         n.to = 44444;
-        let report = inbox.handle(vec![n]).await;
-        assert!(matches!(report.handled[0].outcome, NoteOutcome::Ignored(_)));
-        assert!(report.ack.is_empty());
+        assert!(matches!(inbox.handle(n).await.outcome, NoteOutcome::Ignored(_)));
         assert!(owner.got.lock().unwrap().is_empty());
     }
 }
