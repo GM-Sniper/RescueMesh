@@ -16,7 +16,7 @@ use crate::fake_s3::FakeS3;
 use crate::s3_store::{Cond, Put, S3Store};
 
 const NOW: u64 = 1_764_513_600_000;
-const LEASE: u64 = 30 * 60 * 1_000;
+const LEASE: u64 = 30_000; // the Contract's registration lease (P1-Heartbeat's default)
 
 fn cfg(endpoint: &str, bucket: &str) -> SharedStateConfig {
     SharedStateConfig {
@@ -106,7 +106,7 @@ async fn check_register_epochs(st: Arc<dyn DirectoryStore>) {
 
     let (r, o) = d.register(reg(10_001, 1, 1, 500), NOW + 1_000).await.unwrap();
     assert_eq!((o, r.stale, r.stored_epoch), (Outcome::Retry, false, 500));
-    assert_eq!(r.expires_in_ms, LEASE - 1_000, "the stored answer");
+    assert_eq!(r.expires_in_ms, LEASE, "a retry moves this node's in-memory expiry (Dec 1)");
     let (_, v2) = st.get(10_001).await.unwrap().unwrap();
     assert_eq!(v1, v2, "a retry writes nothing");
 

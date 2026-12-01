@@ -198,6 +198,52 @@ impl Directory for DirectoryService {
         self.gate().await?;
         result.map(|_| Response::new(pb::AckNotesReply {})).map_err(to_status)
     }
+
+    async fn heartbeat(
+        &self,
+        request: Request<pb::PresenceHeartbeat>,
+    ) -> Result<Response<pb::PresenceReply>, Status> {
+        self.gate().await?;
+        let req = request.into_inner();
+        let start = Instant::now();
+        let result = self.rules.heartbeat(&req, now_ms()).await;
+        self.log(DirectoryLogRow {
+            call: "heartbeat",
+            request_id: "", // a heartbeat carries a seq, not a request_id
+            client_id: req.client_id,
+            epoch: Some(req.epoch),
+            outcome: match &result {
+                Ok((_, outcome)) => outcome.as_str(),
+                Err(e) => error_word(e),
+            },
+            took: start.elapsed(),
+        });
+        self.gate().await?;
+        result.map(|(reply, _)| Response::new(reply)).map_err(to_status)
+    }
+
+    async fn deregister(
+        &self,
+        request: Request<pb::DeregisterRequest>,
+    ) -> Result<Response<pb::DeregisterReply>, Status> {
+        self.gate().await?;
+        let req = request.into_inner();
+        let start = Instant::now();
+        let result = self.rules.deregister(&req, now_ms()).await;
+        self.log(DirectoryLogRow {
+            call: "deregister",
+            request_id: &req.request_id,
+            client_id: req.client_id,
+            epoch: Some(req.epoch),
+            outcome: match &result {
+                Ok(outcome) => outcome.as_str(),
+                Err(e) => error_word(e),
+            },
+            took: start.elapsed(),
+        });
+        self.gate().await?;
+        result.map(|_| Response::new(pb::DeregisterReply {})).map_err(to_status)
+    }
 }
 
 #[cfg(test)]
@@ -233,7 +279,7 @@ mod tests {
     async fn register_then_query_through_the_service() {
         let svc = service();
         let reply = svc.register(Request::new(register_req(10_001, 100))).await.unwrap().into_inner();
-        assert_eq!(reply.expires_in_ms, 30 * 60 * 1_000);
+        assert_eq!(reply.expires_in_ms, 30_000);
         let found = svc
             .query(Request::new(pb::QueryRequest { zone: Some(pb::Zone { x: 2, y: 3 }), ..Default::default() }))
             .await

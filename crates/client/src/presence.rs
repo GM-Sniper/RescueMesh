@@ -17,6 +17,10 @@
 //! Reconnect: `spawn_reconnect_watch` registers again, with a new epoch, every time the client
 //! comes back from a disconnect (Ziad's `FaultSwitch`).
 //!
+//! Presence: `spawn_heartbeats` sends a heartbeat to all three nodes every 10 s; each node keeps
+//! the entry live for 30 s from its own receipt time, so 3 missed heartbeats expire it. A node
+//! that answers UNKNOWN gets a Register again. `deregister` is the clean exit.
+//!
 //! Epoch: a new one (the client's clock in unix ms, always higher than the last) on start, on
 //! reconnect and when the zone or offers change; it replaces the old entry and clears a suspect
 //! label. Retries reuse the same epoch and request_id.
@@ -34,7 +38,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::{ClientId, NodeId};
@@ -143,6 +147,34 @@ impl DirectoryCall for pb::ReportSuspectRequest {
         mut client: DirectoryClient<Channel>,
     ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
         async move { client.report_suspect(self).await }
+    }
+}
+
+impl DirectoryCall for pb::PresenceHeartbeat {
+    const NAME: &'static str = "Heartbeat";
+    fn log_id(&self) -> String {
+        format!("hb-{}-{}", self.epoch, self.seq) // a heartbeat has no request_id
+    }
+    type Reply = pb::PresenceReply;
+    fn send(
+        self,
+        mut client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
+        async move { client.heartbeat(self).await }
+    }
+}
+
+impl DirectoryCall for pb::DeregisterRequest {
+    const NAME: &'static str = "Deregister";
+    fn log_id(&self) -> String {
+        self.request_id.clone()
+    }
+    type Reply = pb::DeregisterReply;
+    fn send(
+        self,
+        mut client: DirectoryClient<Channel>,
+    ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
+        async move { client.deregister(self).await }
     }
 }
 
@@ -258,6 +290,24 @@ pub struct Presence {
     seen_notes: Mutex<HashMap<String, SeenNote>>,
     /// The call log (`set_log`): one row per directory call to each node.
     log: OnceLock<Arc<PeerLog>>,
+    /// The last presence heartbeat's seq (counts up across epochs; the nodes only compare it
+    /// within one epoch).
+    heartbeat_seq: AtomicU64,
+    /// Set by `deregister` (a clean exit): no more heartbeats until the next Register.
+    departed: AtomicBool,
+}
+
+/// What one heartbeat round got from the nodes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeartbeatRound {
+    /// Nodes that moved the entry's expiry.
+    pub ok: Vec<NodeId>,
+    /// Nodes with no live entry for this epoch (expired, or they missed the Register).
+    pub unknown: Vec<NodeId>,
+    /// Nodes that answered IGNORED (a late copy), were silent, or failed.
+    pub other: Vec<NodeId>,
+    /// A node answered UNKNOWN, so the client registered again (same epoch).
+    pub registered_again: bool,
 }
 
 impl Presence {
@@ -287,6 +337,8 @@ impl Presence {
             notes,
             seen_notes: Mutex::new(HashMap::new()),
             log: OnceLock::new(),
+            heartbeat_seq: AtomicU64::new(0),
+            departed: AtomicBool::new(false),
         }))
     }
 
@@ -325,6 +377,91 @@ impl Presence {
     /// The epoch of the latest Register (0 = never registered).
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// One presence heartbeat round (Contract, "Presence: heartbeat and lease"): the client's
+    /// epoch and the next seq to all three nodes at once, each waiting at most the call timeout.
+    /// No resends: the next round, 10 s later, is the retry. A node that answers UNKNOWN has no
+    /// live entry for this epoch (it expired there, or the node missed the Register), so the
+    /// client registers again with the same epoch: a node that has the entry treats it as a
+    /// retry, the others take it, and the reply's notes are handled as usual. Nothing is sent
+    /// before the first Register, after a Deregister, or while disconnected.
+    pub async fn heartbeat_once(self: &Arc<Self>) -> HeartbeatRound {
+        let mut round = HeartbeatRound::default();
+        let epoch = self.epoch();
+        if epoch == 0 || self.departed.load(Ordering::SeqCst) || self.faults.is_disconnected() {
+            return round;
+        }
+        let beat = pb::PresenceHeartbeat {
+            client_id: self.identity.client_id,
+            epoch,
+            seq: self.heartbeat_seq.fetch_add(1, Ordering::SeqCst) + 1,
+        };
+        let trace = self.trace(beat.log_id(), false);
+        let mut calls = JoinSet::new();
+        for t in &self.nodes {
+            calls.spawn(call(t.clone(), beat.clone(), self.cfg, trace.clone()));
+        }
+        while let Some(joined) = calls.join_next().await {
+            let Ok((id, answer)) = joined else { continue };
+            match answer {
+                Answer::Ok(reply) => match pb::PresenceStatus::try_from(reply.status) {
+                    Ok(pb::PresenceStatus::Ok) => round.ok.push(id),
+                    Ok(pb::PresenceStatus::Unknown) => round.unknown.push(id),
+                    _ => round.other.push(id),
+                },
+                _ => round.other.push(id),
+            }
+        }
+        round.ok.sort_unstable();
+        round.unknown.sort_unstable();
+        round.other.sort_unstable();
+        if !round.unknown.is_empty() && self.epoch() == epoch {
+            round.registered_again = self.send(self.request(epoch)).await.is_ok();
+        }
+        round
+    }
+
+    /// Background task: a heartbeat round every `heartbeat_interval` (10 s), for as long as the
+    /// handle lives (abort it when the client stops). Each node moves the entry's expiry to its
+    /// own receipt time + 30 s, so 3 missed rounds expire the entry.
+    pub fn spawn_heartbeats(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(this.cfg.heartbeat_interval());
+            tick.tick().await; // the first tick is immediate; the Register just did that job
+            loop {
+                tick.tick().await;
+                this.heartbeat_once().await;
+            }
+        })
+    }
+
+    /// Deregister (a clean exit): every node removes this client's entry, and the heartbeats
+    /// stop. Same delivery rule as Register: done at the first OK; silent nodes get it again in
+    /// the background (for the note lifetime, or until the client registers again). A later
+    /// Register brings the client back. Nothing is sent while disconnected (its entry then
+    /// expires on its own within one lease).
+    pub async fn deregister(self: &Arc<Self>) -> Result<(), PresenceError> {
+        self.departed.store(true, Ordering::SeqCst);
+        let epoch = self.epoch();
+        if epoch == 0 {
+            return Ok(()); // never registered
+        }
+        if self.faults.is_disconnected() {
+            return Err(PresenceError::Disconnected);
+        }
+        let request = pb::DeregisterRequest {
+            request_id: Uuid::new_v4().to_string(),
+            client_id: self.identity.client_id,
+            epoch,
+        };
+        let this = self.clone();
+        let started = Instant::now();
+        let lifetime = Duration::from_millis(self.cfg.note_lifetime_ms);
+        let wanted: StillWanted =
+            Arc::new(move || this.departed.load(Ordering::SeqCst) && started.elapsed() < lifetime);
+        self.multicast(request, wanted, Arc::new(|_, _| {}), true).await.map(|_| ())
     }
 
     /// Query (read-only: who is online, optionally in one zone, with one capability, or one
@@ -427,6 +564,7 @@ impl Presence {
     /// it acts. Notes in the slower nodes' replies (a note only they have) are handled as those
     /// replies arrive.
     async fn send(self: &Arc<Self>, request: pb::RegisterRequest) -> Result<Registered, PresenceError> {
+        self.departed.store(false, Ordering::SeqCst); // registered again: heartbeats resume
         let this = self.clone();
         let epoch = request.epoch;
         let wanted: StillWanted = Arc::new(move || this.epoch() == epoch);
@@ -770,6 +908,10 @@ pub(crate) mod tests {
         /// ReportSuspect and LeaveNote calls received.
         pub(crate) suspects: Mutex<Vec<pb::ReportSuspectRequest>>,
         pub(crate) left_notes: Mutex<Vec<pb::LeaveNoteRequest>>,
+        /// Heartbeats and Deregisters received, and the status heartbeats are answered with.
+        heartbeats: Mutex<Vec<pb::PresenceHeartbeat>>,
+        deregisters: Mutex<Vec<pb::DeregisterRequest>>,
+        heartbeat_answer: Mutex<pb::PresenceStatus>,
     }
 
     impl FakeState {
@@ -785,6 +927,9 @@ pub(crate) mod tests {
                 queries: Mutex::new(0),
                 suspects: Mutex::new(Vec::new()),
                 left_notes: Mutex::new(Vec::new()),
+                heartbeats: Mutex::new(Vec::new()),
+                deregisters: Mutex::new(Vec::new()),
+                heartbeat_answer: Mutex::new(pb::PresenceStatus::Ok),
             }
         }
 
@@ -891,6 +1036,15 @@ pub(crate) mod tests {
             self.0.left_notes.lock().unwrap().push(r.into_inner());
             Ok(Response::new(pb::LeaveNoteReply {}))
         }
+        async fn heartbeat(&self, r: Request<pb::PresenceHeartbeat>) -> Result<Response<pb::PresenceReply>, Status> {
+            self.0.heartbeats.lock().unwrap().push(r.into_inner());
+            let status = *self.0.heartbeat_answer.lock().unwrap() as i32;
+            Ok(Response::new(pb::PresenceReply { status, expires_in_ms: 30_000 }))
+        }
+        async fn deregister(&self, r: Request<pb::DeregisterRequest>) -> Result<Response<pb::DeregisterReply>, Status> {
+            self.0.deregisters.lock().unwrap().push(r.into_inner());
+            Ok(Response::new(pb::DeregisterReply {}))
+        }
     }
 
     fn note(id: &str) -> pb::Note {
@@ -926,7 +1080,7 @@ pub(crate) mod tests {
 
     /// Short timings so the tests run fast.
     pub(crate) fn fast() -> DirectoryConfig {
-        DirectoryConfig { call_timeout_ms: 200, retry_gap_ms: 50, retry_gap_max_ms: 100, ..Default::default() }
+        DirectoryConfig { call_timeout_ms: 200, retry_gap_ms: 50, retry_gap_max_ms: 100, heartbeat_interval_ms: 50, ..Default::default() }
     }
 
     fn identity() -> ClientIdentity {
@@ -1126,7 +1280,12 @@ pub(crate) mod tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(rec.handled(), vec!["n1", "n2"], "the copies from the other two nodes are not handled again");
         for f in &nodes {
-            assert_eq!(f.acked(), vec!["n1", "n2"], "acked once on every node");
+            // Acked on every node. A node whose reply came after the handling may get the ack a
+            // second time (the re-ack for a note seen again); acking is idempotent.
+            let mut acked = f.acked();
+            acked.sort();
+            acked.dedup();
+            assert_eq!(acked, vec!["n1", "n2"], "acked on every node");
         }
     }
 
@@ -1324,5 +1483,66 @@ pub(crate) mod tests {
         assert_eq!(q.len(), 1);
         assert_eq!((q[0].peer_client, q[0].result.as_str()), (1, "OK"));
         assert!(!q[0].message_id.is_empty(), "a query gets its own ID in the log");
+    }
+
+    // ---- Presence: heartbeat and Deregister ----
+
+    fn beats(f: &FakeState) -> Vec<pb::PresenceHeartbeat> {
+        f.heartbeats.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn heartbeats_go_to_every_node_with_a_rising_seq_and_the_current_epoch() {
+        let (p, nodes, _) = presence(&[Mode::Ok, Mode::Ok, Mode::Ok]).await;
+        assert_eq!(p.heartbeat_once().await, HeartbeatRound::default(), "nothing before the first Register");
+        let done = p.register().await.unwrap();
+        let task = p.spawn_heartbeats();
+        tokio::time::sleep(Duration::from_millis(230)).await; // about 4 rounds 50 ms apart
+        task.abort();
+        for f in &nodes {
+            let got = beats(f);
+            assert!(got.len() >= 3, "{} heartbeats", got.len());
+            assert!(got.iter().all(|h| h.epoch == done.epoch && h.client_id == 10_001));
+            assert!(got.windows(2).all(|w| w[1].seq > w[0].seq), "seq counts up");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_answer_makes_the_client_register_again_with_the_same_epoch() {
+        let (p, nodes, _) = presence(&[Mode::Ok, Mode::Ok]).await;
+        let done = p.register().await.unwrap();
+        *nodes[1].heartbeat_answer.lock().unwrap() = pb::PresenceStatus::Unknown; // node 2 lost the entry
+        let round = p.heartbeat_once().await;
+        assert_eq!((round.ok, round.unknown, round.registered_again), (vec![1], vec![2], true));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let again = registers(&nodes[1]);
+        assert_eq!(again.len(), 2);
+        assert_eq!(again[1].epoch, done.epoch, "same epoch: a retry where the entry exists");
+    }
+
+    #[tokio::test]
+    async fn deregister_reaches_every_node_and_stops_the_heartbeats_until_a_new_register() {
+        let (p, nodes, _) = presence(&[Mode::Ok, Mode::SilentFirst(0), Mode::Ok]).await;
+        let done = p.register().await.unwrap();
+        p.deregister().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for f in &nodes {
+            let d = f.deregisters.lock().unwrap().clone();
+            assert_eq!(d.len(), 1);
+            assert_eq!((d[0].client_id, d[0].epoch), (10_001, done.epoch));
+        }
+        assert_eq!(p.heartbeat_once().await, HeartbeatRound::default(), "no heartbeats after a Deregister");
+        p.register().await.unwrap();
+        assert_eq!(p.heartbeat_once().await.ok, vec![1, 2, 3], "back after a new Register");
+    }
+
+    #[tokio::test]
+    async fn no_heartbeat_or_deregister_leaves_a_disconnected_client() {
+        let (p, nodes, faults) = presence(&[Mode::Ok]).await;
+        p.register().await.unwrap();
+        faults.disconnect();
+        assert_eq!(p.heartbeat_once().await, HeartbeatRound::default());
+        assert_eq!(p.deregister().await.unwrap_err(), PresenceError::Disconnected);
+        assert!(beats(&nodes[0]).is_empty() && nodes[0].deregisters.lock().unwrap().is_empty());
     }
 }
