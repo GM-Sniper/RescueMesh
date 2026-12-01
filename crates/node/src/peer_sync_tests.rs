@@ -57,6 +57,7 @@ impl Cluster {
             bucket: BUCKET.into(),
             lease_ms: LEASE_MS,
             request_timeout_ms: 2_500,
+            ..Default::default() // the directory fields (P4, Phase 2)
         };
         let mut nodes = Vec::new();
         for p in ports {

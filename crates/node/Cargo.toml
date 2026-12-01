@@ -16,12 +16,13 @@ reqwest.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 futures-util.workspace = true
-uuid.workspace = true  # D-13: one random attempt_id per commit attempt (S3 backend)
+uuid.workspace = true  # D-13: one random attempt_id per commit attempt (S3 backend); P4, Phase 2: a fresh write_id in every directory record (s3_directory.rs)
 tracing-subscriber = { workspace = true, features = ["env-filter"] }  # RUST_LOG=debug shows more
 
 [dev-dependencies]
 # Tests only: a paused, fake clock, so a 10 s mute test runs in milliseconds.
 tokio = { workspace = true, features = ["test-util"] }
 # Tests only: an in-process fake of the S3 gateway (src/fake_s3.rs), so S3Store's commit path
-# can be tested, with faults injected, without SeaweedFS. Already in the lock file via tonic.
+# (with faults injected) and the S3 directory store can be tested without SeaweedFS. Already in
+# the lock file via tonic.
 axum = { version = "=0.8.9", default-features = false, features = ["tokio", "http1"] }

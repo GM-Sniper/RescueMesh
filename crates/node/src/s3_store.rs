@@ -180,7 +180,7 @@ pub fn classify_claim(claim: &Claim, request_id: &str, now_ms: u64) -> ClaimView
 }
 
 /// Result of a conditional PUT.
-enum Put {
+pub(crate) enum Put {
     /// Written; the new ETag (needed to release or confirm only our own version later).
     Done(String),
     /// The condition failed (412): someone else got there first.
@@ -310,7 +310,7 @@ impl S3Store {
     }
 
     /// GET a JSON object. `Ok(None)` = 404. Returns the ETag too.
-    async fn get<T: DeserializeOwned>(
+    pub(crate) async fn get<T: DeserializeOwned>(
         &self,
         key: &str,
     ) -> Result<Option<(T, String)>, StateUnavailable> {
@@ -334,7 +334,7 @@ impl S3Store {
         }
     }
 
-    async fn put<T: Serialize>(
+    pub(crate) async fn put<T: Serialize>(
         &self,
         key: &str,
         body: &T,
@@ -367,9 +367,47 @@ impl S3Store {
         self.try_delete_if_match(key, etag).await.map(|_| ())
     }
 
+    /// P4, Phase 2: unconditional DELETE; absent is fine.
+    pub(crate) async fn delete_any(&self, key: &str) -> Result<(), StateUnavailable> {
+        let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
+        let resp = self.http.delete(self.url(key)).send().await.map_err(transport)?;
+        match resp.status() {
+            StatusCode::NOT_FOUND => Ok(()),
+            s if s.is_success() => Ok(()),
+            s => Err(unavailable(format!("DELETE {key}: HTTP {s}"))),
+        }
+    }
+
+    /// Tests: deletes every object, then the bucket, so live test runs do not use up the
+    /// cluster (SeaweedFS gives every bucket its own volumes, and 4.56 refuses to delete a
+    /// non-empty bucket). SeaweedFS removes the emptied folders (`directory/`, ...) shortly
+    /// after the last object (one per prefix level, so thousands in a big test bucket),
+    /// answering 409 until then, so the bucket DELETE is retried for up to 60 s. An error means the bucket is still there.
+    #[cfg(test)]
+    pub(crate) async fn drop_bucket(&self) -> Result<(), StateUnavailable> {
+        let keys = self.list_keys("").await?;
+        for r in join_all(keys.iter().map(|k| self.delete_any(k))).await {
+            r?;
+        }
+        let mut status = StatusCode::CONFLICT;
+        for _ in 0..300 {
+            // A big bucket can take longer than the usual request timeout to delete.
+            let req = self.http.delete(&self.base).timeout(Duration::from_secs(30));
+            status = req.send().await.map_err(transport)?.status();
+            if status.is_success() {
+                return Ok(());
+            }
+            if status != StatusCode::CONFLICT {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Err(unavailable(format!("DELETE bucket {}: HTTP {status}", self.base)))
+    }
+
     /// Like `delete_if_match`, but says whether the object is gone (`true`: deleted, or not
     /// there) or changed under us (`false`: 412, someone wrote a newer version first).
-    async fn try_delete_if_match(&self, key: &str, etag: &str) -> Result<bool, StateUnavailable> {
+    pub(crate) async fn try_delete_if_match(&self, key: &str, etag: &str) -> Result<bool, StateUnavailable> {
         let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
         let resp = self
             .http
@@ -529,22 +567,9 @@ impl S3Store {
     /// `commit` (its claim is create-if-absent, so a taken resource returns `ResourceTaken`
     /// and the node plans again), and a claim a resolve misses this way is freed by the
     /// commit's own resolved check or by the sweeper.
-    async fn claimed_resource_ids(&self) -> Result<Vec<ResourceId>, StateUnavailable> {
-        let mut ids: Vec<ResourceId> = self
-            .list_keys("claims/")
-            .await?
-            .iter()
-            .filter_map(|key| key.strip_prefix("claims/").and_then(|s| s.parse().ok()))
-            .collect();
-        let known: HashSet<ResourceId> = self.known_resources().iter().map(|r| r.id).collect();
-        ids.retain(|id| known.contains(id));
-        ids.sort_unstable();
-        ids.dedup();
-        Ok(ids)
-    }
-
-    /// Every key under `prefix` (ListObjectsV2, following continuation tokens).
-    async fn list_keys(&self, prefix: &str) -> Result<Vec<String>, StateUnavailable> {
+    /// P4, Phase 2: every key under `prefix` (ListObjectsV2, following continuation tokens).
+    /// The directory store (`s3_directory.rs`) lists `directory/` and `notes/<client>/` with it.
+    pub(crate) async fn list_keys(&self, prefix: &str) -> Result<Vec<String>, StateUnavailable> {
         let mut keys = Vec::new();
         let mut token: Option<String> = None;
         loop {
@@ -575,42 +600,18 @@ impl S3Store {
         Ok(keys)
     }
 
-    /// Tests: deletes every object, then the bucket, so live test runs do not use up the
-    /// cluster (SeaweedFS gives every bucket its own volumes, and 4.56 refuses to delete a
-    /// non-empty bucket). SeaweedFS removes the emptied folders (`directory/`, ...) shortly
-    /// after the last object (one per prefix level, so thousands in a big test bucket),
-    /// answering 409 until then, so the bucket DELETE is retried for up to 60 s. An error means the bucket is still there.
-    #[cfg(test)]
-    pub(crate) async fn drop_bucket(&self) -> Result<(), StateUnavailable> {
-        let keys = self.list_keys("").await?;
-        for r in join_all(keys.iter().map(|k| self.delete_any(k))).await {
-            r?;
-        }
-        let mut status = StatusCode::CONFLICT;
-        for _ in 0..300 {
-            // A big bucket can take longer than the usual request timeout to delete.
-            let req = self.http.delete(&self.base).timeout(Duration::from_secs(30));
-            status = req.send().await.map_err(transport)?.status();
-            if status.is_success() {
-                return Ok(());
-            }
-            if status != StatusCode::CONFLICT {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        Err(unavailable(format!("DELETE bucket {}: HTTP {status}", self.base)))
-    }
-
-    /// Unconditional DELETE; absent is fine.
-    async fn delete_any(&self, key: &str) -> Result<(), StateUnavailable> {
-        let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
-        let resp = self.http.delete(self.url(key)).send().await.map_err(transport)?;
-        match resp.status() {
-            StatusCode::NOT_FOUND => Ok(()),
-            s if s.is_success() => Ok(()),
-            s => Err(unavailable(format!("DELETE {key}: HTTP {s}"))),
-        }
+    async fn claimed_resource_ids(&self) -> Result<Vec<ResourceId>, StateUnavailable> {
+        let mut ids: Vec<ResourceId> = self
+            .list_keys("claims/")
+            .await?
+            .iter()
+            .filter_map(|key| key.strip_prefix("claims/").and_then(|s| s.parse().ok()))
+            .collect();
+        let known: HashSet<ResourceId> = self.known_resources().iter().map(|r| r.id).collect();
+        ids.retain(|id| known.contains(id));
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
     }
 
     // ---- claims ---------------------------------------------------------------------------
@@ -1093,7 +1094,7 @@ impl SharedState for S3Store {
     }
 }
 
-enum Cond<'a> {
+pub(crate) enum Cond<'a> {
     IfAbsent,
     IfMatch(&'a str),
 }
@@ -1426,6 +1427,9 @@ mod tests {
             lease_ms,
             // A quarter of the lease (the config's minimum ratio), at most the 2.5 s default.
             request_timeout_ms: (lease_ms / 4).min(2_500),
+            directory_tombstone_ms: 60_000,
+            directory_sync_ms: 30_000,
+            directory_sweep_ms: 1_000,
         }
     }
 

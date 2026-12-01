@@ -31,6 +31,15 @@ several people is repeated under each of them.
 
 ## P2 (Laila)
 
+- **Wire AssignmentUpdates in the lease manager (#58); the cloud side is done (#54).** On every
+  lease change (grant, renew, release, expire), send `Directory.UpdateAssignment` to all 3 nodes
+  with `owner` = the owner's own client_id and a `version` that rises per lease_id (from 1); an
+  update without `owner` is refused (`InvalidArgument`). After the owner restarts, call
+  `Assignments.ActiveAssignments(owner)` to reload its active leases; nothing calls it yet.
+  - Why: each node keeps the highest version per lease_id and finds an owner's records by
+    `owner`, so without it the owner cannot get its leases back after a restart. Details:
+    `docs/p4-directory.md`, "Assignment records".
+
 - **The S3 backend never sees resources that clients offer in Phase 2.** It loads resource
   definitions only at start-up, and `reload()` re-reads only the ids it already knows.
   - Why: new resources would be missing from every snapshot, so the planner can never assign them. (Also P1.)

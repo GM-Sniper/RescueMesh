@@ -64,6 +64,7 @@ pub(crate) async fn store(fake: &FakeS3, bucket: &str, lease_ms: u64, n_resource
         bucket: bucket.into(),
         lease_ms,
         request_timeout_ms: 2_500,
+        ..Default::default() // the directory fields (P4, Phase 2)
     };
     Arc::new(
         S3Store::connect_with(&cfg, (1..=n_resources).map(ambulance).collect(), fake.client.clone())
@@ -517,6 +518,7 @@ mod live {
             bucket: bucket.into(),
             lease_ms,
             request_timeout_ms: 2_500,
+            ..Default::default() // the directory fields (P4, Phase 2)
         };
         Arc::new(
             S3Store::connect_with(&cfg, ids.map(ambulance).collect(), http.clone())

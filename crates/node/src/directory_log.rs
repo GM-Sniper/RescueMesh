@@ -7,9 +7,9 @@
 //!
 //! | column        | meaning                                                                 |
 //! |---------------|-------------------------------------------------------------------------|
-//! | `call`        | `register`, `query`, `report_suspect`, `leave_note`, `ack_notes`        |
-//! | `client_id`   | the client the call is about: register = the client, report_suspect = the target, leave_note = the recipient, ack_notes = the client; 0 for query |
-//! | `epoch`       | register only (empty otherwise)                                         |
+//! | `call`        | `register`, `query`, `report_suspect`, `leave_note`, `ack_notes`, `heartbeat`, `deregister`; P4 (D-20): `assignment_update`, `active_assignments`, `audit_assignments` |
+//! | `client_id`   | the client the call is about: register = the client, report_suspect = the target, leave_note = the recipient, ack_notes = the client; `assignment_update` = the holder (P4); 0 for query and the assignment reads |
+//! | `epoch`       | register, heartbeat, deregister: the client's epoch; `assignment_update`: the lease's version (P4); empty otherwise |
 //! | `outcome`     | what the call did (`created`, `replaced`, `refreshed`, `ignored_older`, `marked`, `note_added`, ... see `directory::Outcome`), `found:<n>` for a query, or `error:<code>` |
 //! | `duration_us` | time spent handling the call on this node                               |
 //! | `wall_ts_us`  | wall clock, so rows join by time with the other logs                    |
@@ -18,6 +18,8 @@
 //! `epoch` and outcome `created` or `replaced`, one per node; convergence = the last node's
 //! `wall_ts_us` minus the first's (or minus the client's send time, from the client's own log).
 //! Discovery query latency on the node side: `duration_us` of the `query` rows.
+//! P4: sync rounds and the 5 s digest samples are in `directory_metrics.rs`; the script that
+//! computes both measures is `scripts/directory_metrics.py`.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
