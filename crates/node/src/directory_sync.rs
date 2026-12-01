@@ -173,6 +173,8 @@ pub struct Syncer {
     peers: Vec<(NodeId, DirectorySyncClient<Channel>)>,
     /// The node's mute: a muted (cut-off) node starts no round and stops one under way.
     state: Option<Arc<NodeState>>,
+    /// Experiment log: one row per round (`directory_metrics.rs`).
+    log: Option<Arc<crate::directory_metrics::SyncLog>>,
 }
 
 impl Syncer {
@@ -183,7 +185,18 @@ impl Syncer {
             let ch = Channel::from_shared(format!("http://{addr}"))?.connect_timeout(CALL_TIMEOUT).connect_lazy();
             out.push((*id, DirectorySyncClient::new(ch)));
         }
-        Ok(Syncer { store, node_id, peers: out, state: None })
+        Ok(Syncer { store, node_id, peers: out, state: None, log: None })
+    }
+
+    pub fn with_log(mut self, log: Arc<crate::directory_metrics::SyncLog>) -> Self {
+        self.log = Some(log);
+        self
+    }
+
+    fn log_round(&self, kind: &str, result: &Result<RoundStats, String>) {
+        if let Some(log) = &self.log {
+            log.round(kind, result);
+        }
     }
 
     pub fn with_mute(mut self, state: Arc<NodeState>) -> Self {
@@ -289,6 +302,12 @@ impl Syncer {
     /// D-19 start-up: ask every peer at once; sync with the first that answers within 2 s.
     /// None = no peer answered: the storage copy alone is this node's copy.
     pub async fn startup(&self) -> Option<RoundStats> {
+        let result = self.startup_round().await;
+        self.log_round("start", &result);
+        result.ok()
+    }
+
+    async fn startup_round(&self) -> Result<RoundStats, String> {
         let started = Instant::now();
         let mut asks = tokio::task::JoinSet::new();
         for (id, c) in &self.peers {
@@ -296,7 +315,7 @@ impl Syncer {
             let store = self.store.clone();
             let node_id = self.node_id;
             asks.spawn(async move {
-                let me = Syncer { store, node_id, peers: Vec::new(), state: None };
+                let me = Syncer { store, node_id, peers: Vec::new(), state: None, log: None };
                 (id, me.ask_digest(c).await)
             });
         }
@@ -307,18 +326,16 @@ impl Syncer {
                 joined = asks.join_next() => match joined {
                     Some(Ok((peer, Ok(differing)))) => {
                         asks.abort_all();
-                        return match self.finish(peer, differing, started).await {
-                            Ok(s) => Some(s),
-                            Err(e) => {
-                                tracing::warn!(peer, %e, "directory sync at start: round failed");
-                                None
-                            }
-                        };
+                        let r = self.finish(peer, differing, started).await;
+                        if let Err(e) = &r {
+                            tracing::warn!(peer, %e, "directory sync at start: round failed");
+                        }
+                        return r;
                     }
                     Some(_) => continue, // that peer failed; wait for another
-                    None => return None,  // every peer failed
+                    None => return Err("no_peer".into()),  // every peer failed
                 },
-                _ = &mut deadline => return None,
+                _ = &mut deadline => return Err("no_peer".into()),
             }
         }
     }
@@ -338,7 +355,9 @@ impl Syncer {
                     continue;
                 }
                 let peer = live[uuid::Uuid::new_v4().as_bytes()[0] as usize % live.len()];
-                match self.round(peer).await {
+                let result = self.round(peer).await;
+                self.log_round("periodic", &result);
+                match result {
                     Ok(s) if s.pulled + s.pushed > 0 => tracing::info!(
                         peer, differing = s.buckets_differing, pulled = s.pulled, pushed = s.pushed,
                         took_ms = s.took.as_millis() as u64, "directory anti-entropy round"),

@@ -251,11 +251,24 @@ pub struct AssignmentService {
     store: Arc<AssignmentStore>,
     /// The node's mute (Dec 1): a muted node holds the call until the mute ends, then drops it.
     state: Option<Arc<crate::state::NodeState>>,
+    /// Experiment log: P1's directory log (`directory_log.rs`).
+    log: Option<Arc<crate::directory_log::DirectoryLog>>,
 }
 
 impl AssignmentService {
     pub fn new(store: Arc<AssignmentStore>) -> Self {
-        AssignmentService { store, state: None }
+        AssignmentService { store, state: None, log: None }
+    }
+
+    pub fn with_log(mut self, log: Arc<crate::directory_log::DirectoryLog>) -> Self {
+        self.log = Some(log);
+        self
+    }
+
+    fn log(&self, call: &'static str, request_id: &str, holder: u32, version: Option<u64>, outcome: &str, took: std::time::Duration) {
+        if let Some(log) = &self.log {
+            log.record(crate::directory_log::DirectoryLogRow { call, request_id, client_id: holder, epoch: version, outcome, took });
+        }
     }
 
     pub fn with_mute(mut self, state: Arc<crate::state::NodeState>) -> Self {
@@ -279,9 +292,16 @@ impl pb::assignments_server::Assignments for AssignmentService {
     async fn record_assignment(&self, r: Request<pb::AssignmentUpdate>) -> Result<Response<pb::AssignmentUpdateReply>, Status> {
         self.gate().await?;
         self.store.check_ready()?;
+        let start = std::time::Instant::now();
         let u = r.into_inner();
-        check(&u)?;
+        let (request_id, holder, version) = (u.request_id.clone(), u.holder, u.version);
+        if let Err(e) = check(&u) {
+            self.log("assignment_update", &request_id, holder, Some(version), "error:invalid", start.elapsed());
+            return Err(e);
+        }
         let (taken, stored_version) = self.store.record(u);
+        let outcome = if taken { "taken" } else { "kept_higher_or_same" };
+        self.log("assignment_update", &request_id, holder, Some(version), outcome, start.elapsed());
         self.gate().await?; // muted meanwhile: the reply never leaves
         Ok(Response::new(pb::AssignmentUpdateReply { taken, stored_version }))
     }
@@ -289,13 +309,19 @@ impl pb::assignments_server::Assignments for AssignmentService {
     async fn active_assignments(&self, r: Request<pb::ActiveAssignmentsRequest>) -> Result<Response<pb::AssignmentRecords>, Status> {
         self.gate().await?;
         self.store.check_ready()?;
-        Ok(Response::new(pb::AssignmentRecords { records: self.store.active(&r.into_inner().resource_ids) }))
+        let start = std::time::Instant::now();
+        let records = self.store.active(&r.into_inner().resource_ids);
+        self.log("active_assignments", "", 0, None, &format!("found:{}", records.len()), start.elapsed());
+        Ok(Response::new(pb::AssignmentRecords { records }))
     }
 
     async fn audit_assignments(&self, _r: Request<pb::AuditAssignmentsRequest>) -> Result<Response<pb::AssignmentRecords>, Status> {
         self.gate().await?;
         self.store.check_ready()?;
-        Ok(Response::new(pb::AssignmentRecords { records: self.store.audit() }))
+        let start = std::time::Instant::now();
+        let records = self.store.audit();
+        self.log("audit_assignments", "", 0, None, &format!("found:{}", records.len()), start.elapsed());
+        Ok(Response::new(pb::AssignmentRecords { records }))
     }
 }
 
