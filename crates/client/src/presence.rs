@@ -890,6 +890,12 @@ pub(crate) mod tests {
             self.0.left_notes.lock().unwrap().push(r.into_inner());
             Ok(Response::new(pb::LeaveNoteReply {}))
         }
+        async fn update_assignment(
+            &self,
+            _: Request<pb::AssignmentUpdate>,
+        ) -> Result<Response<pb::AssignmentUpdateReply>, Status> {
+            Ok(Response::new(pb::AssignmentUpdateReply {}))
+        }
     }
 
     fn note(id: &str) -> pb::Note {

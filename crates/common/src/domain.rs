@@ -63,6 +63,8 @@ pub enum IncidentStatus {
     Open,
     Assigned,
     Resolved,
+    /// v4: its TTL ran out; its resources are released as on a resolve.
+    Expired,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

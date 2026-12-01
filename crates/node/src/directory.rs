@@ -498,7 +498,13 @@ fn check_note(n: &pb::Note) -> Result<(), DirectoryError> {
         Ok(pb::NoteKind::ReturnResource) if n.lease_id.is_empty() => Err(DirectoryError::Invalid(
             format!("note {}: RETURN_RESOURCE needs a lease_id", n.note_id),
         )),
-        Ok(pb::NoteKind::NeedResource | pb::NoteKind::ReturnResource) => Ok(()),
+        Ok(pb::NoteKind::PendingUpdate) if n.update.is_none() || n.incident_id == 0 => {
+            Err(DirectoryError::Invalid(format!(
+                "note {}: PENDING_UPDATE needs the update and its incident_id",
+                n.note_id
+            )))
+        }
+        Ok(pb::NoteKind::NeedResource | pb::NoteKind::ReturnResource | pb::NoteKind::PendingUpdate) => Ok(()),
         _ => Err(DirectoryError::Invalid(format!(
             "note {}: no valid kind",
             n.note_id
@@ -578,6 +584,7 @@ mod tests {
                 urgency: 5,
                 created_at_ms: 0,
                 expires_at_ms: 0,
+                ..Default::default()
             }),
         }
     }
@@ -786,6 +793,15 @@ mod tests {
         let mut n = note("n1", 10_001);
         n.note.as_mut().unwrap().kind = pb::NoteKind::ReturnResource as i32; // without a lease_id
         assert!(d.leave_note(n, NOW).await.is_err());
+        let mut n = note("n1", 10_001);
+        n.note.as_mut().unwrap().kind = pb::NoteKind::PendingUpdate as i32; // without the update
+        assert!(d.leave_note(n, NOW).await.is_err());
+        let mut n = note("n2", 10_001);
+        let pending = n.note.as_mut().unwrap();
+        pending.kind = pb::NoteKind::PendingUpdate as i32;
+        pending.incident_id = 42;
+        pending.update = Some(pb::ForwardMessage { message_id: "m1".into(), ..Default::default() });
+        assert!(d.leave_note(n, NOW).await.is_ok(), "a full PENDING_UPDATE is stored");
 
         d.register(reg(10_001, 2, 3, 1), NOW).await.unwrap();
         let itself = pb::ReportSuspectRequest { request_id: "s".into(), reporter: 10_001, target: 10_001 };

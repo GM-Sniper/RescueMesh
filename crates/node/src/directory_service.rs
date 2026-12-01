@@ -198,6 +198,16 @@ impl Directory for DirectoryService {
         self.gate().await?;
         result.map(|_| Response::new(pb::AckNotesReply {})).map_err(to_status)
     }
+
+    /// Contract, "Assignment updates to the cloud": not stored yet (P4 stores them, keeping the
+    /// highest version per lease_id). Muted like every other call.
+    async fn update_assignment(
+        &self,
+        _request: Request<pb::AssignmentUpdate>,
+    ) -> Result<Response<pb::AssignmentUpdateReply>, Status> {
+        self.gate().await?;
+        Err(Status::unimplemented("UpdateAssignment: not stored yet (P4)"))
+    }
 }
 
 #[cfg(test)]

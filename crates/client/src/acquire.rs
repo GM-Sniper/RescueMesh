@@ -201,6 +201,7 @@ pub async fn try_candidates(presence: &Arc<Presence>, caller: &PeerCaller, need:
                     urgency: need.urgency,
                     created_at_ms: 0, // set by the node
                     expires_at_ms: 0, // set by the node
+                    ..Default::default()
                 });
                 silent_owners.insert(c.owner);
                 Answer::Silent

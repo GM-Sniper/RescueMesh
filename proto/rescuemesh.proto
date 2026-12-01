@@ -89,6 +89,7 @@ enum IncidentStatus {
   INCIDENT_STATUS_OPEN = 1;
   INCIDENT_STATUS_ASSIGNED = 2;
   INCIDENT_STATUS_RESOLVED = 3;
+  INCIDENT_STATUS_EXPIRED = 4;   // v4: its TTL (ttl_secs) ran out; its resources are released as on a resolve
 }
 
 message Zone {             // one cell of the 5x5 grid
@@ -198,6 +199,10 @@ service Directory {
   // Who is online, optionally in one zone and/or offering one resource type.
   rpc Query(QueryRequest) returns (QueryReply);
 
+  // An owner records a lease change (grant, renewal, release, expiry) in the cloud. A record, not a
+  // decision: each node keeps the highest version per lease_id; the owner stays the authority.
+  rpc UpdateAssignment(AssignmentUpdate) returns (AssignmentUpdateReply);
+
   // A client tells the cloud that a peer did not answer within the contact timeout.
   rpc ReportSuspect(ReportSuspectRequest) returns (ReportSuspectReply);
 
@@ -277,6 +282,7 @@ enum NoteKind {
   NOTE_KIND_UNSPECIFIED = 0;
   NOTE_KIND_NEED_RESOURCE = 1;    // "I need your resource"
   NOTE_KIND_RETURN_RESOURCE = 2;  // "give it back"
+  NOTE_KIND_PENDING_UPDATE = 3;   // an incident summary or acknowledgement kept for an offline peer
 }
 
 // A note, stored at notes/<to>/<note_id>. About the current state, not history:
@@ -291,6 +297,10 @@ message Note {
   uint32 urgency = 7;           // NEED_RESOURCE: 1..10; 0 otherwise
   uint64 created_at_ms = 8;     // cloud node's clock, set by the node (the sender leaves it 0)
   uint64 expires_at_ms = 9;     // cloud node's clock, set by the node (default lifetime 120 000 ms)
+  // PENDING_UPDATE only: the update itself, and the incident it is about. A newer update for the
+  // same incident replaces it; it is dropped when the incident is resolved or expired.
+  ForwardMessage update = 10;
+  uint64 incident_id = 11;
 }
 
 message LeaveNoteRequest {
@@ -325,6 +335,12 @@ service Peer {
   // Ask the owner to push updates about one resource.
   rpc Subscribe(SubscribeRequest) returns (SubscribeReply);
 
+  // Ask a peer in these zones to push incident summaries for them (spec: subscribe to zones).
+  rpc SubscribeZones(SubscribeZonesRequest) returns (SubscribeZonesReply);
+
+  // Stop those pushes (zone move, or no longer interested).
+  rpc UnsubscribeZones(UnsubscribeZonesRequest) returns (UnsubscribeZonesReply);
+
   // Owner pushes a change of a resource or lease to a subscriber.
   rpc PushUpdate(Update) returns (UpdateAck);
 
@@ -339,6 +355,34 @@ message Lease {
   uint64 version = 3;           // starts at 1, +1 on every change; an older version is STALE
   uint64 duration_ms = 4;       // how long from the grant's arrival
 }
+
+// The state of a lease, as the owner sees it.
+enum LeaseState {
+  LEASE_STATE_UNSPECIFIED = 0;
+  LEASE_STATE_ACTIVE = 1;
+  LEASE_STATE_EXPIRED = 2;
+  LEASE_STATE_RELEASED = 3;
+  LEASE_STATE_REVOKED = 4;
+  LEASE_STATE_IN_RECONCILIATION = 5;  // an action taken on a lease later found STALE: shown, not accepted
+}
+
+// Owner -> all three cloud nodes, in the background, after every grant, renewal, release or
+// expiry (Directory.UpdateAssignment). Each node keeps the highest version per lease_id. The
+// times are the owner's clock: kept for the audit and the owner's reload, never judged by the cloud.
+message AssignmentUpdate {
+  string request_id = 1;
+  string lease_id = 2;
+  uint64 resource_id = 3;
+  uint32 owner = 4;             // the owner's client_id (who may reload it after a restart)
+  uint32 holder = 5;            // the borrower's client_id
+  uint64 incident_id = 6;       // 0 = not tied to an incident
+  uint64 version = 7;           // the lease version; a lower one than stored changes nothing
+  LeaseState state = 8;
+  uint64 created_at_ms = 9;     // owner's clock: when the lease was granted
+  uint64 expires_at_ms = 10;    // owner's clock: when it ends
+}
+
+message AssignmentUpdateReply {} // OK (also for a lower version: a late copy, ignored)
 
 message ResourceRequest {
   string message_id = 1;
@@ -406,6 +450,25 @@ message SubscribeRequest {
 }
 
 message SubscribeReply {}       // OK
+
+// Sent to the clients registered in those zones (found by a zone Query). The receiver remembers
+// the subscriber for those zones and pushes INCIDENT_SUMMARY to it; a subscriber is dropped after
+// 2 failed pushes. A subscription lasts as long as the subscriber's registration.
+message SubscribeZonesRequest {
+  string message_id = 1;
+  uint32 subscriber = 2;        // the subscriber's client_id; its endpoint is in the directory
+  repeated Zone zones = 3;
+}
+
+message SubscribeZonesReply {}  // OK
+
+message UnsubscribeZonesRequest {
+  string message_id = 1;
+  uint32 subscriber = 2;        // whose subscription to drop
+  repeated Zone zones = 3;
+}
+
+message UnsubscribeZonesReply {} // OK
 
 enum UpdateState {
   UPDATE_STATE_UNSPECIFIED = 0;
