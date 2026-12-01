@@ -29,7 +29,7 @@ use common::{ClientId, pb};
 use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 
-use crate::directory::{DirectoryError, DirectoryStore, StoredNote, Version};
+use crate::directory::{DEFAULT_TOMBSTONE_MS, DirectoryError, DirectoryStore, Live, StoredNote, Version};
 use crate::s3_store::{Cond, Put, S3Store};
 
 /// How many record reads a Query has in flight at once (on top of `S3Store`'s own cap).
@@ -237,6 +237,9 @@ pub struct S3DirectoryStore {
     /// Last record this node read or wrote per client: (ETag, epoch, registered_at_ms). Only
     /// saves a GET when a write keeps `registered_at_ms`; correctness never depends on it.
     seen: Mutex<HashMap<ClientId, (String, u64, u64)>>,
+    /// Tests only (the node uses `MemoryFirstStore` on top of this store): presence views and
+    /// tombstones, so P1's rules can also run straight on the storage in the storage tests.
+    local: Mutex<(HashMap<ClientId, Live>, HashMap<ClientId, (u64, u64)>)>,
 }
 
 impl S3DirectoryStore {
@@ -244,6 +247,7 @@ impl S3DirectoryStore {
         S3DirectoryStore {
             s3,
             seen: Mutex::new(HashMap::new()),
+            local: Mutex::new((HashMap::new(), HashMap::new())),
         }
     }
 
@@ -415,6 +419,84 @@ impl DirectoryStore for S3DirectoryStore {
             .delete_any(&note_key(client_id, note_id))
             .await
             .map_err(down)
+    }
+
+    fn live(&self, client_id: ClientId) -> Option<Live> {
+        self.local.lock().unwrap().0.get(&client_id).copied()
+    }
+
+    fn set_live(&self, client_id: ClientId, live: Live) {
+        self.local.lock().unwrap().0.insert(client_id, live);
+    }
+
+    fn tombstone(&self, client_id: ClientId, now_ms: u64) -> Option<u64> {
+        let l = self.local.lock().unwrap();
+        l.1.get(&client_id).filter(|(_, until)| *until > now_ms).map(|(e, _)| *e)
+    }
+
+    async fn remove(&self, client_id: ClientId, epoch: u64, now_ms: u64) -> Result<(), DirectoryError> {
+        self.delete_if_not_newer(client_id, epoch).await?;
+        let mut l = self.local.lock().unwrap();
+        l.0.remove(&client_id);
+        l.1.insert(client_id, (epoch, now_ms + DEFAULT_TOMBSTONE_MS));
+        Ok(())
+    }
+}
+
+/// P4 (D-17): the backup side of the memory-first directory (`memory_first.rs`).
+impl S3DirectoryStore {
+    /// Writes `reg` only if the stored copy is older by (epoch, suspect flag), or absent:
+    /// the backup only moves forward. A lost swap reads again (a few times).
+    pub async fn put_if_newer(&self, reg: pb::Registration, now_ms: u64) -> Result<(), DirectoryError> {
+        let rank = |r: &pb::Registration| (r.epoch, r.suspect.is_some());
+        for _ in 0..5 {
+            let current = self.get(reg.client_id).await?;
+            let expected = match current {
+                Some((cur, _)) if rank(&cur) >= rank(&reg) => return Ok(()), // the stored one is not older
+                Some((_, v)) => Some(v),
+                None => None,
+            };
+            if self.put(reg.clone(), expected, now_ms).await? {
+                return Ok(());
+            }
+        }
+        Err(DirectoryError::Unavailable(format!("directory/{}: kept changing", reg.client_id)))
+    }
+
+    /// Deletes the stored copy only if its epoch is at most `epoch` (D-18), and only the version
+    /// read (If-Match), so a newer registration written meanwhile stays.
+    pub async fn delete_if_not_newer(&self, client_id: ClientId, epoch: u64) -> Result<(), DirectoryError> {
+        let key = directory_key(client_id);
+        for _ in 0..5 {
+            let Some((rec, etag)) = self.s3.get::<DirectoryRecord>(&key).await.map_err(down)? else {
+                return Ok(()); // nothing stored
+            };
+            if rec.epoch > epoch {
+                return Ok(()); // newer than what is being removed: keep it
+            }
+            if self.s3.try_delete_if_match(&key, &etag).await.map_err(down)? {
+                self.seen.lock().unwrap().remove(&client_id);
+                return Ok(());
+            }
+        }
+        Err(DirectoryError::Unavailable(format!("{key}: kept changing during delete")))
+    }
+
+    /// Every stored note, for the memory-first reload: (recipient, note).
+    pub async fn all_notes(&self) -> Result<Vec<(ClientId, StoredNote)>, DirectoryError> {
+        let keys = self.s3.list_keys("notes/").await.map_err(down)?;
+        let reads = stream::iter(keys)
+            .map(|key| async move { self.s3.get::<NoteRecord>(&key).await })
+            .buffer_unordered(QUERY_READS_IN_FLIGHT)
+            .collect::<Vec<_>>()
+            .await;
+        let mut out = Vec::new();
+        for r in reads {
+            if let Some((rec, _)) = r.map_err(down)? {
+                out.push((rec.to, rec.to_stored()));
+            }
+        }
+        Ok(out)
     }
 }
 

@@ -204,6 +204,13 @@ service Directory {
 
   // The client has handled these notes: delete them.
   rpc AckNotes(AckNotesRequest) returns (AckNotesReply);
+
+  // Presence (Contract, "Presence: heartbeat and lease"): a client says it is still here, every
+  // 10 s, to all three nodes. Not the node-to-node Heartbeat of Phase 1.
+  rpc Heartbeat(PresenceHeartbeat) returns (PresenceReply);
+
+  // A clean exit: every node removes the client's entry. A later Register brings it back.
+  rpc Deregister(DeregisterRequest) returns (DeregisterReply);
 }
 
 // A resource offer inside a registration. The directory shows that the offer exists and was
@@ -311,6 +318,34 @@ message AckNotesRequest {
 }
 
 message AckNotesReply {}        // OK. Handled notes are deleted
+
+// A client's presence heartbeat. Each node sets the entry's expiry to its own receipt time plus
+// the registration lease (30 s), in memory only (never written to the storage).
+message PresenceHeartbeat {
+  uint32 client_id = 1;
+  uint64 epoch = 2;             // the epoch of the client's current registration
+  uint64 seq = 3;               // counts up per heartbeat; a lower one is a late copy
+}
+
+enum PresenceStatus {
+  PRESENCE_STATUS_UNSPECIFIED = 0;
+  PRESENCE_STATUS_OK = 1;       // the entry's expiry moved
+  PRESENCE_STATUS_IGNORED = 2;  // an older epoch or a seq not above the last one: a late copy, nothing changed
+  PRESENCE_STATUS_UNKNOWN = 3;  // no live entry for this epoch here (expired, deregistered, or this node missed the Register): register again
+}
+
+message PresenceReply {
+  PresenceStatus status = 1;
+  uint64 expires_in_ms = 2;     // OK: how long the entry lasts now (a duration: clocks differ between PCs)
+}
+
+message DeregisterRequest {
+  string request_id = 1;
+  uint32 client_id = 2;
+  uint64 epoch = 3;             // only removes this registration or an older one; a late Deregister cannot remove a newer one
+}
+
+message DeregisterReply {}      // OK. Repeating it is harmless
 
 // ---- Peer (client to client, owner of the schema: P1) ----
 // Every client runs a listener at its endpoint. After discovery these calls go directly to the
@@ -446,3 +481,141 @@ message ForwardMessage {
 }
 
 message ForwardAck {}           // OK
+
+// ---- DirectorySync (node to node, P4, D-19; new, for P1's review) ----
+// Anti-entropy between the cloud nodes' in-memory directory copies, plus a debug digest.
+// Served by every cloud node on the same port as Node and Directory. Clients never call it.
+// Rules: docs/p4-directory.md, "Presence rules" and "Rebuild and anti-entropy".
+service DirectorySync {
+  // Step 1: the caller's 256 bucket hashes; the reply names the buckets that differ.
+  rpc SyncDigest(SyncDigestRequest) returns (SyncDigestReply);
+
+  // Step 2: what this node holds in those buckets: (client_id, epoch, suspect, tombstone) each.
+  rpc SyncBuckets(SyncBucketsRequest) returns (SyncBucketsReply);
+
+  // Step 3: the full items for these clients (the caller takes them if they are higher).
+  rpc SyncFetch(SyncFetchRequest) returns (SyncFetchReply);
+
+  // Step 4: the caller's items that are higher than this node's (this node takes the higher).
+  rpc SyncPush(SyncPushRequest) returns (SyncPushReply);
+
+  // Debug (the lab): this node's digest, so the three copies can be compared.
+  rpc Digest(DigestRequest) returns (DigestReply);
+}
+
+message SyncDigestRequest {
+  uint32 from_node = 1;
+  repeated fixed64 bucket_hashes = 2;   // 256 values, bucket = client_id mod 256
+}
+
+message SyncDigestReply {
+  repeated uint32 differing = 1;        // bucket numbers whose hash differs
+}
+
+message SyncBucketsRequest {
+  repeated uint32 buckets = 1;
+}
+
+message EntrySummary {
+  uint32 client_id = 1;
+  uint64 epoch = 2;
+  bool suspect = 3;
+  bool tombstone = 4;                   // a deleted marker (after Deregister)
+}
+
+message SyncBucketsReply {
+  repeated EntrySummary entries = 1;
+}
+
+message SyncFetchRequest {
+  repeated uint32 client_ids = 1;
+}
+
+// One item: an entry (registration set) or a deleted marker (tombstone = true). The remaining
+// time is a duration (D-19a): the receiver adds its own clock. Expired items are never sent.
+message SyncItem {
+  uint32 client_id = 1;
+  Registration registration = 2;        // set for an entry; its expires_at_ms is not used
+  bool tombstone = 3;
+  uint64 tombstone_epoch = 4;           // for a marker
+  uint64 remaining_ms = 5;              // lease left (entry) or marker time left
+}
+
+message SyncFetchReply {
+  repeated SyncItem items = 1;
+}
+
+message SyncPushRequest {
+  uint32 from_node = 1;
+  repeated SyncItem items = 2;
+}
+
+message SyncPushReply {
+  uint32 taken = 1;                     // how many were higher than this node's and were taken
+}
+
+message DigestRequest {}
+
+message DigestReply {
+  uint32 node_id = 1;
+  fixed64 digest = 2;                   // one value for all 256 buckets: equal on all 3 = same copy
+  uint32 entries = 3;
+  uint32 tombstones = 4;
+  repeated fixed64 bucket_hashes = 5;   // 256 values, to see which buckets differ
+  bool ready = 6;                       // false while the node is still rebuilding
+}
+
+// ---- Assignments (owner to cloud, P4, D-20; new, for P1's review) ----
+// Contract, "The lease": after every grant, renewal, release or expiry, the resource owner sends
+// an AssignmentUpdate to all three cloud nodes in the background. Each node keeps the highest
+// version per lease_id. It is a record, not a decision: the owner stays the authority, and the
+// cloud never judges expiry from these times. An owner that restarts reloads its active leases
+// from it; the audit reads all of them. Served on the same port as Node and Directory.
+service Assignments {
+  // Keep this record if its version is higher than the one held for the lease (else nothing).
+  rpc RecordAssignment(AssignmentUpdate) returns (AssignmentUpdateReply);
+
+  // An owner reloading after a restart: the ACTIVE records for its own resource_ids.
+  rpc ActiveAssignments(ActiveAssignmentsRequest) returns (AssignmentRecords);
+
+  // The audit: every record held, every state.
+  rpc AuditAssignments(AuditAssignmentsRequest) returns (AssignmentRecords);
+}
+
+// The Contract's lease states.
+enum LeaseState {
+  LEASE_STATE_UNSPECIFIED = 0;
+  LEASE_STATE_ACTIVE = 1;
+  LEASE_STATE_EXPIRED = 2;
+  LEASE_STATE_RELEASED = 3;
+  LEASE_STATE_REVOKED = 4;
+  LEASE_STATE_IN_RECONCILIATION = 5;
+}
+
+// The Contract's AssignmentUpdate, field for field.
+message AssignmentUpdate {
+  string request_id = 1;
+  string lease_id = 2;
+  uint64 resource_id = 3;
+  uint32 holder = 4;                    // the borrowing client's ID
+  optional uint64 incident_id = 5;      // the incident this is for, if any
+  uint64 version = 6;                   // the lease's version: higher replaces lower
+  LeaseState state = 7;
+  uint64 created_at_ms = 8;             // the owner's clock (a record only)
+  uint64 expires_at_ms = 9;             // the owner's clock (a record only; never judged by the cloud)
+}
+
+message AssignmentUpdateReply {
+  bool taken = 1;                       // false: this node already holds this or a higher version
+  uint64 stored_version = 2;            // the version now held for the lease
+}
+
+message ActiveAssignmentsRequest {
+  repeated uint64 resource_ids = 1;     // the owner's own resources
+}
+
+message AuditAssignmentsRequest {}
+
+message AssignmentRecords {
+  repeated AssignmentUpdate records = 1;  // sorted by lease_id
+}

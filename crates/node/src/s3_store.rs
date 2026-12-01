@@ -1197,6 +1197,9 @@ mod tests {
             lease_ms,
             // A quarter of the lease (the config's minimum ratio), at most the 2.5 s default.
             request_timeout_ms: (lease_ms / 4).min(2_500),
+            directory_tombstone_ms: 60_000,
+            directory_sync_ms: 30_000,
+            directory_sweep_ms: 1_000,
         }
     }
 

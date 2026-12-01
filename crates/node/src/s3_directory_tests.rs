@@ -16,7 +16,7 @@ use crate::fake_s3::FakeS3;
 use crate::s3_store::{Cond, Put, S3Store};
 
 const NOW: u64 = 1_764_513_600_000;
-const LEASE: u64 = 30 * 60 * 1_000;
+const LEASE: u64 = 30_000; // the Contract's registration lease (P1-Heartbeat's default)
 
 fn cfg(endpoint: &str, bucket: &str) -> SharedStateConfig {
     SharedStateConfig {
@@ -25,6 +25,9 @@ fn cfg(endpoint: &str, bucket: &str) -> SharedStateConfig {
         bucket: bucket.into(),
         lease_ms: 10_000,
         request_timeout_ms: 2_500,
+        directory_tombstone_ms: 60_000,
+        directory_sync_ms: 30_000,
+        directory_sweep_ms: 1_000,
     }
 }
 
@@ -106,7 +109,7 @@ async fn check_register_epochs(st: Arc<dyn DirectoryStore>) {
 
     let (r, o) = d.register(reg(10_001, 1, 1, 500), NOW + 1_000).await.unwrap();
     assert_eq!((o, r.stale, r.stored_epoch), (Outcome::Retry, false, 500));
-    assert_eq!(r.expires_in_ms, LEASE - 1_000, "the stored answer");
+    assert_eq!(r.expires_in_ms, LEASE, "a retry moves this node's in-memory expiry (Dec 1)");
     let (_, v2) = st.get(10_001).await.unwrap().unwrap();
     assert_eq!(v1, v2, "a retry writes nothing");
 
@@ -246,8 +249,9 @@ async fn check_register_races_report(st: Arc<dyn DirectoryStore>, rounds: u64) {
     println!("register vs report: {tally:?}");
 }
 
-/// Server failure + state reconstruction: a node's store is dropped (the crash) and a new one on
-/// the same bucket answers the same Query, with nothing replayed.
+/// Server failure + state reconstruction (P4, D-17/D-19, Dec 1): a node's store is dropped (the
+/// crash) and a new memory-first store on the same bucket reloads it: the same entries and flags,
+/// each live for one lease from the reload (expiry is never read from the storage).
 async fn check_restart(endpoint: &str, bucket: &str) {
     let before = {
         let d = rules(s3_at(endpoint, bucket).await);
@@ -257,12 +261,18 @@ async fn check_restart(endpoint: &str, bucket: &str) {
         d.report_suspect(&report(10_002, 10_001, 1), NOW + 1).await.unwrap();
         d.query(&query(None), NOW + 2).await.unwrap()
     };
-    let after = rules(s3_at(endpoint, bucket).await)
-        .query(&query(None), NOW + 2)
-        .await
-        .unwrap();
-    assert_eq!(before, after);
-    assert_eq!(ids(&after), vec![10_002, 10_003, 10_001]);
+    let reloaded = Arc::new(crate::memory_first::MemoryFirstStore::unready(
+        Some(s3_at(endpoint, bucket).await),
+        crate::memory_first::Times { lease_ms: LEASE, tombstone_ms: 60_000 },
+    ));
+    assert_eq!(reloaded.load_backup(NOW + 2).await.unwrap().0, 3);
+    reloaded.set_ready();
+    let after = rules(reloaded).query(&query(None), NOW + 2).await.unwrap();
+    let strip = |v: Vec<pb::Registration>| {
+        v.into_iter().map(|mut r| { r.expires_at_ms = 0; r }).collect::<Vec<_>>()
+    };
+    assert!(after.iter().all(|r| r.expires_at_ms == NOW + 2 + LEASE), "one lease from the reload");
+    assert_eq!(strip(before), strip(after));
 }
 
 /// ETag ABA (write_id): write A, change to B, write the same logical A again. The ETag taken at

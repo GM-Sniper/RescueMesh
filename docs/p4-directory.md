@@ -63,6 +63,44 @@ Used when `[shared_state] backend = "s3"`; otherwise P1's in-memory stand-in is 
 
 `online_only` is kept in the proto for compatibility. It now means only "not expired", which every Query already applies, so it has no extra effect.
 
+## Presence rules (read this if you write client code)
+
+Each cloud node keeps its own copy of the directory in memory (Contract decision 6). These are
+the rules every node applies to a client's Register, Heartbeat and Deregister (D-17, D-18,
+D-19a), what the node answers, and what the client must do. The code points here from
+`DirectoryRules::heartbeat`, `DirectoryRules::deregister` and the sync code.
+
+| Case | What the node does | What the client must do | Why |
+|---|---|---|---|
+| Register, epoch higher than the stored one | Replaces the entry, clears the suspect flag, live for 30 s from the node's own receipt time | Nothing more; heartbeat every 10 s | A higher epoch is newer: the zone move, offer change or restart wins on every node |
+| Register, same epoch as the stored one (a retry) | No change to the entry; the node's own expiry moves to receipt time + 30 s; reply "retry" | Nothing | Clients send to all 3 nodes and retry: one entry per client, and a retry must not rewrite it |
+| Register, epoch lower than the stored one | Nothing changes; reply STALE with the stored epoch | Register again with an epoch above `stored_epoch` | A delayed old Register must never overwrite a newer one |
+| Register, epoch at or below a deleted marker (after a Deregister, within 60 s) | Nothing changes; reply STALE with the marker's epoch | Register with a new, higher epoch | A late copy of the old Register must not bring a deregistered client back |
+| Heartbeat, same epoch, seq above the last one | Live until the node's own receipt time + 30 s; reply OK | Keep sending every 10 s, with seq + 1 each time | 3 missed heartbeats (30 s) expire the entry; each node uses its own clock, so no clocks are compared |
+| Heartbeat, same epoch, seq not above the last one | Ignored (reply IGNORED) | **seq must count up per heartbeat**; never resend an old seq | A late or duplicated heartbeat must not extend a lease after newer ones |
+| Heartbeat, epoch older than the stored one | Ignored (reply IGNORED) | Nothing (it was a late copy) | It belongs to a registration that has been replaced |
+| Heartbeat, epoch **newer** than the stored one (rule D-19a) | Reply UNKNOWN; nothing changes | **Register again** (P1's client re-sends its current Register) | This node missed the Register (it was down, or the call was lost); re-registering fixes it within one heartbeat (10 s) |
+| Heartbeat for an unknown, expired or deregistered entry | Reply UNKNOWN | Register again | The node has no live entry: it expired here (3 missed heartbeats), was removed, or the node restarted |
+| Expiry | Each node: its own receipt time of the last Register or heartbeat + 30 s; **never stored**, never sent as a time | Nothing | Clocks differ between PCs. After a restart a node gives every reloaded entry one lease from the reload; a synced entry gets its remaining lease as a duration |
+| Deregister, epoch at or above the stored one | The entry is removed; a deleted marker (client_id, epoch) is kept for 60 s; the storage copy is deleted only if it is not newer | Stop heartbeating; to come back, Register with a higher epoch | A clean exit, and the marker stops a late Register or a peer's older copy from bringing the client back |
+| Deregister, epoch below the stored one | Ignored | Nothing | A late Deregister must not remove a newer registration |
+| ReportSuspect, epoch equal to the stored one (or 0 = current) | Flags the entry; Query returns it marked and sorted last | Report the epoch you saw in the Query | A report about an old registration must not flag a new one |
+
+Times are the Contract defaults: lease `[directory].registration_lease_ms` = 30 000, heartbeat
+`[directory].heartbeat_interval_ms` = 10 000 (client side), marker
+`[shared_state].directory_tombstone_ms` = 60 000, anti-entropy `[shared_state].directory_sync_ms`
+= 30 000.
+
+## Guarantees and limits (memory-first directory, Dec 1)
+
+| Part | Guarantee | Limit |
+|---|---|---|
+| Registration | The highest epoch wins on every node; copies agree once the same Register (or heartbeat UNKNOWN -> re-register, or one anti-entropy round) has reached each node | A node that missed a Register shows the older entry until the client's next heartbeat (<= 10 s) or the next anti-entropy round (<= 30 s) |
+| Directory with the storage down | Queries, new Registrations, heartbeats, flags and Deregisters are answered from memory and never wait on the storage; the backup queue writes them when the storage returns | Changes made while the storage is down are lost if all three nodes restart before it returns |
+| Storage copy after an expiry (the sweep) | A node that sees a client expire deletes the storage copy only if it is not newer | A node that missed 30 s of a live client's heartbeats can delete that client's storage copy while the other nodes still list it. If all three nodes then restart, the client is missing until its next heartbeat gets UNKNOWN and it registers again (<= 10 s). Left as is (Dec 1): it needs both rare events, and it heals itself |
+| Notes with the storage down | Each node keeps its notes in memory and backs them up when it can | Notes are not synced between nodes: a note left on one node is not seen by a client that registers on another while the storage is down |
+| Assignment records | Each node keeps the highest version per lease_id and backs it up | A node that restarts while the storage is down misses the records until each owner's next update |
+
 ## Changes to P1's rules and why (for P1's review)
 
 All in `crates/node/src/directory.rs`. They apply to both stores, so the in-memory stand-in and SeaweedFS still behave identically.

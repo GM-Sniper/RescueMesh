@@ -41,6 +41,12 @@ mod dispatch;
 mod directory;
 // P4, Phase 2: the directory on SeaweedFS (D-10), used when [shared_state] backend = "s3".
 mod s3_directory;
+// P4 (D-17..D-19): the memory-first directory (both backends), its sync and the assignments.
+mod memory_first;
+mod directory_sync;
+mod assignments;
+#[cfg(test)]
+mod directory_d17_tests;
 #[cfg(test)]
 mod fake_s3;
 mod directory_log;
@@ -58,7 +64,7 @@ use common::pb::directory_server::DirectoryServer;
 use common::pb::node_server::NodeServer;
 use tracing_subscriber::EnvFilter;
 
-use crate::directory::{DirectoryRules, DirectoryStore, MemoryDirectoryStore};
+use crate::directory::{DirectoryRules, DirectoryStore};
 use crate::directory_log::DirectoryLog;
 use crate::directory_service::DirectoryService;
 use crate::election_log::ElectionLog;
@@ -160,7 +166,9 @@ async fn main() -> anyhow::Result<()> {
     // "s3" connects to the SeaweedFS S3 gateway named in [shared_state] (see s3_store.rs).
     let backend = config.shared_state.clone();
     // The directory's storage: P1's in-memory stand-in, or one shared table on SeaweedFS.
-    let mut directory_store: Arc<dyn DirectoryStore> = Arc::new(MemoryDirectoryStore::new());
+    // P4 (D-17): the directory is memory-first on every backend; with s3 the storage is its backup.
+    let mut directory_backup: Option<Arc<s3_directory::S3DirectoryStore>> = None;
+    let mut assignment_backup: Option<Arc<s3_store::S3Store>> = None; // P4 (D-20)
     let mut node_state = NodeState::new(args.id, config, peers)
         .with_fault_log(fault_log)
         .with_election_log(election_log)
@@ -170,7 +178,8 @@ async fn main() -> anyhow::Result<()> {
             .await
             .with_context(|| format!("cannot reach the shared state at {}/{}", backend.endpoint, backend.bucket))?;
         let s3 = Arc::new(s3);
-        directory_store = Arc::new(s3_directory::S3DirectoryStore::new(s3.clone()));
+        directory_backup = Some(Arc::new(s3_directory::S3DirectoryStore::new(s3.clone())));
+        assignment_backup = Some(s3.clone());
         // Every 5 s: give back resources still claimed by already-resolved incidents, and free
         // claims abandoned by a node that died before committing (the snapshot needs this).
         let sweeper = s3.clone();
@@ -214,6 +223,59 @@ async fn main() -> anyhow::Result<()> {
     let directory_log_path = format!("logs/directory-node{}.csv", args.id);
     let directory_log = DirectoryLog::open(&directory_log_path, args.id, &run_id)
         .with_context(|| format!("cannot open directory log {directory_log_path}"))?;
+    let times = memory_first::Times {
+        lease_ms: state.config.directory.registration_lease_ms,
+        tombstone_ms: backend.directory_tombstone_ms,
+    };
+    let memory_first = Arc::new(memory_first::MemoryFirstStore::unready(directory_backup, times));
+    memory_first.spawn_background(std::time::Duration::from_millis(backend.directory_sweep_ms));
+    // D-19: the other nodes' directory sync addresses (same port as Node).
+    let sync_peers: Vec<(NodeId, String)> = state
+        .config
+        .nodes
+        .iter()
+        .filter(|n| n.id != args.id)
+        .map(|n| (n.id, n.addr.clone()))
+        .collect();
+    let syncer = Arc::new(directory_sync::Syncer::new(memory_first.clone(), args.id, &sync_peers)?.with_mute(state.clone()));
+    {
+        // D-19: rebuild before answering: the storage copy (one lease from now), then one round
+        // with the first peer that answers within 2 s. Until then every directory call answers
+        // Unavailable. Then anti-entropy every directory_sync_ms with a random live peer.
+        let store = memory_first.clone();
+        let syncer = syncer.clone();
+        let alive_state = state.clone();
+        let every = std::time::Duration::from_millis(backend.directory_sync_ms);
+        tokio::spawn(async move {
+            let t = std::time::Instant::now();
+            match store.load_backup(directory_service::now_ms()).await {
+                Ok((regs, notes)) => tracing::info!(regs, notes, "directory: loaded the storage copy"),
+                Err(e) => tracing::warn!(?e, "directory: storage not reachable at start; peers only"),
+            }
+            match syncer.startup().await {
+                Some(s) => tracing::info!(peer = s.peer, differing = s.buckets_differing, pulled = s.pulled,
+                    pushed = s.pushed, "directory: synced with a peer at start"),
+                None => tracing::info!("directory: no peer answered in 2 s; the storage copy alone"),
+            }
+            store.set_ready();
+            tracing::info!(took_ms = t.elapsed().as_millis() as u64, "directory: ready");
+            syncer.spawn_periodic(every, move || alive_state.alive_peers());
+        });
+    }
+    let directory_store: Arc<dyn DirectoryStore> = memory_first.clone();
+    // P4 (D-20): lease records from the owners; the storage copy is loaded before answering.
+    let assignment_store = Arc::new(assignments::AssignmentStore::new(assignment_backup));
+    assignment_store.spawn_backup();
+    {
+        let store = assignment_store.clone();
+        tokio::spawn(async move {
+            match store.load_backup().await {
+                Ok(n) => tracing::info!(records = n, "assignments: loaded the storage copy"),
+                Err(e) => tracing::warn!(%e, "assignments: storage not reachable at start; owners' next updates refill it"),
+            }
+            store.set_ready();
+        });
+    }
     let directory_rules = DirectoryRules::new(directory_store, state.config.directory);
     let directory = DirectoryService::new(state.clone(), Arc::new(directory_rules))
         .with_log(Arc::new(directory_log));
@@ -222,8 +284,14 @@ async fn main() -> anyhow::Result<()> {
     let planner_iterations = state.config.planner.iterations; // in the log, so every run says which node was loaded
     tracing::info!(id = args.id, %listen, peers = ?peer_ids, %run_id, fault_log = %log_path, planner_iterations, "node listening");
     tonic::transport::Server::builder()
-        .add_service(NodeServer::new(NodeService::new(state)))
+        .add_service(NodeServer::new(NodeService::new(state.clone())))
         .add_service(DirectoryServer::new(directory))
+        .add_service(common::pb::directory_sync_server::DirectorySyncServer::new(
+            directory_sync::SyncService::new(memory_first.clone(), args.id).with_mute(state.clone()),
+        ))
+        .add_service(common::pb::assignments_server::AssignmentsServer::new(
+            assignments::AssignmentService::new(assignment_store).with_mute(state.clone()),
+        ))
         .serve(listen)
         .await
         .with_context(|| format!("server on {listen} stopped"))?;
