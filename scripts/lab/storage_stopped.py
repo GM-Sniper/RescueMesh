@@ -7,9 +7,15 @@ Per repeat:
   1. 50 fake clients register (P1's Presence client in dirtool: Register to all 3 nodes, then a
      heartbeat every 10 s) and are seen by every node's Query. Then --backup-settle-s for the backup.
   2. SeaweedFS is SIGKILLed on all 3 cloud PCs at once (SSH, or one manual prompt).
-  3. During the outage: 50 NEW clients register, then every --query-every-s for --outage-s each
-     node is queried on its own. "Works" = every Register returned OK AND every Query returned OK
-     with all 100 clients.
+  3. During the outage: 50 NEW clients register. From the moment those Registers return, every node
+     is polled every --gap-poll-ms (10 ms) until all 100 are present on all 3: the propagation gap
+     (a Register returns at the first node's OK; the other nodes get it a moment later). Then, from
+     --grace-ms (1000) after the Registers returned, every --query-every-s for --outage-s each node
+     is queried on its own.
+     "Works" = every Register returned OK AND, after the grace period, every Query returned OK with
+     all 100 clients AND the propagation gap was not longer than the grace period.
+     The gap is also measured for step 1's Registers (storage up), for comparison; it is reported,
+     never a failure.
   4. SeaweedFS is started on all 3 PCs. Backup catch-up: every --poll-s the stored record of each
      of the 100 clients (directory/<id> in the app bucket, read through a gateway) is compared with
      the nodes' memory (each node's Query): same epoch and suspect flag on all 3 nodes. Pass =
@@ -17,7 +23,7 @@ Per repeat:
   5. The 100 clients deregister (clean exit).
 
 Read-only on the app bucket: nothing in it is ever deleted by this script.
-Raw: registers.jsonl, queries.jsonl, catchup.jsonl, events.jsonl.
+Raw: registers.jsonl, propagation.jsonl, queries.jsonl, catchup.jsonl, events.jsonl.
 
   python3 scripts/lab/storage_stopped.py
 """
@@ -59,6 +65,31 @@ def wait_seen(dt, lab, pool, ids, max_s):
     return None
 
 
+def propagation(dt, lab, pool, want, t_ref, a, run, rep, label):
+    """Polls every node every --gap-poll-ms from t_ref (the Registers returned) until every node's
+    Query holds all of `want`. Returns (gap_ms, or None if not within --gap-max-s; clients missing at
+    the first poll, union over the nodes; missing per node at the first poll)."""
+    first = first_per_node = None
+    while True:
+        tp = time.time()
+        q = query_all(dt, lab, pool)
+        t_in = time.time()
+        miss = {n: (want - {r[0] for r in ans["registrations"]}) if ans.get("ok") else set(want)
+                for n, ans in q.items()}
+        union = set().union(*miss.values())
+        run.row("propagation.jsonl", {"repeat": rep, "batch": label, "t": round(tp, 4),
+                                      "since_registers_ms": round((t_in - t_ref) * 1000, 1),
+                                      "missing_per_node": {str(n): len(m) for n, m in miss.items()},
+                                      "errors": {str(n): ans.get("error") for n, ans in q.items() if not ans.get("ok")}})
+        if first is None:
+            first, first_per_node = len(union), {str(n): len(m) for n, m in miss.items()}
+        if not union:
+            return round((t_in - t_ref) * 1000, 1), first, first_per_node
+        if t_in - t_ref > a.gap_max_s:
+            return None, first, first_per_node
+        time.sleep(max(0.0, tp + a.gap_poll_ms / 1000.0 - time.time()))
+
+
 def stored_records(lab, ids, pool):
     """{id: (epoch, suspect) or None} from directory/<id> in the app bucket, via the first gateway up."""
     gw = next((p.gateway for p in lab.cloud if L.gateway_up(p.gateway)), None)
@@ -88,7 +119,12 @@ def one_repeat(lab, a, run, dt, rep, pool):
     if L.wait_gateways([p.gateway for p in lab.cloud], up=True, max_s=120) is None:
         raise SystemExit("not all 3 gateways answer: start SeaweedFS on every cloud PC first")
     ra = register(dt, run, rep, ids_a, "before")
+    t_reg_a = time.time()
     res["register_before_failed"] = ra.get("failed")
+    gap, first, per = propagation(dt, lab, pool, set(ids_a), t_reg_a, a, run, rep, "before")
+    res.update(gap_before_ms=gap, gap_before_missing_first_poll=first)
+    run.event("propagation", repeat=rep, batch="before (storage up)", gap_ms=gap, missing_at_first_poll=first,
+              per_node=per)
     res["seen_before_s"] = wait_seen(dt, lab, pool, ids_a, 30)
     run.event("seen_before", repeat=rep, seconds=res["seen_before_s"])
     time.sleep(a.backup_settle_s)
@@ -101,8 +137,18 @@ def one_repeat(lab, a, run, dt, rep, pool):
         raise SystemExit("a gateway still answers 60 s after the kill: the kill did not work")
 
     rb = register(dt, run, rep, ids_b, "during_outage")
+    t_reg = time.time()
     res["register_during_failed"] = rb.get("failed")
     res["register_during_ms_max"] = max((r.get("ms", 0) for r in rb.get("results", [])), default=None)
+    gap, first, per = propagation(dt, lab, pool, everyone, t_reg, a, run, rep, "during_outage")
+    res.update(gap_ms=gap, gap_missing_first_poll=first, gap_missing_first_poll_per_node=per)
+    res["gap_exceeded_grace"] = gap is None or gap > a.grace_ms
+    run.event("propagation", repeat=rep, batch="during outage", gap_ms=gap, missing_at_first_poll=first,
+              per_node=per, exceeded_grace=res["gap_exceeded_grace"])
+    if res["gap_exceeded_grace"]:
+        print("FAILED: the propagation gap (%s ms) is longer than the grace period (%d ms)" % (gap, a.grace_ms),
+              flush=True)
+    time.sleep(max(0.0, t_reg + a.grace_ms / 1000.0 - time.time()))
     queries = failed = incomplete = 0
     t_end = time.time() + a.outage_s
     while time.time() < t_end:
@@ -119,7 +165,13 @@ def one_repeat(lab, a, run, dt, rep, pool):
                                       "missing": missing[:20], "missing_n": len(missing), "error": ans.get("error")})
         time.sleep(max(0.0, t0 + a.query_every_s - time.time()))
     res.update(queries=queries, queries_failed=failed, queries_incomplete=incomplete)
-    res["works"] = (res["register_during_failed"] == 0 and failed == 0 and incomplete == 0)
+    res["works"] = (res["register_during_failed"] == 0 and failed == 0 and incomplete == 0
+                    and not res["gap_exceeded_grace"])
+    res["failed_because"] = [why for why, bad in (
+        ("a Register during the outage failed", res["register_during_failed"] != 0),
+        ("a Query failed", failed != 0),
+        ("a Query after the grace period missed clients", incomplete != 0),
+        ("the propagation gap was longer than the grace period", res["gap_exceeded_grace"])) if bad]
     res["heartbeats"] = dt.call("hb_stats")
     run.event("outage_done", repeat=rep, queries=queries, failed=failed, incomplete=incomplete, works=res["works"])
 
@@ -173,6 +225,10 @@ def main():
                     help="client ids start here; each repeat uses the next 1000 (default 600000)")
     ap.add_argument("--outage-s", type=float, default=60.0, help="how long to query during the outage (default 60)")
     ap.add_argument("--query-every-s", type=float, default=1.0, help="query interval (default 1)")
+    ap.add_argument("--grace-ms", type=float, default=1000.0,
+                    help="the pass/fail Queries start this long after the Registers returned (default 1000)")
+    ap.add_argument("--gap-poll-ms", type=float, default=10.0, help="propagation-gap poll interval (default 10)")
+    ap.add_argument("--gap-max-s", type=float, default=10.0, help="stop measuring the gap after this (default 10)")
     ap.add_argument("--backup-settle-s", type=float, default=10.0, help="wait before the kill, for the backup (default 10)")
     ap.add_argument("--catchup-limit-s", type=float, default=30.0, help="backup must match within this (default 30)")
     ap.add_argument("--catchup-max-s", type=float, default=180.0, help="stop polling after this (default 180)")
@@ -196,6 +252,7 @@ def main():
     finally:
         dt.close()
     keys = ["register_during_failed", "queries_failed", "queries_incomplete", "register_during_ms_max",
+            "gap_ms", "gap_missing_first_poll", "gap_before_ms", "gap_before_missing_first_poll",
             "catchup_s", "storage_down_s"]
     agg = {k: L.describe([r.get(k) for r in reps]) for k in keys}
     agg["works_all"] = all(r["works"] for r in reps)
@@ -203,13 +260,20 @@ def main():
     md = ["# Storage stopped: %s" % run.run_id, "",
           "%d clients before, %d registered during a %.0f s outage of SeaweedFS on all 3 PCs; Query to each node "
           "every %.0f s. %d repeat(s)." % (a.clients, a.clients, a.outage_s, a.query_every_s, len(reps)), "",
-          "| repeat | works | Registers failed during | Queries | failed | missing clients | catch-up s | catch-up <= %.0f s |" % a.catchup_limit_s,
-          "|---|---|---|---|---|---|---|---|"]
+          "| repeat | works | Registers failed during | gap ms (missing at 1st poll) | gap ms, storage up | Queries | failed | missing clients | catch-up s | catch-up <= %.0f s |" % a.catchup_limit_s,
+          "|---|---|---|---|---|---|---|---|---|---|"]
     for r in reps:
-        md.append("| %d | %s | %s | %d | %d | %d | %s | %s |" % (
-            r["repeat"], r["works"], r["register_during_failed"], r["queries"], r["queries_failed"],
-            r["queries_incomplete"], r["catchup_s"], r["catchup_pass"]))
-    md += ["", "- works in every repeat: %s" % agg["works_all"],
+        md.append("| %d | %s | %s | %s (%s) | %s | %d | %d | %d | %s | %s |" % (
+            r["repeat"], r["works"], r["register_during_failed"], r["gap_ms"], r["gap_missing_first_poll"],
+            r["gap_before_ms"], r["queries"], r["queries_failed"], r["queries_incomplete"], r["catchup_s"],
+            r["catchup_pass"]))
+    md += [""]
+    for r in reps:
+        if r["failed_because"]:
+            md.append("- **repeat %d FAILED**: %s" % (r["repeat"], "; ".join(r["failed_because"])))
+    md += ["- works in every repeat: %s (grace period %d ms)" % (agg["works_all"], a.grace_ms),
+           "- propagation gap during the outage: %s" % L.fmt_desc(agg["gap_ms"], " ms"),
+           "- propagation gap with the storage up (step 1): %s" % L.fmt_desc(agg["gap_before_ms"], " ms"),
            "- backup catch-up: %s" % L.fmt_desc(agg["catchup_s"], " s"),
            "- slowest Register during the outage: %s" % L.fmt_desc(agg["register_during_ms_max"], " ms")]
     run.finish({"test": "storage", "run_id": run.run_id, "repeats": len(reps), "results": agg, "per_repeat": reps},

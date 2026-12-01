@@ -178,16 +178,17 @@ python3 scripts/lab/storage_stopped.py [--clients 50] [--outage-s 60] [--repeats
 - **Per repeat**:
   1. 50 fake clients register through dirtool and heartbeat. Each is P1's Presence client: Register to all 3 nodes, a heartbeat every 10 s, and a re-Register on UNKNOWN. Every node's Query must show them.
   2. SeaweedFS is SIGKILLed on **all 3** cloud PCs together (SSH in parallel, or one prompt listing the 3 commands).
-  3. During the outage, 50 new clients register, then each node is queried on its own every 1 s for 60 s.
+  3. During the outage, 50 new clients register. From the moment those Registers return, every node is polled every 10 ms until all 100 are present on all 3 (the **propagation gap**). Then, from the grace period (`--grace-ms`, 1,000 ms) after the Registers returned, each node is queried on its own every 1 s for 60 s.
   4. SeaweedFS is started on all 3 PCs.
   5. Catch-up: every 1 s, each client's stored record (`directory/<id>` in the app bucket, read only) is compared with all 3 nodes' memory (epoch and suspect flag).
   6. The clients deregister.
 
   Client ids: `--first-client-id` (600000) + 1000 per repeat.
-- **Works** = every Register during the outage returned OK **and** every Query returned OK with all 100 clients.
+- **Works** = every Register during the outage returned OK **and**, after the grace period, every Query returned OK with all 100 clients **and** the propagation gap was not longer than the grace period. The summary names the reason for any failed repeat.
+- **Propagation gap**: reported as its own number, with how many clients were missing at the first poll, and the same gap for step 1's Registers (storage up) for comparison. Why it exists: a Register returns at the first node's OK and the other nodes get it a moment later. That happens with the storage up too: it is the normal "copies agree once the Register reaches each node" behaviour, not an effect of the storage being down.
 - **Catch-up pass** = match within 30 s of the gateways answering again.
-- **Raw**: `registers.jsonl`, `queries.jsonl`, `catchup.jsonl`, `dirtool.stderr`.
-- **Record**: works (per repeat), failed Registers, failed or incomplete Queries, catch-up seconds.
+- **Raw**: `registers.jsonl`, `propagation.jsonl` (every 10 ms poll), `queries.jsonl`, `catchup.jsonl`, `dirtool.stderr`.
+- **Record**: works (per repeat, with the reason if not), failed Registers, propagation gap (outage and storage up), failed or incomplete Queries, catch-up seconds.
 
 ### Rebuild (`rebuild.py`)
 
@@ -272,5 +273,5 @@ python3 scripts/lab/dryrun/fake_operator.py --start-nodes -- scripts/lab/storage
 ```
 - Every run must end with `[fake operator] script exited with 0` and a `summary.md`.
 - With `--results-dir` the dry runs stay out of `results/`.
-- Expected in a dry run: Storage stopped's backup catch-up shows `n/a` / `False`, because the memory backend stores nothing in the fake S3. Its "works" can be `False` when the first Query reaches a node a few ms before that node got the new Registers (Register returns at the first node's OK).
+- Expected in a dry run: Storage stopped's backup catch-up shows `n/a` / `False`, because the memory backend stores nothing in the fake S3. Its propagation gap is a few ms.
 - Node and agent logs: `--log-dir` (default `<temp>/rescuemesh-dryrun`).
