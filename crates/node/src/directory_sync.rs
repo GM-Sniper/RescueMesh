@@ -104,6 +104,8 @@ impl SyncService {
     }
 }
 
+// NOTE(P4 -> P1): this service must be registered on the node's gRPC server (one line,
+// `DirectorySyncServer::new(..)` in main.rs). Keep that line when you merge main.rs.
 #[tonic::async_trait]
 impl pb::directory_sync_server::DirectorySync for SyncService {
     async fn sync_digest(&self, r: Request<pb::SyncDigestRequest>) -> Result<Response<pb::SyncDigestReply>, Status> {

@@ -306,6 +306,9 @@ impl pb::assignments_server::Assignments for AssignmentService {
         Ok(Response::new(pb::AssignmentUpdateReply { taken, stored_version }))
     }
 
+    // NOTE(P4 -> P2): AssignmentUpdates are stored per lease_id, highest version kept. An owner
+    // reloads its active leases with ActiveAssignments(resource_ids), passing its own resource ids;
+    // there is no owner field, so the Contract is unchanged.
     async fn active_assignments(&self, r: Request<pb::ActiveAssignmentsRequest>) -> Result<Response<pb::AssignmentRecords>, Status> {
         self.gate().await?;
         self.store.check_ready()?;

@@ -3,6 +3,11 @@
 //! per node under `logs/`, a `run_id` column, `wall_ts_us` = wall clock in microseconds so rows
 //! join by time across files, the header written once, columns found by name.
 //!
+//! NOTE(P4 -> P6): the sync and digest CSVs below are new; every column, and the outcome words of
+//! P1's directory log (register `refreshed` is now `retry`; report_suspect has a new
+//! `stale_report`), are in docs/p4-directory.md, "Experiment logs (for P6)". Update any parsing
+//! that relies on the old words.
+//!
 //! `logs/directory-sync-node<ID>.csv`, one row per anti-entropy round (D-19):
 //!
 //!   run_id,node_id,kind,peer,buckets_compared,buckets_differing,pulled,pushed,duration_us,outcome,wall_ts_us
