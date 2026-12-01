@@ -595,6 +595,8 @@ impl DirectoryStore for MemoryFirstStore {
         Ok(t.entries.get(&client_id).map(|e| (e.reg.clone(), e.version.to_string())))
     }
 
+    // NOTE(P4 -> P1): DirectoryStore::put now takes now_ms (the caller's receipt time); a new
+    // epoch's in-memory expiry on this node is counted from it.
     async fn put(&self, reg: pb::Registration, expected: Option<Version>, now_ms: u64) -> Result<bool, DirectoryError> {
         self.check_ready()?;
         {
@@ -673,6 +675,9 @@ impl DirectoryStore for MemoryFirstStore {
         self.t.lock().unwrap().entries.get(&client_id).and_then(|e| e.live)
     }
 
+    // NOTE(P4 -> P1): presence rule for the Contract: each node sets expiry = its own receipt time
+    // + 30 s, and heartbeats only move it in memory; they are never stored. There is no fallback to
+    // the stored expires_at_ms.
     fn set_live(&self, client_id: ClientId, live: Live) {
         if let Some(e) = self.t.lock().unwrap().entries.get_mut(&client_id) {
             // Only a view for the stored epoch: a late call from a Register that a newer one has
@@ -689,6 +694,9 @@ impl DirectoryStore for MemoryFirstStore {
         t.tombs.get(&client_id).filter(|tb| tb.until_ms > now_ms).map(|tb| tb.epoch)
     }
 
+    // NOTE(P4 -> P1): rule for the Contract: Deregister(epoch) removes the entry only if epoch >= the
+    // stored one, and leaves a 60 s tombstone; a Register at an epoch <= the tombstone's gets STALE
+    // (with stored_epoch). This replaces the soft delete.
     async fn remove(&self, client_id: ClientId, epoch: u64, now_ms: u64) -> Result<(), DirectoryError> {
         self.check_ready()?;
         {

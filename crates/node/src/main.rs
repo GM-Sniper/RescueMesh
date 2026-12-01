@@ -45,6 +45,7 @@ mod s3_directory;
 mod memory_first;
 mod directory_sync;
 mod assignments;
+mod directory_metrics; // P4: sync-round and digest logs for the experiments
 #[cfg(test)]
 mod directory_d17_tests;
 #[cfg(test)]
@@ -221,8 +222,15 @@ async fn main() -> anyhow::Result<()> {
     // table, and clients send every state change to all 3 nodes (directory.rs). Same run_id in its
     // CSV, so P6 can join it with the other logs.
     let directory_log_path = format!("logs/directory-node{}.csv", args.id);
-    let directory_log = DirectoryLog::open(&directory_log_path, args.id, &run_id)
-        .with_context(|| format!("cannot open directory log {directory_log_path}"))?;
+    let directory_log = Arc::new(DirectoryLog::open(&directory_log_path, args.id, &run_id)
+        .with_context(|| format!("cannot open directory log {directory_log_path}"))?);
+    // P4: one row per anti-entropy round, and a digest sample every 5 s (directory_metrics.rs).
+    let sync_log_path = format!("logs/directory-sync-node{}.csv", args.id);
+    let sync_log = Arc::new(directory_metrics::SyncLog::open(&sync_log_path, args.id, &run_id)
+        .with_context(|| format!("cannot open {sync_log_path}"))?);
+    let digest_log_path = format!("logs/directory-digest-node{}.csv", args.id);
+    let digest_log = Arc::new(directory_metrics::DigestLog::open(&digest_log_path, args.id, &run_id)
+        .with_context(|| format!("cannot open {digest_log_path}"))?);
     let times = memory_first::Times {
         lease_ms: state.config.directory.registration_lease_ms,
         tombstone_ms: backend.directory_tombstone_ms,
@@ -237,7 +245,12 @@ async fn main() -> anyhow::Result<()> {
         .filter(|n| n.id != args.id)
         .map(|n| (n.id, n.addr.clone()))
         .collect();
-    let syncer = Arc::new(directory_sync::Syncer::new(memory_first.clone(), args.id, &sync_peers)?.with_mute(state.clone()));
+    let syncer = Arc::new(
+        directory_sync::Syncer::new(memory_first.clone(), args.id, &sync_peers)?
+            .with_mute(state.clone())
+            .with_log(sync_log),
+    );
+    directory_metrics::spawn_digest_log(digest_log, memory_first.clone(), std::time::Duration::from_secs(5));
     {
         // D-19: rebuild before answering: the storage copy (one lease from now), then one round
         // with the first peer that answers within 2 s. Until then every directory call answers
@@ -278,7 +291,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let directory_rules = DirectoryRules::new(directory_store, state.config.directory);
     let directory = DirectoryService::new(state.clone(), Arc::new(directory_rules))
-        .with_log(Arc::new(directory_log));
+        .with_log(directory_log.clone());
 
     // 7. Open the doors: serve the Node and Directory services on the same port until Ctrl+C.
     let planner_iterations = state.config.planner.iterations; // in the log, so every run says which node was loaded
@@ -290,7 +303,7 @@ async fn main() -> anyhow::Result<()> {
             directory_sync::SyncService::new(memory_first.clone(), args.id).with_mute(state.clone()),
         ))
         .add_service(common::pb::assignments_server::AssignmentsServer::new(
-            assignments::AssignmentService::new(assignment_store).with_mute(state.clone()),
+            assignments::AssignmentService::new(assignment_store).with_mute(state.clone()).with_log(directory_log.clone()),
         ))
         .serve(listen)
         .await
