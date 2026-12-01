@@ -309,13 +309,19 @@ impl Presence {
     /// candidate at once) to all three nodes with the usual delivery rule; nothing is sent
     /// while disconnected.
     pub fn report_suspect(self: &Arc<Self>, target: ClientId) {
+        // 0 = "flag the current entry", whatever its epoch (P4, D-04).
+        self.report_suspect_at(target, 0);
+    }
+
+    /// ReportSuspect at the target's epoch seen in a Query (P4, D-04): the node ignores the report
+    /// if the target has registered again since (a newer epoch), so a late report cannot flag a
+    /// client that already came back.
+    pub fn report_suspect_at(self: &Arc<Self>, target: ClientId, epoch: u64) {
         let request = pb::ReportSuspectRequest {
             request_id: Uuid::new_v4().to_string(),
             reporter: self.identity.client_id,
             target,
-            // Merge with P4's directory PR: 0 = "flag the current entry" (D-04), P1's behaviour so far.
-            // TODO(P4's directory PR): also send the target's epoch seen in the Query (D-04).
-            epoch: 0,
+            epoch,
         };
         self.in_background(request);
     }

@@ -167,6 +167,46 @@ Same cluster and the same 300 clients. `dir_bench snapshot` sends a fixed set of
 - After node 1's restart its answers were identical to before.
 - No state lives in the node: everything is read from the shared table.
 
+## End-to-end test (Dec 1, branch `p4/directory-e2e`)
+
+**The first test that runs P1's real client code against real nodes on SeaweedFS.** File: `crates/client/tests/directory_e2e.rs`, marked `#[ignore]` because it needs the live gateways.
+
+- **Setup:** it starts 3 release `node` binaries with `backend = "s3"`, one per gateway, and drives them with P1's `Presence` (`crates/client/src/presence.rs`). There are no fakes.
+- **Bucket:** every run empties and reuses the bucket `e2e`. A new bucket per run is not an option, because SeaweedFS runs out of volumes after a handful of buckets.
+- **Readiness:** before step 1 it waits until every node answers a Query on its own.
+
+```bash
+cargo build --release -p node --bin node
+RESCUEMESH_S3_GATEWAYS=http://127.0.0.1:8331,http://127.0.0.1:8332,http://127.0.0.1:8333 \
+  cargo test --release -p client --test directory_e2e -- --ignored --nocapture
+```
+
+The test's steps:
+1. **H** (hospital, zone (2,3)) registers with an ambulance offer.
+2. **F** (fire station) queries "ambulance in (2,3)" and gets exactly H, with H's endpoint. `endpoint_of(H)` gives the same endpoint (P1's one-client lookup).
+3. **Node 2 is killed hard.** F queries 5 more times and gets the same answer each time from the other two nodes.
+4. **H moves to (4,4)** (`move_to`, a higher epoch). F's query on (2,3) returns nothing, and on (4,4) returns H with the new epoch.
+5. **G**, a second ambulance owner, registers in (4,4); the order is H, G (by client_id). F reports H silent at **H's current epoch** (`report_suspect_at`). H then shows the suspect flag with reporter F and that epoch, and is **sorted last** (G, H). H registers again: the flag clears and the order is H, G again.
+
+**Results, live on SeaweedFS 4.56 (`deploy/seaweedfs-docker`):** 3 of 3 runs passed, about 2.2 s each.
+- Queries were answered in 3–5 ms.
+- The background ReportSuspect showed up in a Query after 112–124 ms.
+- The flag cleared within 4 ms of H's new Register.
+
+**Two harness problems were found and fixed on the way** (not product bugs):
+- **The bucket must be emptied before it can be deleted.** SeaweedFS answers 409 to DELETE on a non-empty bucket.
+- **A node that starts later is unreachable for a while.** The client's lazy gRPC channel to it backs off for longer than P1's 1 s call timeout, so a Query right after killing another node found no live answer in time. The test now waits for all 3 nodes first.
+- **Worth knowing for P1:** a client started before the nodes may miss the first second or two of answers from a node that comes up later.
+
+**What this branch contains** (it is not for merging; it shows the two branches work together):
+- `p4/directory` with `origin/Phase2/P1-Tasks` merged in.
+- One conflict in `DirectoryRules::query`: a `client_id` lookup uses P1's single GET, and anything else uses P4's `list_candidates(zone)`.
+- Compile fixes where each side's code predates the other's proto or trait change:
+  - P1's test store gets `now_ms`;
+  - P4's tests and `dir_bench` set `QueryRequest.client_id = 0`.
+- **P1's `Presence::report_suspect_at(target, epoch)`** (D-04, the TODO in P1's code). `report_suspect(target)` now sends epoch 0, which means "flag the current entry", the same behaviour as before.
+- Workspace: **357 passed, 0 failed, 23 ignored**.
+
 ## Notes
 
 - `S3Store` changes: `get`, `put`, `try_delete_if_match`, `Cond` and `Put` are now `pub(crate)`; new `list_keys`, `delete_any` and (tests only) `drop_bucket`; `put` treats 404 on `If-Match` as a lost swap.
