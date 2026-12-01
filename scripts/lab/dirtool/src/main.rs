@@ -10,7 +10,8 @@
 //!        Register goes to all 3 nodes (done at the first OK, silent nodes get it again in the
 //!        background), then a presence heartbeat every 10 s, re-Register on UNKNOWN, as a real client
 //!   {"id":3,"op":"deregister","ids":[700000]}        Presence::deregister (clean exit), heartbeats stop
-//!   {"id":4,"op":"query","node":2}                   Query (all zones, no limit) to ONE node
+//!   {"id":4,"op":"query","node":2}                   Query (all zones, no limit) to ONE node;
+//!        "brief":true answers only the count (load tests)
 //!   {"id":5,"op":"digest","node":2}                  that node's directory digest (see below)
 //!        A failed query or digest says "reachable": true when the node itself answered (e.g.
 //!        Unavailable while it rebuilds), false when it could not be reached.
@@ -223,9 +224,12 @@ impl Tool {
         Ok(v)
     }
 
-    async fn query(&self, node: u32) -> Value {
+    /// `brief`: only the count, not the entries (load tests: keeps the tool's own work small).
+    async fn query(&self, node: u32, brief: bool) -> Value {
         let t = Instant::now();
         match self.query_node(node).await {
+            Ok(v) if brief => json!({"ok": true, "node": node, "ms": t.elapsed().as_secs_f64() * 1000.0,
+                                     "count": v.len()}),
             Ok(v) => json!({"ok": true, "node": node, "ms": t.elapsed().as_secs_f64() * 1000.0,
                             "count": v.len(),
                             "registrations": v.iter().map(|(c, e, s)| json!([c, e, s])).collect::<Vec<_>>()}),
@@ -403,7 +407,7 @@ async fn main() {
                                   "call_timeout_ms": tool.cfg.call_timeout_ms}),
                 "register" => tool.register(ids_of(&req)).await,
                 "deregister" => tool.deregister(ids_of(&req)).await,
-                "query" => tool.query(node).await,
+                "query" => tool.query(node, req["brief"] == true).await,
                 "digest" => tool.digest(node).await,
                 "hb_stats" => tool.hb_stats(),
                 other => json!({"ok": false, "error": format!("unknown op {other}")}),

@@ -69,6 +69,9 @@ n3 = "lab-n3"
 stop_pc = "PC3"
 agent_port = 7701
 
+[max_clients]
+agent_port = 7702
+
 [n3]
 victim = "leader"
 

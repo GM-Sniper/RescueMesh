@@ -5,7 +5,7 @@ Runs one lab script with its input and output piped, and answers every prompt by
 this machine, against fake_s3.py and (for Storage stopped and Rebuild) 3 local nodes:
   SIGKILL SeaweedFS on PC N    -> fake_s3 /down?pc=N         start SeaweedFS on PC N -> /up?pc=N
   POWER OFF PC N               -> fake_s3 /hang?pc=N         POWER ON                 -> Enter
-  reset test bucket B          -> fake_s3 /reset?bucket=B    start the N1 agents      -> 3 local agents
+  reset test bucket B          -> fake_s3 /reset?bucket=B    start the agents (N1, max clients) -> 3 local agents
   kill / start node N          -> kill / start the local node process N
 Use it with scripts/lab/dryrun/lab.dryrun.toml (all PCs in manual mode, so every step is a prompt).
 
@@ -53,10 +53,11 @@ def act(pc, cmd, a):
         ctl("/up?pc=%d" % n)
     elif "s3.bucket.delete" in cmd:
         ctl("/reset?bucket=" + re.search(r"-name (\S+)", cmd).group(1).strip('"'))
-    elif "n1_race.py agent" in cmd:
+    elif re.search(r"scripts/lab/\w+\.py agent", cmd):
+        script = re.search(r"scripts/lab/(\w+\.py) agent", cmd).group(1)
         port = re.search(r"--port (\d+)", cmd).group(1)
-        log = open(os.path.join(a.log_dir, "agent-%s.log" % pc), "a")
-        subprocess.Popen([sys.executable, os.path.join(REPO, "scripts", "lab", "n1_race.py"), "agent",
+        log = open(os.path.join(a.log_dir, "agent-%s-%s.log" % (script[:-3], pc)), "a")
+        subprocess.Popen([sys.executable, os.path.join(REPO, "scripts", "lab", script), "agent",
                           "--port", port, "--bind", "127.0.0.%d" % n], stdout=log, stderr=subprocess.STDOUT)
     elif "[t]arget/release/node" in cmd:
         k = int(re.search(r"--id (\d+)", cmd).group(1))
@@ -103,11 +104,11 @@ def main():
                     continue
             line, buf = buf, ""
             sys.stdout.flush()
-            m = re.search(r"start the N1 writer agent on (.+?)\. On each", line)
+            m = re.search(r"start the (?:N1 writer|max-clients) agent on (.+?)\. On each", line)
             if m:
                 agent_pcs = [x.strip() for x in m.group(1).split(",")]
                 continue
-            if agent_pcs and re.match(r"^>>>\s+\S+ scripts/lab/n1_race.py agent", line):
+            if agent_pcs and re.search(r"scripts/lab/\w+\.py agent", line):
                 block += [(pc, line.replace(">>>", "").strip()) for pc in agent_pcs]
                 agent_pcs = []
             m = re.search(r"MANUAL STEP on (\S+) ", line)

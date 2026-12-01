@@ -9,6 +9,7 @@ Scripts: `scripts/lab/` (branch `p4/lab-scripts`). Config: `config/lab.toml`. Re
 | N3 / Fix 2 | `n3_outage.py` | One PC loses power under load: how long is storage unavailable (two windows), and is any acknowledged write lost? |
 | Storage stopped | `storage_stopped.py` | With SeaweedFS SIGKILLed on all 3 PCs, do Queries and new Registrations still work, and does the backup catch up afterwards? |
 | Rebuild | `rebuild.py` | One node is SIGKILLed and restarted: how long until all 3 directory digests match? |
+| Max clients (optional) | `max_clients.py` | How many clients does the directory handle (1,000 → 10,000) before Query p99 > 1 s, a Register fails or heartbeat errors exceed 1%? |
 
 Every script repeats its test 3 times by default (`--repeats`). It writes raw rows plus `summary.json` and `summary.md` (raw values, mean, sample SD, min–max over the repeats). Every count, rate and repeat number has a flag; `--help` lists them.
 
@@ -37,14 +38,14 @@ Every script repeats its test 3 times by default (`--repeats`). It writes raw ro
    - `[tools]`: `python` on the client PCs, and the path of `dirtool`.
 2. **SSH** (only for PCs with `mode = "ssh"`). From the PC that runs the scripts, `ssh -i <key> <user>@<host> true` must work with no password prompt for every such PC. The scripts use `BatchMode=yes`, so a password prompt fails at once.
 3. **Python** 3.8+ on every client PC, standard library only (no `pip`). Bash runs only `scripts/lab/pcctl.sh`, for SSH and the prompts.
-4. **dirtool** (Storage stopped and Rebuild only; the PC that runs the scripts). It needs `p4/directory` merged into this branch first:
+4. **dirtool** (Storage stopped, Rebuild and Max clients; on the PC that runs the scripts, and on all 3 client PCs for `max_clients.py --layout split`). It needs `p4/directory` merged into this branch first:
    ```bash
    cargo build --release --manifest-path scripts/lab/dirtool/Cargo.toml --features d23
    ```
    - It is its own cargo workspace: building it changes nothing in the repo's `Cargo.toml` or `Cargo.lock`.
    - `--features d23` asks each node for its own digest (`DirectorySync.Digest`). Without the feature, or when a node answers Unimplemented, dirtool hashes that node's Query answer instead.
    - Every digest poll records which source it used.
-5. **Open ports** to the client PCs: 8333 (gateways), 9333 (masters, for the Raft leader), 50051 (nodes), 7701 on the client PCs (N1 agents).
+5. **Open ports** to the client PCs: 8333 (gateways), 9333 (masters, for the Raft leader), 50051 (nodes), 7701 and 7702 on the client PCs (N1 and max-clients agents).
 
 ## 2. On the day
 
@@ -87,13 +88,14 @@ The order runs the least disruptive tests first and leaves the power cuts for la
 | 2 N1 | `n1_race.py --layout split --rounds 500 --repeats 1 --tag short` | 35–40 min | `n1_race.py --layout split --tag full` (1,000 rounds, 3 repeats) | 3.5 h |
 | 3 Storage stopped | `storage_stopped.py --tag short` (3 repeats) | 9 min | `storage_stopped.py --tag full` | 9 min |
 | 4 Rebuild | `rebuild.py --tag short` (3 repeats) | 5 min | `rebuild.py --tag full` | 5 min |
+| 4b Max clients (**optional**) | not in the short version | – | `max_clients.py --layout split --tag full` (3 repeats) | 20–35 min |
 | 5 N3, leader | `n3_outage.py --victim leader --tag short-leader` (3 repeats) | 20–25 min | `n3_outage.py --victim leader --tag full-leader` | 20–25 min |
 | 6 N3, non-leader | not in the short version | – | `n3_outage.py --victim non-leader --tag full-nonleader` | 20–25 min |
-| **Total** | | **~1.4–1.6 h** | | **~4.7–4.9 h** |
+| **Total** | | **~1.4–1.6 h** | | **~4.7–4.9 h** (+20–35 min with step 4b) |
 
 Run every command from the repo root as `python3 scripts/lab/<script> …`.
 
-Steps 3 and 4 run only once `p4/directory` is merged in and dirtool is built (Section 1.4).
+Steps 3, 4 and 4b run only once `p4/directory` is merged in and dirtool is built (Section 1.4).
 
 **How the estimates were made.** They are estimates, not measurements:
 - **N1**: about 1.0 s per round. A round lasts as long as its slowest writer, and losers wait about 1 s on the gateway's lock (4.56, 3 writers: `spike/seaweedfs/lab-topology/results/race-docker-breakdown-200-serial.json`, trial p50 1,008 ms). 24 writers per round have not been measured. A short-version repeat is 2 modes × 2 phases × 500 rounds = 2,000 rounds; a full repeat is 4,000. Each progress line (every 100 rounds) and `mode_done` gives the real pace. If it is well above 1 s per round, the N1 estimate grows in proportion.
@@ -101,6 +103,7 @@ Steps 3 and 4 run only once `p4/directory` is merged in and dirtool is built (Se
 - **N3**: about 6–8 min per repeat, mostly the PC's boot. The rest is warm-up 20 s, down 30 s, SeaweedFS start ~20 s, tail 30 s, read-back 1–2 min.
 - **Storage stopped**: about 3 min per repeat.
 - **Rebuild**: about 1 min per repeat.
+- **Max clients**: 2–3 min per step (Register, a 60 s hold, Deregister, a 15 s pause), so 7–12 min per repeat when all 4 steps pass. Registering 10,000 clients has not been timed; a run that stops early is shorter.
 
 ---
 
@@ -214,6 +217,35 @@ python3 scripts/lab/rebuild.py [--clients 300] [--repeats 3]
 - **Raw**: `digests.jsonl` (every poll: per node ok, ready, source, digest, entries, tombstones), `registers.jsonl`.
 - **Record**: both match times, digest source (`node` or `query`), victim count after vs expected (`clients + new - deregistered`).
 
+### Max clients, optional (`max_clients.py`)
+
+Needs the memory-first directory, the nodes, and dirtool (on every client PC for `--layout split`). Full version only.
+
+```bash
+python3 scripts/lab/max_clients.py --layout split [--steps 1000,2000,5000,10000] [--hold-s 60] [--query-rate 50] [--repeats 3]
+```
+- **Before it**: each fake client keeps its own connections to the 3 nodes (3 sockets, like a real client), so 10,000 clients mean about 10,000 connections per node. In the shell that starts each node, run `ulimit -n 65536` first, then start the node. Otherwise a large step fails at the open-file limit, not at the directory's capacity. The agents raise their own limit. With `--layout single`, run `ulimit -n 65536` in the script's shell too.
+- **Layout**:
+  - `--layout split` spreads the clients evenly over the 3 client PCs. An agent per client PC runs its own dirtool: the script starts it over SSH, or prints `python3 scripts/lab/max_clients.py agent --port 7702` for you.
+  - `--layout single` runs every client in one dirtool on this PC.
+
+  The layout is in the summary.
+- **Per step**:
+  1. Register all clients (IDs from 800000).
+  2. Hold for 60 s: the clients heartbeat to all 3 nodes every 10 s, and Queries run at 50/s in total, round-robin over the 3 nodes and the load PCs. A Query returns only the count.
+  3. Deregister all clients, then pause 15 s.
+
+  A step passes when every Register succeeded, Query p99 ≤ 1 s and heartbeat errors ≤ 1%. A failed Query counts as slower than any answer. A heartbeat error is any answer that was not OK: UNKNOWN, IGNORED, silent or failed. The run stops at the first failing step, and **the last passing step is the max**. If every step passes, the summary says the max is at least the last step.
+- **Raw**: `steps.jsonl` (one row per step), `queries.jsonl` (every Query).
+- **Record per step**:
+  - Register success rate;
+  - Query p50/p95/p99;
+  - heartbeat errors;
+  - each node's entry count;
+  - S3 requests/s (only if `metrics` URLs are set in the config: the gateways must run with `-metricsPort`, which `lab-seaweedfs.sh` does not set);
+  - the load PCs' CPU % (Linux);
+  - the max per repeat and the reason the last step failed.
+
 ---
 
 ## 5. Results and what to bring back
@@ -255,7 +287,7 @@ echo "s3.bucket.delete -name lab-n1" | ./weed shell -master=127.0.0.1:9333 -file
 | File | What it is |
 |---|---|
 | `fake_s3.py` | A fake 3-PC SeaweedFS: S3 gateways on `127.0.0.1-3:18333` (conditional PUTs, 412/404), masters on `:19333` (`/cluster/status`), a control port on `127.0.0.1:19900`. `--lag-ms/--lag-prob` makes N2 see stale reads; `--double-prob` makes N1 see double winners |
-| `fake_operator.py` | Plays the operator. It runs one script with its output piped and answers every prompt by doing the step locally: SIGKILL/start SeaweedFS = drop/restore a fake gateway, power off = the gateway stops answering, bucket reset, N1 agents on `127.0.0.4-6`, node kill/start = the local node processes |
+| `fake_operator.py` | Plays the operator. It runs one script with its output piped and answers every prompt by doing the step locally: SIGKILL/start SeaweedFS = drop/restore a fake gateway, power off = the gateway stops answering, bucket reset, the N1 and max-clients agents on `127.0.0.4-6`, node kill/start = the local node processes |
 | `lab.dryrun.toml` | The config for it: every PC in manual mode, so every step is a prompt |
 
 ```bash
@@ -270,8 +302,9 @@ python3 scripts/lab/dryrun/fake_operator.py -- scripts/lab/n3_outage.py $D --rep
 # (p4/directory merged in). --start-nodes runs 3 nodes from config/nodes.toml (memory backend).
 python3 scripts/lab/dryrun/fake_operator.py --start-nodes -- scripts/lab/rebuild.py $D --repeats 1 --clients 50
 python3 scripts/lab/dryrun/fake_operator.py --start-nodes -- scripts/lab/storage_stopped.py $D --repeats 1 --clients 10 --outage-s 5
+python3 scripts/lab/dryrun/fake_operator.py --start-nodes -- scripts/lab/max_clients.py $D --layout split --steps 50,100 --hold-s 22 --repeats 1
 ```
 - Every run must end with `[fake operator] script exited with 0` and a `summary.md`.
 - With `--results-dir` the dry runs stay out of `results/`.
-- Expected in a dry run: Storage stopped's backup catch-up shows `n/a` / `False`, because the memory backend stores nothing in the fake S3. Its propagation gap is a few ms.
+- Expected in a dry run: Storage stopped's backup catch-up shows `n/a` / `False`, because the memory backend stores nothing in the fake S3. Its propagation gap is a few ms. Max clients shows CPU as `None` on Windows (no `/proc/stat`).
 - Node and agent logs: `--log-dir` (default `<temp>/rescuemesh-dryrun`).

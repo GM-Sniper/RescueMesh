@@ -26,6 +26,9 @@ node_grpc = "REPLACE-ME:50051"         # this PC's RescueMesh node (Directory gR
 node_id = 1
 # How the Rebuild test hard-kills and restarts this PC's node (run in repo, over SSH or by you).
 # The [n] keeps pkill from matching the shell that runs it.
+# Optional, max_clients.py only: this PC's SeaweedFS S3 metrics (Prometheus text), for S3 requests/s.
+# Only if the gateway was started with -metricsPort (scripts/lab-seaweedfs.sh does not set it).
+# metrics = "http://<IP>:9327/metrics"
 node_kill = "pkill -KILL -f '[t]arget/release/node --id 1 '"
 node_start = "mkdir -p logs && nohup ./target/release/node --id 1 --config config/nodes.lab.toml >logs/node1.out 2>&1 </dev/null &"
 
@@ -100,6 +103,9 @@ n3 = "lab-n3"
 [n1]
 stop_pc = "PC3"      # whose SeaweedFS is SIGKILLed for the "one PC down" phase
 agent_port = 7701    # TCP port of the writer agent on each client PC (--layout split)
+
+[max_clients]
+agent_port = 7702    # TCP port of the max-clients agent on each client PC (--layout split)
 
 [n3]
 victim = "leader"    # PC to power off: "leader" (master Raft leader at that moment),
