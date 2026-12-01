@@ -38,6 +38,9 @@ pub struct ClusterConfig {
     /// Where the shared state lives (P5, Step C). Optional; in-memory unless `backend = "s3"`.
     #[serde(default)]
     pub shared_state: SharedStateConfig,
+    /// Client-to-client calls (P5, Phase 2). Optional; missing values use the Contract defaults.
+    #[serde(default)]
+    pub peer: PeerSettings,
 }
 
 /// One `[[nodes]]` entry.
@@ -129,6 +132,53 @@ impl Faults {
         }
         if self.min_gap_ms == 0 || self.min_gap_ms > self.max_gap_ms {
             bail!("faults: need 0 < min_gap_ms <= max_gap_ms");
+        }
+        Ok(())
+    }
+}
+
+/// The `[peer]` table (P5, Phase 2): direct client-to-client calls. The defaults are the
+/// Contract's; the table lets a run try other values without rebuilding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PeerSettings {
+    /// Wait this long for a peer before treating it as silent.
+    pub contact_timeout_ms: u64,
+    /// Keep the reply to a message_id this long, so a retry gets the same answer.
+    pub reply_memory_ms: u64,
+    /// Drop a subscriber after this many failed pushes in a row.
+    pub max_failed_pushes: u32,
+}
+
+impl Default for PeerSettings {
+    fn default() -> Self {
+        PeerSettings {
+            contact_timeout_ms: 1_000,
+            reply_memory_ms: 120_000,
+            max_failed_pushes: 2,
+        }
+    }
+}
+
+impl PeerSettings {
+    pub fn contact_timeout(&self) -> Duration {
+        Duration::from_millis(self.contact_timeout_ms)
+    }
+    pub fn reply_memory(&self) -> Duration {
+        Duration::from_millis(self.reply_memory_ms)
+    }
+
+    pub fn check(&self) -> anyhow::Result<()> {
+        if self.contact_timeout_ms == 0 {
+            bail!("peer.contact_timeout_ms must be greater than zero");
+        }
+        // A retry comes after one or more contact timeouts; it must still find the reply,
+        // or the owner would decide twice for one message_id.
+        if self.reply_memory_ms < 10 * self.contact_timeout_ms {
+            bail!("peer.reply_memory_ms must be at least 10 x contact_timeout_ms");
+        }
+        if self.max_failed_pushes == 0 {
+            bail!("peer.max_failed_pushes must be at least 1");
         }
         Ok(())
     }
@@ -242,6 +292,7 @@ impl ClusterConfig {
 
         self.faults.check()?;
         self.shared_state.check()?;
+        self.peer.check()?;
         Ok(())
     }
 
@@ -336,7 +387,31 @@ mod tests {
         }
     }
 
-    #[test]    
+    #[test]
+    fn peer_settings_default_to_the_contract_and_are_checked() {
+        let cfg = ClusterConfig::parse(THREE_NODES).unwrap();
+        assert_eq!(cfg.peer, PeerSettings::default());
+        assert_eq!(cfg.peer.contact_timeout(), Duration::from_millis(1_000));
+        assert_eq!(cfg.peer.reply_memory(), Duration::from_millis(120_000));
+        assert_eq!(cfg.peer.max_failed_pushes, 2);
+
+        let some = format!("{THREE_NODES}\n[peer]\ncontact_timeout_ms = 500\n");
+        let cfg = ClusterConfig::parse(&some).unwrap();
+        assert_eq!(cfg.peer.contact_timeout_ms, 500);
+        assert_eq!(cfg.peer.reply_memory_ms, 120_000); // other values keep their defaults
+
+        for bad in [
+            "contact_timeout_ms = 0",
+            "reply_memory_ms = 5000",                         // under 10 x the 1 s default timeout
+            "contact_timeout_ms = 20000",                     // 120 s memory is under 10 x 20 s
+            "max_failed_pushes = 0",
+        ] {
+            let text = format!("{THREE_NODES}\n[peer]\n{bad}\n");
+            assert!(ClusterConfig::parse(&text).is_err(), "should be refused: {bad}");
+        }
+    }
+
+    #[test]
     fn minimal_file_uses_defaults() {
         let cfg = ClusterConfig::parse(THREE_NODES).unwrap();
         assert_eq!(cfg.timing.heartbeat_interval_ms, 500);
