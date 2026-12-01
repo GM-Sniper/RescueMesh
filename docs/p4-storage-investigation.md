@@ -17,6 +17,7 @@ The commands to rerun it in the lab on Wednesday are in [Rerun in the lab](#reru
 - **Version choice**: 4.56, the newest release (Section 1, "Which version to run").
 - **Race across failures, 4.48 vs 4.56**: Section 6.
 - **Mid-write power cut on 4.56, with a measured read and write stall**: Section 7.
+- **Raw results**: one archive, `spike/seaweedfs/lab-topology/results/results.tar.gz`; how to unpack it is in Section 5.
 - **Rerun commands**: Section 5. The pinned lab setup is in `scripts/lab-seaweedfs.sh`, `deploy/seaweedfs-docker/` and `docs/lab-bringup.md`.
 
 **Update (Dec 1): step B, the ~18 s write hang, is in [Section 8](#8-step-b-the-write-hang-when-the-master-leaders-pc-dies-dec-1).** The hang is the Raft election (3–6 s) plus a fixed, untunable 15 s warm-up of the new leader. A leader PC crash costs 17.5–18.3 s; a leader PC network or power cut costs 24–27 s. Shorter election timeouts save at most 2.3 s but turn a 1–1.5 s stall of the leader PC into a 15 s outage. Recommendation: keep `-electionTimeout=3s`; decide the D-14 deadline (25 s vs about 35 s) on the cut case.
@@ -245,7 +246,7 @@ Time breakdown per trial, 1,000-trial runs (create / CAS):
 | Whole trial | 1,007 / 1,010 ms | 1,014 / 1,022 ms |
 
 - 877 of the 1,000 create trials and 881 of the 1,000 CAS trials took over 500 ms, and **every one of them is explained by a single PUT that took over 500 ms**.
-- The serial 200-trial run gives the same picture: harness overhead 0.9 ms p50 and 2 ms p99; slowest PUT 1,010 ms p50.
+- The serial 200-trial run gives the same picture: harness overhead 0.9 ms p50, and p99 2.1 ms (create) and 8.8 ms (CAS); slowest PUT 1,010 ms p50.
 - Uncontended PUTs measured one at a time take 1–3 ms (200) and about 0.8 ms (412).
 
 So the second is spent inside SeaweedFS: one loser per contended trial waits out the lock client's `time.Sleep(time.Second)`. **What this means for us:**
@@ -393,7 +394,9 @@ SEAWEEDFS_VERSION=4.56 DURING_WRITE_S=5 RATE=200 SETTLE=0 bash run_fix2_docker.s
 bash run_fix2_docker.sh kill pc1          # power cut after the writes (Section 4, 4.48 by default)
 bash run_fix2_docker.sh cut pc1           # network cut
 ```
-`run_fix2_docker.sh` and `run_race_failures.sh` wipe and restart the cluster for every pass. All raw output, every anomaly included, is in `spike/seaweedfs/lab-topology/results/`. `RUN_TAG=run2` keeps a second run's files apart. The raw per-trial race logs are committed gzipped (`results/race-fail-*-{create,cas}.json.gz`): run `gunzip -k` on them before `analyze_failure_race.py`.
+`run_fix2_docker.sh` and `run_race_failures.sh` wipe and restart the cluster for every pass. New runs write their raw output into `spike/seaweedfs/lab-topology/results/`. `RUN_TAG=run2` keeps a second run's files apart.
+
+**Raw results.** All raw output of the runs in this report, every anomaly included, is in one archive: `spike/seaweedfs/lab-topology/results/results.tar.gz` (52 files). Unpack it in that folder with `cd spike/seaweedfs/lab-topology/results && tar -xzf results.tar.gz`. The per-trial race logs inside it are gzipped (`race-fail-*-{create,cas}.json.gz`): run `gunzip -k` on them before `analyze_failure_race.py`. The `results/...` file names in Sections 3, 4, 6 and 7 are files inside this archive. The fix2 per-object manifests (`*-manifest.json`, ~1.4 MB each) were never committed; the per-gateway write counts and write-stall timings in Sections 4 and 7 come from them.
 
 ---
 
@@ -402,7 +405,7 @@ bash run_fix2_docker.sh cut pc1           # network cut
 **Setup.** `run_race_failures.sh` runs on a fresh cluster of the given version:
 - **The races**: the 3-way create-if-absent race and the 3-way `If-Match` race run without pause, 5 trial groups each, one writer per gateway (`race_test.py --duration`).
 - **The failures**: 20 s after the start, one PC is SIGKILLed (`docker kill`: master, volume, filer and gateway at once), left down 20 s, started again on its old data (`docker start`), and given 40 s. That is repeated 5 times, rotating pc1, pc2, pc3, pc1, pc2.
-- **The clock**: kill and restart times are read inside the race container, so they are on the same clock as the trials. Each stamp brackets the `docker` command to within 1.2–2.2 s.
+- **The clock**: kill and restart times are read inside the race container, so they are on the same clock as the trials. Each stamp brackets the `docker` command to within 0.7–2.4 s (one kill stamp: 6.1 s, 4.48 run 2, cycle 5).
 
 `analyze_failure_race.py` puts each trial into exactly one window:
 
@@ -454,11 +457,11 @@ The trial counts per window and run are in the `-windows.json` files. CAS pre-wr
 
 **What they looked like.** In every one of them:
 - the restarting PC's gateway refused the connection (it was not up yet);
-- the gateways of the two other PCs **both answered 200 in 3–5 ms** to `If-None-Match: *` (or the same `If-Match` ETag) on the same key.
+- the gateways of the two other PCs **both answered 200, in 2–14 ms (median 3.8 ms)**, to `If-None-Match: *` (or the same `If-Match` ETag) on the same key.
 
 Neither waited for the other's lock, so two filers each decided on their own. That is #12857's description: two filers whose rings disagree each apply the conditional write under their own path lock.
 
-**Worse in one CAS example** (`race-cas/535aae58/022645`): after the trial, pc1's gateway and pc3's gateway reported **different ETags for the same object**. The two filers kept two different versions of one object; nothing would have merged them.
+**Worse: two versions of one object.** In **104 of the 273** double winners (60 create, 44 CAS, all in run 1), the two live gateways reported **different ETags for the same object** when it was read right after the trial (`etag_now_by_gateway` in `race-fail-4.48-windows.json`; one example: `race-cas/535aae58/022645`, pc1 vs pc3). The two filers kept two different versions of one object; nothing would have merged them. This read was taken right after each trial only, so whether they converged later was not measured.
 
 **What this would do to RescueMesh:**
 - **`requests/<id>`**: two nodes would both get `Committed` for one request with different plans, so the client could see two plans.
@@ -469,7 +472,7 @@ Neither waited for the other's lock, so two filers each decided on their own. Th
 
 **How strong the evidence is.** The bug struck in 2 of 10 cycles on 4.48 and 0 of 10 on 4.56. By cycles alone that is not statistically significant: the trials inside one burst are not independent, and Fisher's exact test on 2/10 vs 0/10 gives p ≈ 0.47. The case for 4.56 is that plus:
 - SeaweedFS's own description of the bug and its fix (#12857, Section 1);
-- 4.56 having **zero** anomalies of any kind in its rejoin windows (no doubles, no 500s, no false 412s), across 72,000 trials;
+- 4.56 having **zero** anomalies of any kind in its rejoin windows (no doubles, no 500s, no false 412s), across 72,588 trials;
 - 4.48 having all three.
 
 The lab rerun (Section 5, step 1b) adds more cycles on real machines.
@@ -482,9 +485,9 @@ The lab rerun (Section 5, step 1b) adds more cycles on real machines.
   - CAS: 227 trials where both live gateways answered **412 although the ETag was current** (false 412s), plus errors.
 
   None of this happens on 4.56.
-- **Writes slow down during every outage**, on both versions. Only 10–47 trials finished in each 20 s outage, compared with about 5 per second when all 3 PCs are up. Section 7 shows why: after a power cut, writes hang for about 18 s.
+- **Writes slow down during every outage**, on both versions. Only 0–29 trials per mode started in each outage window (about 16 s: from 5 s after the kill to the restart), compared with 5–6 per second per mode before the first kill. Section 7 shows why: after a power cut, writes hang for about 18 s.
 
-**Conclusion.** **4.48 is not safe for our commit path when a PC fails.** Twice in 10 power cuts it let two writers both win the same create-if-absent or `If-Match` write, and once it left two filers with different versions of one object. **4.56 showed no double winner, no false 412 and no 500 in the same test**, and the same steady-state behaviour as 4.48. The upgrade is necessary.
+**Conclusion.** **4.48 is not safe for our commit path when a PC fails.** Twice in 10 power cuts it let two writers both win the same create-if-absent or `If-Match` write, and in 104 of those trials it left two filers with different versions of one object. **4.56 showed no double winner, no false 412 and no 500 in the same test**, and the same steady-state behaviour as 4.48. The upgrade is necessary.
 
 ---
 
