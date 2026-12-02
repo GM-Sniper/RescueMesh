@@ -10,7 +10,7 @@
 //! | `call`        | `register`, `query`, `report_suspect`, `leave_note`, `ack_notes`, `heartbeat`, `deregister`; P4 (D-20): `assignment_update`, `active_assignments`, `audit_assignments` |
 //! | `client_id`   | the client the call is about: register = the client, report_suspect = the target, leave_note = the recipient, ack_notes = the client; `assignment_update` = the holder (P4); 0 for query and the assignment reads |
 //! | `epoch`       | register, heartbeat, deregister: the client's epoch; `assignment_update`: the lease's version (P4); empty otherwise |
-//! | `outcome`     | what the call did (`created`, `replaced`, `refreshed`, `ignored_older`, `marked`, `note_added`, ... see `directory::Outcome`), `found:<n>` for a query, or `error:<code>` |
+//! | `outcome`     | what the call did (`created`, `replaced`, `retry`, `ignored_older`, `marked`, `note_added`, `ack_duplicate`, ... see `directory::Outcome`), `found:<n>` for a query, or `error:<code>` |
 //! | `duration_us` | time spent handling the call on this node                               |
 //! | `wall_ts_us`  | wall clock, so rows join by time with the other logs                    |
 //!
