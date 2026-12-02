@@ -26,10 +26,12 @@ Steps:
                           the suspect label
     7  conflict           a holder goes offline and keeps using the lease while the owner takes it
                           back; on reconnect the note comes first and the use is IN_RECONCILIATION
-    8  zone move          the new zone's epoch is on all 3 nodes
-    9  node muted         a muted node does not block a client, and catches up after the mute
-    10 clean exit         Deregister removes the client from every node at once
-    11 crash              a killed client (no Deregister) is dropped after the 30 s lease
+    8  after a reconnect  a lease held across a reconnect can still be renewed and released,
+                          and a release made offline reaches the owner (it really frees the resource)
+    9  zone move          the new zone's epoch is on all 3 nodes
+    10 node muted         a muted node does not block a client, and catches up after the mute
+    11 clean exit         Deregister removes the client from every node at once
+    12 crash              a killed client (no Deregister) is dropped after the 30 s lease
 
 Exit code 0 = every step passed.
 """
@@ -276,13 +278,41 @@ def scenario(run, p, dt):
         and p[10003].lines.index(note, since) < p[10003].lines.index(verdict, since)
     run.step(7, "conflict -> IN_RECONCILIATION", ok, verdict or f"grant={got} use={offline_use} revoke={revoked} note={bool(note)}")
 
-    # 8. zone move
+    # 8. after a reconnect: P3's check asks the owner with a Renew, which moves the lease's
+    #    version; the holder must carry on with the new version (#82 review)
+    line = p[10003].ask("need ambulance 1 8", r"^(GRANTED|NONE|OFFLINE|ERR)", 15)
+    held = bool(line) and line.startswith("GRANTED")
+    since = p[10003].mark()
+    p[10003].ask("disconnect", r"^DISCONNECTED")
+    p[10003].send("reconnect")
+    back = p[10003].wait_for(r"EVENT RECONNECTED", since, 15)
+    time.sleep(1)  # the check finishes after the RECONNECTED line
+    renewed = p[10003].ask("renew", r"^(RENEWED|STALE|REFUSED|SILENT|ERR)")
+    since = p[10001].mark()
+    released = p[10003].ask("release", r"^(RELEASED|SILENT|ERR|OFFLINE)")
+    returned = p[10001].wait_for(r"EVENT RETURNED", since, 5)
+    online_ok = held and bool(back) and bool(renewed) and renewed.startswith("RENEWED")         and bool(released) and "STALE" not in released and bool(returned)
+    # ... and a release made while offline
+    line = p[10003].ask("need ambulance 1 8", r"^(GRANTED|NONE|OFFLINE|ERR)", 15)
+    p[10003].ask("disconnect", r"^DISCONNECTED")
+    offline_release = p[10003].ask("release", r"^(RELEASED|ERR)")
+    since_owner, since = p[10001].mark(), p[10003].mark()
+    p[10003].send("reconnect")
+    sent = p[10003].wait_for(r"EVENT RELEASE_SENT", since, 15)
+    returned_later = p[10001].wait_for(r"EVENT RETURNED", since_owner, 10)
+    lent = p[10001].ask("status", r"^STATUS")
+    offline_ok = bool(line) and line.startswith("GRANTED") and bool(offline_release)         and "offline=logged" in offline_release and bool(sent) and bool(returned_later)         and bool(lent) and "lent=[]" in lent
+    run.step(8, "after a reconnect: renew, release", online_ok and offline_ok,
+             f"renew={renewed} | release={released} | owner got it back: {bool(returned)} | "
+             f"offline release reached the owner: {bool(returned_later)} | owner {lent}")
+
+    # 9. zone move
     moved = p[10004].ask("move 4 4", r"^MOVED", 10)
     e = epoch_of(moved)
     ok, seen = dt.every_node(lambda v: 10004 in v and v[10004][0] == e, 10)
-    run.step(8, "zone move", bool(e) and ok, f"{moved} | new epoch on every node: {ok}")
+    run.step(9, "zone move", bool(e) and ok, f"{moved} | new epoch on every node: {ok}")
 
-    # 9. node muted: node 1 silent for 8 s; the client's move is done at the first OK from the
+    # 10. node muted: node 1 silent for 8 s; the client's move is done at the first OK from the
     #    others, and node 1 catches up after the mute (background resend or the next heartbeat)
     inject = subprocess.run([os.path.join(REPO, "target", "debug", "inject" + EXE), "--node", "1", "--duration", "8s",
                              "--config", CLUSTER], cwd=REPO, capture_output=True, text=True, timeout=20)
@@ -292,20 +322,20 @@ def scenario(run, p, dt):
     e = epoch_of(moved)
     not_blocked = bool(e) and took < 3
     caught_up, seen = dt.every_node(lambda v: 10004 in v and v[10004][0] == e, 40)
-    run.step(9, "node muted", inject.returncode == 0 and not_blocked and caught_up,
+    run.step(10, "node muted", inject.returncode == 0 and not_blocked and caught_up,
              f"inject rc={inject.returncode} | move answered in {took:.1f} s | node 1 caught up: {caught_up}")
 
-    # 10. clean exit
+    # 11. clean exit
     gone_line = p[10002].ask("quit", r"^(DEREGISTERED|ERR)", 10)
     gone, seen = dt.every_node(lambda v: 10002 not in v, 5)
-    run.step(10, "clean exit (Deregister)", bool(gone_line) and gone_line == "DEREGISTERED" and gone,
+    run.step(11, "clean exit (Deregister)", bool(gone_line) and gone_line == "DEREGISTERED" and gone,
              f"{gone_line} | removed from every node: {gone}")
 
-    # 11. crash: kill the shelter without a Deregister; the 30 s lease runs out
+    # 12. crash: kill the shelter without a Deregister; the 30 s lease runs out
     t0 = time.time()
     p[10004].kill()
     dropped, seen = dt.every_node(lambda v: 10004 not in v, 50)
-    run.step(11, "crash -> lease expiry", dropped, f"dropped from every node after {time.time() - t0:.0f} s")
+    run.step(12, "crash -> lease expiry", dropped, f"dropped from every node after {time.time() - t0:.0f} s")
 
 
 def main():

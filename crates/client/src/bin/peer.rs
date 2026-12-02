@@ -29,7 +29,8 @@
 //! `[lease]` is a lease ID or its first characters; empty = the only one.
 //! Types: ambulance, fire_truck, rescue_team, supply_truck.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use client::acquire::{Acquired, Answer, Attempt, Need, acquire};
@@ -80,7 +81,12 @@ async fn main() -> Result<(), Error> {
     presence.set_offers(offers.clone());
     resolver.set(presence.clone());
 
-    let checker = Arc::new(RenewChecker { presence: presence.clone(), node: node.clone() });
+    let checker = Arc::new(RenewChecker {
+        presence: presence.clone(),
+        node: node.clone(),
+        asked: Mutex::new(HashMap::new()),
+        renewed: Mutex::new(HashMap::new()),
+    });
     let gate = Arc::new(RwLock::new(())); // a reconnect's notes-then-check runs before any command
 
     // Start: register (notes first), then heartbeats and the reconnect watch.
@@ -104,7 +110,13 @@ async fn main() -> Result<(), Error> {
                 println!("EVENT RECONNECTED epoch={} notes={}", done.epoch, done.notes.len());
                 let report = offline.after_register(checker.clone()).await;
                 print_report(&report);
-                send_releases(&presence, &node, &report).await;
+                // The check renewed the leases it asked about: take the new versions over now
+                // (not during the check, where P3's STALE rule compares the version asked).
+                let renewed = checker.take_renewed();
+                for (lease, sent_at) in renewed.values() {
+                    offline.held().on_renewed_at(lease, *sent_at);
+                }
+                send_releases(&presence, &node, &report, &renewed).await;
             });
         });
     }
@@ -390,32 +402,71 @@ impl NoteHandler for PrintNotes {
 /// P3's reconnect check asks each owner about a lease with a Renew of the version this client
 /// holds (the Contract has no read-only call). GRANTED or REFUSED: the owner still holds that
 /// version for us. STALE: gone. No answer: silent. The renewal asks for 1 ms more, so the lease
-/// does not really get longer; the new version is taken over after the check.
+/// does not really get longer, but its version moves up: the check answers with the version
+/// asked about (P3's rules compare that one), and the renewed lease is kept in `renewed`, so
+/// after the check the held copy and any pending release use the new version (#82 review).
 struct RenewChecker {
     presence: Arc<Presence>,
     node: Arc<PeerNode>,
+    /// (lease_id, version) -> the message_id and send time of a Renew that got no answer. The
+    /// next check reuses them, so if the owner did handle it (the reply was lost), its reply
+    /// cache answers GRANTED again instead of STALE, and the timer still counts from the first send.
+    asked: Mutex<HashMap<(String, u64), (String, Instant)>>,
+    /// lease_id -> the renewed lease and when its Renew was sent (the holder's timer counts from
+    /// the send, so the borrower stops early, never late).
+    renewed: Mutex<HashMap<String, (pb::Lease, Instant)>>,
+}
+
+impl RenewChecker {
+    fn take_renewed(&self) -> HashMap<String, (pb::Lease, Instant)> {
+        std::mem::take(&mut *self.renewed.lock().unwrap())
+    }
 }
 
 #[tonic::async_trait]
 impl LeaseChecker for RenewChecker {
     async fn check(&self, owner: u32, lease_id: &str, version: u64) -> OwnerView {
         let Some(endpoint) = self.presence.endpoint_of(owner).await else { return OwnerView::Silent };
-        let req = pb::RenewRequest { message_id: new_message_id(), lease_id: lease_id.into(), version, duration_ms: 1 };
-        match self.node.caller().renew(&endpoint, owner, req).await {
-            CallResult::Replied(r) => match pb::RenewStatus::try_from(r.status) {
-                Ok(pb::RenewStatus::Granted | pb::RenewStatus::Refused) => OwnerView::Current { version },
-                _ => OwnerView::Gone,
-            },
-            _ => OwnerView::Silent,
+        let key = (lease_id.to_string(), version);
+        let (message_id, sent_at) = self
+            .asked
+            .lock()
+            .unwrap()
+            .entry(key.clone())
+            .or_insert_with(|| (new_message_id(), Instant::now()))
+            .clone();
+        let req = pb::RenewRequest { message_id, lease_id: lease_id.into(), version, duration_ms: 1 };
+        let answer = self.node.caller().renew(&endpoint, owner, req).await;
+        if !matches!(answer, CallResult::Replied(_)) {
+            return OwnerView::Silent; // keep the message_id for the next check
+        }
+        self.asked.lock().unwrap().remove(&key);
+        let CallResult::Replied(r) = answer else { unreachable!() };
+        match pb::RenewStatus::try_from(r.status) {
+            Ok(pb::RenewStatus::Granted) => {
+                if let Some(lease) = r.lease {
+                    self.renewed.lock().unwrap().insert(lease_id.to_string(), (lease, sent_at));
+                }
+                OwnerView::Current { version }
+            }
+            Ok(pb::RenewStatus::Refused) => OwnerView::Current { version },
+            _ => OwnerView::Gone,
         }
     }
 }
 
 /// Releases made while offline that the owner still has to hear about (P3's report).
-async fn send_releases(presence: &Arc<Presence>, node: &Arc<PeerNode>, report: &ReconnectReport) {
+/// The check may have renewed the lease meanwhile: then the release carries the new version.
+async fn send_releases(
+    presence: &Arc<Presence>,
+    node: &Arc<PeerNode>,
+    report: &ReconnectReport,
+    renewed: &HashMap<String, (pb::Lease, Instant)>,
+) {
     for a in &report.releases_to_send {
         if let Some(endpoint) = presence.endpoint_of(a.owner).await {
-            let req = pb::ReleaseRequest { message_id: new_message_id(), lease_id: a.lease_id.clone(), version: a.version };
+            let version = renewed.get(&a.lease_id).map_or(a.version, |(l, _)| l.version);
+            let req = pb::ReleaseRequest { message_id: new_message_id(), lease_id: a.lease_id.clone(), version };
             let _ = node.caller().release(&endpoint, a.owner, req).await;
             println!("EVENT RELEASE_SENT lease={}", a.lease_id);
         }
