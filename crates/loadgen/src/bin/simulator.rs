@@ -10,17 +10,25 @@
 //!
 //! Each simulated client, built only from the team's pieces:
 //! 1. a peer listener (P5's `PeerNode`), with dissemination (P6) plugged into `Forward`. Owner
-//!    decisions are P2's: until her handler is merged, owners use P5's `StandInHandler`, which
-//!    answers REFUSED_UNKNOWN to every request (the `owner_handler` function is the one place to
-//!    change);
+//!    decisions: P1's `TempOwner` (first come, first served, versioned leases, expiry on the
+//!    owner's clock) until P2's lease manager replaces it behind the same calls (`SimHandler` is the
+//!    one place to change);
 //! 2. registration on all three nodes, heartbeats every 10 s, a new Register after every
 //!    reconnect, and notes handled first (P1's `Presence`, with P3's `Offline` as note handler);
+//!    after every reconnect, P3's reconnect check (each action logged while offline is kept,
+//!    dropped or marked IN_RECONCILIATION), with the Renew-based checker of P1's `peer` program;
 //! 3. seeded offers: `--owner-share` of the clients own 1 or 2 resources;
 //! 4. a seeded workload: about every `--need-every-ms`, a need (random resource type, urgency
 //!    1-10). P1's `acquire` finds the owners and asks them directly, best first. The incident is
-//!    also disseminated to its zone (an INCIDENT_SUMMARY);
+//!    also disseminated to its zone (an INCIDENT_SUMMARY). A granted resource is used halfway
+//!    through its mission (P3 logs the use as speculative if the client is offline then) and
+//!    given back at the end (a release made offline is sent after the reconnect check);
 //! 5. seeded churn: about every `--offline-every-ms` (0 = never) the client disconnects or is
 //!    killed for 2-20 s, then comes back (P5's fault switch) and registers again (P1).
+//!
+//! The glue between the pieces (`SimHandler`, `SimInbox`, `SimChecker`, the expiry task, the
+//! release sending) is the same as in P1's `crates/client/src/bin/peer.rs`, which keeps it private
+//! to that program. FLAG(P1 Ramy): if it moves into the client library, the simulator should use it.
 //!
 //! Everything random comes from `--seed`, the client ID and a counter, so the same seed gives the
 //! same clients, needs and faults (the grading asks for 3 runs under the same conditions).
@@ -30,8 +38,10 @@
 //!   dissemination-<pc>.csv  every message started or received (P6)
 //!   sim-<pc>.csv            one row per need: how getting the resource ended
 //!   client-faults-<pc>.csv  every fault the simulator applied
+//!   offline-<pc>.csv        P3's offline log: notes, actions while offline, reconnect verdicts
 //! and `<out>/<run_id>/sim-meta-<pc>.txt`: the command, seed, git commit and totals.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::net::SocketAddr;
@@ -44,8 +54,9 @@ use anyhow::{Context, bail};
 use clap::Parser;
 use client::acquire::{Acquired, Answer, Need, acquire};
 use client::dissemination::{self, Dissemination, DisseminationLog, Peer, PeerSource, WithDissemination};
-use client::offline::{NoOwner, Offline, OfflineSettings};
-use client::peer::{PeerConfig, PeerHandler, PeerLog, PeerNode, StandInHandler, new_message_id};
+use client::offline::{LeaseChecker, Offline, OfflineCsv, OfflineSettings, OwnerInbox, OwnerView, ReconnectReport};
+use client::owner::TempOwner;
+use client::peer::{CallResult, PeerConfig, PeerHandler, PeerLog, PeerNode, new_message_id};
 use client::presence::{DirectoryResolver, Presence};
 use common::config::{ClientIdentity, ClusterConfig};
 use common::conversions::zone_to_pb;
@@ -68,7 +79,9 @@ struct Args {
     /// The address other clients use to reach this PC (its LAN IP in the lab).
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
-    /// Client i listens on base_port + i.
+    /// Client i listens on base_port + i. Keep the range outside the OS's ports for outgoing
+    /// connections, or a listener can find its port taken: Linux uses 32768-60999 (so 61000 is fine
+    /// in the lab), Windows 49152-65535 (use e.g. --base-port 40000 on a Windows laptop).
     #[arg(long, default_value_t = 61000)]
     base_port: u16,
     /// How long the workload runs, in seconds (registration and the clean exit come on top).
@@ -139,6 +152,7 @@ async fn main() -> anyhow::Result<()> {
     let diss_log = Arc::new(DisseminationLog::open(logs.join(format!("dissemination-{}.csv", args.pc)), &run_id)?);
     let sim_log = Arc::new(CsvLog::open(&logs.join(format!("sim-{}.csv", args.pc)), &run_id, SIM_HEADER)?);
     let fault_log = Arc::new(CsvLog::open(&logs.join(format!("client-faults-{}.csv", args.pc)), &run_id, FAULT_HEADER)?);
+    let offline_csv = Arc::new(OfflineCsv::open(logs.join(format!("offline-{}.csv", args.pc)), &run_id)?); // P3's, shared by every client
     let totals = Arc::new(Totals::default());
     let (stop_tx, stop_rx) = watch::channel(false);
 
@@ -158,7 +172,7 @@ async fn main() -> anyhow::Result<()> {
     let mut clients = Vec::new();
     for i in 0..args.clients {
         let id = args.first_id + i;
-        let c = start_client(&args, &cluster, &nodes, id, i, &peer_log, &diss_log, &totals)
+        let c = start_client(&args, &cluster, &nodes, id, i, &peer_log, &diss_log, &offline_csv, &totals)
             .await
             .with_context(|| format!("client {id}"))?;
         clients.push(c);
@@ -180,7 +194,13 @@ async fn main() -> anyhow::Result<()> {
     let mut tasks = tokio::task::JoinSet::new();
     for c in &clients {
         c.heartbeats.lock().unwrap().replace(c.presence.spawn_heartbeats());
-        c.presence.spawn_reconnect_watch(|_| {});
+        // After every reconnect: P3's check of what was done offline, then the offline releases.
+        let back = c.clone();
+        c.presence.spawn_reconnect_watch(move |_| {
+            let c = back.clone();
+            tokio::spawn(async move { after_reconnect(&c).await });
+        });
+        spawn_expiry(c.owner.clone(), c.node.clone());
         tasks.spawn(workload(c.clone(), args.seed, args.need_every_ms, args.disseminate, stop_rx.clone(), sim_log.clone(), totals.clone()));
         if args.offline_every_ms > 0 {
             tasks.spawn(churn(c.clone(), args.seed, args.offline_every_ms, args.kill_share, stop_rx.clone(), fault_log.clone(), totals.clone()));
@@ -252,13 +272,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// Which owner logic the clients run (written to the meta file, so a run says what it measured).
-const OWNER_HANDLER: &str = "stand-in (P5 StandInHandler: every request REFUSED_UNKNOWN) until P2's owner handler is merged";
-
-/// The owner side of a client: P2's decisions. FLAG(P2 Laila): replace the stand-in with your
-/// owner handler for this client and its offers, and update OWNER_HANDLER.
-fn owner_handler(_client_id: u32, _offers: &[pb::Offer]) -> Arc<dyn PeerHandler> {
-    Arc::new(StandInHandler)
-}
+const OWNER_HANDLER: &str = "P1 TempOwner (first come, first served; versioned leases; expiry on the owner's clock) until P2's lease manager replaces it";
 
 /// One simulated client.
 #[derive(Clone)]
@@ -268,7 +282,115 @@ struct SimClient {
     node: Arc<PeerNode>,
     presence: Arc<Presence>,
     diss: Arc<Dissemination>,
+    owner: Arc<TempOwner>,
+    offline: Arc<Offline>,
+    checker: Arc<SimChecker>,
     heartbeats: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+}
+
+// ---- the glue between the pieces, as in P1's crates/client/src/bin/peer.rs ----
+
+/// Answers other clients: owner calls go to the owner (P1's `TempOwner`; FLAG(P2 Laila): your lease
+/// manager goes here, and OWNER_HANDLER changes with it), lease pushes to P3's held leases.
+/// `Forward` never reaches this: `WithDissemination` sends it to dissemination.
+struct SimHandler {
+    owner: Arc<TempOwner>,
+    offline: OnceLock<Arc<Offline>>,
+}
+
+#[tonic::async_trait]
+impl PeerHandler for SimHandler {
+    async fn request_resource(&self, req: pb::ResourceRequest) -> pb::ResourceReply {
+        self.owner.request(&req, Instant::now())
+    }
+    async fn renew(&self, req: pb::RenewRequest) -> pb::RenewReply {
+        self.owner.renew(&req, Instant::now())
+    }
+    async fn release(&self, req: pb::ReleaseRequest) -> pb::ReleaseReply {
+        self.owner.release(&req, Instant::now())
+    }
+    async fn on_update(&self, update: pb::Update) {
+        if let Some(offline) = self.offline.get() {
+            offline.held().on_update(&update);
+        }
+    }
+    async fn forward(&self, _msg: pb::ForwardMessage) {}
+}
+
+/// P3's `OwnerInbox`: a NEED_RESOURCE note needs no answer (the requester moved on and will ask
+/// again), so only ownership is checked.
+struct SimInbox(Arc<TempOwner>);
+
+#[tonic::async_trait]
+impl OwnerInbox for SimInbox {
+    fn owns(&self, resource_id: u64) -> bool {
+        self.0.owns(resource_id)
+    }
+    async fn incoming_request(&self, _req: pb::ResourceRequest) {}
+}
+
+/// P3's reconnect check asks each owner about a lease with a Renew of the version this client holds
+/// (the Contract has no read-only call), exactly as P1's `RenewChecker`: GRANTED or REFUSED = the
+/// owner still holds it, STALE = gone, no answer = silent. A Renew that got no answer is resent with
+/// the same message_id next time, and a granted renewal's new version is applied after the check.
+struct SimChecker {
+    presence: Arc<Presence>,
+    node: Arc<PeerNode>,
+    asked: Mutex<HashMap<(String, u64), (String, Instant)>>,
+    renewed: Mutex<HashMap<String, (pb::Lease, Instant)>>,
+}
+
+#[tonic::async_trait]
+impl LeaseChecker for SimChecker {
+    async fn check(&self, owner: u32, lease_id: &str, version: u64) -> OwnerView {
+        let Some(endpoint) = self.presence.endpoint_of(owner).await else { return OwnerView::Silent };
+        let key = (lease_id.to_string(), version);
+        let (message_id, sent_at) = self.asked.lock().unwrap().entry(key.clone()).or_insert_with(|| (new_message_id(), Instant::now())).clone();
+        let req = pb::RenewRequest { message_id, lease_id: lease_id.into(), version, duration_ms: 1 };
+        let CallResult::Replied(r) = self.node.caller().renew(&endpoint, owner, req).await else {
+            return OwnerView::Silent; // the message_id is kept for the next check
+        };
+        self.asked.lock().unwrap().remove(&key);
+        match pb::RenewStatus::try_from(r.status) {
+            Ok(pb::RenewStatus::Granted) => {
+                if let Some(lease) = r.lease {
+                    self.renewed.lock().unwrap().insert(lease_id.to_string(), (lease, sent_at));
+                }
+                OwnerView::Current { version }
+            }
+            Ok(pb::RenewStatus::Refused) => OwnerView::Current { version },
+            _ => OwnerView::Gone,
+        }
+    }
+}
+
+/// After a reconnect (P1 has registered again and the notes are handled): P3's check of the actions
+/// logged offline, then the renewed versions taken over, then the releases made while offline sent.
+async fn after_reconnect(c: &SimClient) {
+    let report: ReconnectReport = c.offline.after_register(c.checker.clone()).await;
+    let renewed = std::mem::take(&mut *c.checker.renewed.lock().unwrap());
+    for (lease, sent_at) in renewed.values() {
+        c.offline.held().on_renewed_at(lease, *sent_at);
+    }
+    for a in &report.releases_to_send {
+        if let Some(endpoint) = c.presence.endpoint_of(a.owner).await {
+            let version = renewed.get(&a.lease_id).map_or(a.version, |(l, _)| l.version);
+            let req = pb::ReleaseRequest { message_id: new_message_id(), lease_id: a.lease_id.clone(), version };
+            let _ = c.node.caller().release(&endpoint, a.owner, req).await;
+        }
+    }
+}
+
+/// Every 200 ms: the owner ends the leases whose time is up (its own clock) and pushes EXPIRED.
+fn spawn_expiry(owner: Arc<TempOwner>, node: Arc<PeerNode>) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            for e in owner.expire(Instant::now()) {
+                node.push_update(e.resource_id, &e.lease_id, e.version, pb::UpdateState::Expired).await;
+            }
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -280,6 +402,7 @@ async fn start_client(
     index: u32,
     peer_log: &Arc<PeerLog>,
     diss_log: &Arc<DisseminationLog>,
+    offline_csv: &Arc<OfflineCsv>,
     totals: &Arc<Totals>,
 ) -> anyhow::Result<SimClient> {
     let mut rng = Rng::new(args.seed, id, 0);
@@ -310,7 +433,9 @@ async fn start_client(
     let resolver = DirectoryResolver::new();
     let peers = Arc::new(ZonePeers::default());
     let (diss, mut delivered) = Dissemination::new(id, dissemination::Config::default(), peers.clone(), diss_log.clone());
-    let handler = Arc::new(WithDissemination::new(owner_handler(id, &offers), diss.clone()));
+    let owner_side = Arc::new(TempOwner::new(&offers));
+    let sim_handler = Arc::new(SimHandler { owner: owner_side.clone(), offline: OnceLock::new() });
+    let handler = Arc::new(WithDissemination::new(sim_handler.clone(), diss.clone()));
     let listen: SocketAddr = format!("0.0.0.0:{port}").parse()?;
     let mut peer_cfg = PeerConfig::from_settings(id, listen, &cluster.peer);
     peer_cfg.advertise_host = Some(args.host.clone());
@@ -319,13 +444,22 @@ async fn start_client(
         .with_context(|| format!("cannot listen on port {port}"))?;
     diss.attach(node.caller().clone());
 
-    let offline = Arc::new(Offline::new(id, OfflineSettings::default(), node.faults().clone(), Arc::new(NoOwner)));
+    // P3's offline behaviour, with its CSV, before the first Register so its notes are logged.
+    let offline = Arc::new(Offline::new(id, OfflineSettings::default(), node.faults().clone(), Arc::new(SimInbox(owner_side.clone()))));
+    offline.set_csv(offline_csv.clone());
+    let _ = sim_handler.offline.set(offline.clone());
     let addrs: Vec<(u32, &str)> = nodes.iter().map(|(n, a)| (*n, a.as_str())).collect();
-    let presence = Presence::new(identity, &addrs, cluster.directory.clone(), node.faults().clone(), offline)?;
+    let presence = Presence::new(identity, &addrs, cluster.directory.clone(), node.faults().clone(), offline.clone())?;
     presence.set_log(peer_log.clone());
     presence.set_offers(offers);
     resolver.set(presence.clone());
     peers.0.set(presence.clone()).ok();
+    let checker = Arc::new(SimChecker {
+        presence: presence.clone(),
+        node: node.clone(),
+        asked: Mutex::new(HashMap::new()),
+        renewed: Mutex::new(HashMap::new()),
+    });
 
     // The application's side of dissemination: count what arrives (nothing else uses it yet).
     let totals = totals.clone();
@@ -335,7 +469,7 @@ async fn start_client(
         }
     });
 
-    Ok(SimClient { id, zone, node, presence, diss, heartbeats: Arc::new(Mutex::new(None)) })
+    Ok(SimClient { id, zone, node, presence, diss, owner: owner_side, offline, checker, heartbeats: Arc::new(Mutex::new(None)) })
 }
 
 /// Dissemination's candidates: the other clients registered in the message's zone (a zone
@@ -427,13 +561,23 @@ async fn workload(
             tried.len()
         ));
 
-        // A grant is given back when its time is up (P2's owner also expires it on its own clock).
+        // The mission: P3 keeps the held copy and its local timer; the resource is used halfway
+        // (logged as speculative if the client is offline then) and given back before the lease
+        // ends (a release made offline is sent after the reconnect check).
         if let Acquired::Granted { candidate, lease, .. } = got {
-            let caller = c.node.caller().clone();
+            c.offline.held().on_grant(candidate.owner, &lease);
+            let mission = Duration::from_millis(lease.duration_ms.min(need.duration_ms)).mul_f64(0.8);
+            let c = c.clone();
             tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(lease.duration_ms.min(need.duration_ms))).await;
-                let release = pb::ReleaseRequest { message_id: new_message_id(), lease_id: lease.lease_id, version: lease.version };
-                caller.release(&candidate.endpoint, candidate.owner, release).await;
+                tokio::time::sleep(mission / 2).await;
+                let _ = c.offline.use_lease(&lease.lease_id, "on mission"); // refused after the local timer: fine
+                tokio::time::sleep(mission / 2).await;
+                if let Some(held) = c.offline.stop_using(&lease.lease_id)
+                    && !c.node.faults().is_disconnected()
+                {
+                    let release = pb::ReleaseRequest { message_id: new_message_id(), lease_id: held.lease_id, version: held.version };
+                    c.node.caller().release(&candidate.endpoint, candidate.owner, release).await;
+                }
             });
         }
     }

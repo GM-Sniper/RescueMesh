@@ -306,6 +306,8 @@ struct Metrics {
     conflict_types: BTreeMap<String, usize>,
     has_offline: bool,
     offline_in_reconciliation: usize,
+    /// P3's reason label (first part of `detail`) -> IN_RECONCILIATION verdicts with it
+    offline_types: BTreeMap<String, usize>,
     reconciliation: Option<Dist>,
     nodes: BTreeMap<String, NodeUse>,
 }
@@ -423,6 +425,11 @@ fn compute(l: &Logs) -> Metrics {
     m.has_offline = !o.cols.is_empty();
     let mut per_client: HashMap<String, Vec<(f64, String, String)>> = HashMap::new();
     for r in &o.rows {
+        if o.get(r, "event") == "decided" && o.get(r, "verdict") == "IN_RECONCILIATION" {
+            // P3 puts the reason label first in `detail`: taken_back, lease_ended, stale_version.
+            let label = o.get(r, "detail").split(';').next().unwrap_or("").trim();
+            *m.offline_types.entry(if label.is_empty() { "unlabelled".into() } else { label.to_string() }).or_default() += 1;
+        }
         if let Some(ts) = o.num(r, "wall_ts_us") {
             per_client
                 .entry(o.get(r, "client_id").to_string())
@@ -537,7 +544,13 @@ fn print_run(m: &Metrics, l: &Logs) {
         println!("conflicts: n/a (no leases log yet: P2)");
     }
     if m.has_offline {
-        println!("offline reconciliation delay: {}; IN_RECONCILIATION verdicts {}", dist(&m.reconciliation), m.offline_in_reconciliation);
+        let types: Vec<String> = m.offline_types.iter().map(|(k, v)| format!("{k} {v}")).collect();
+        println!(
+            "offline reconciliation delay: {}; IN_RECONCILIATION verdicts {}{}",
+            dist(&m.reconciliation),
+            m.offline_in_reconciliation,
+            if types.is_empty() { String::new() } else { format!(" ({})", types.join(", ")) }
+        );
     } else {
         println!("offline reconciliation delay: n/a (no offline log yet: P3)");
     }
@@ -570,6 +583,7 @@ fn headlines(m: &Metrics) -> Vec<(&'static str, Option<f64>)> {
         ("dissemination convergence p50 ms", m.convergence.as_ref().map(|d| d.p50)),
         ("needs granted %", ratio(*m.needs.get("granted").unwrap_or(&0), total)),
         ("conflicts", m.has_leases.then_some(m.conflicts as f64)),
+        ("offline IN_RECONCILIATION", m.has_offline.then_some(m.offline_in_reconciliation as f64)),
         ("reconciliation delay p50 ms", m.reconciliation.as_ref().map(|d| d.p50)),
         ("node cpu mean %", {
             let v: Vec<f64> = m.nodes.values().map(|u| u.cpu.0).collect();
@@ -666,7 +680,7 @@ mod tests {
             r,10001,logged_offline,1,10002,use,,,1000\n\
             r,10001,reconnected,,,,,,5000000\n\
             r,10001,decided,1,10002,use,kept,,5002000\n\
-            r,10001,decided,2,10002,use,IN_RECONCILIATION,stale_version,5007000\n\
+            r,10001,decided,2,10002,use,IN_RECONCILIATION,stale_version; lease L1; the owner moved on,5007000\n\
             r,10001,logged_offline,3,10002,use,,,9000000\n";
         let m = compute(&logs("", "", sim, leases, offline));
         assert_eq!((m.needs["granted"], m.needs["none_available"]), (1, 1));
@@ -675,6 +689,7 @@ mod tests {
         assert_eq!((m.conflict_types["stale_renew"], m.conflict_types["stale"]), (1, 1));
         assert_eq!(m.reconciliation.unwrap().p50, 7.0); // reconnected -> last decision: 7 ms
         assert_eq!(m.offline_in_reconciliation, 1);
+        assert_eq!(m.offline_types["stale_version"], 1); // the type: P3's label, first in `detail`
     }
 
     #[test]

@@ -51,18 +51,20 @@ Most logs already exist in `main`. Only four things are missing, listed under "T
 | `urgency` | the request's urgency on `GRANTED` / `REFUSED_BUSY`; empty otherwise |
 | `message_id` | the peer call that caused it (joins with `peer-calls`); empty for `EXPIRED` |
 
-#### 2. `offline` (one per client process): **P3 (Farida)**, as asked in the FLAG in `crates/client/src/offline/log.rs`
+#### 2. `offline` (one per client process): **P3 (Farida), done (#86)**
 
-`run_id,client_id,event,item_id,peer_client,kind,verdict,detail,wall_ts_us`
+`run_id,client_id,event,item_id,peer_client,kind,verdict,detail,wall_ts_us` (`crates/client/src/offline/csv.rs`; the client program writes `offline-<client>.csv`, the simulator `offline-<pc>.csv`)
 
 | Column | Meaning |
 |---|---|
-| `event` | notes: `note_left`, `note_delivered`, `note_acked`, `note_expired`. Local log: `logged_offline`, `reconnected`, `decided` |
-| `item_id` | the `note_id`, or the logged action's number |
-| `peer_client` | the other client (the note's sender or recipient, or the lease's owner) |
-| `kind` | `NEED_RESOURCE`, `RETURN_RESOURCE`, `PENDING_UPDATE` for notes; the action kind for the local log |
-| `verdict` | on `decided`: `kept`, `dropped` or `IN_RECONCILIATION`; empty otherwise |
-| `detail` | a short reason, e.g. `obsolete`, `replaced`, `stale_version` |
+| `event` | `logged_offline` (an action on a lease while disconnected), `note_delivered`, `reconnected` (the reconnect check starts, after Register and the notes), `copy_dropped` (the check dropped a lease copy), `decided` (the check's verdict on a logged action) |
+| `item_id` | the action's number, the `note_id`, or the `lease_id` (`copy_dropped`) |
+| `peer_client` | the other client (the note's sender, or the lease's owner) |
+| `kind` | the note's kind, or `USED` / `RELEASED` for an action |
+| `verdict` | on `decided`: `kept`, `dropped`, `IN_RECONCILIATION` or `pending` (the owner was silent); empty otherwise |
+| `detail` | `; `-separated. On `decided` the first part is the reason label: `taken_back`, `lease_ended`, `stale_version` (IN_RECONCILIATION), `obsolete`, `replaced`, `nothing_to_release` (dropped), `owner_silent` (pending) |
+
+Differences from the first draft, agreed with P3: `note_left` and `note_acked` happen in P1's `presence.rs` and `note_expired` on the node, so they are not in this file (P1's cloud rows in `peer-calls` show LeaveNote and AckNotes). Because `reconnected` is written after Register and the notes, the reconciliation delay does not include the Register itself.
 
 #### 3. `client-faults` (one per simulator process): **P6**, from the commands the simulator or the demo panel sends to P5's fault switch
 
@@ -100,7 +102,7 @@ Each metric is reported as the **mean and standard deviation over at least 3 run
 | Forwarding overhead | `Forward` copies sent per message, and per client reached (= copies / distinct clients with a `new` row) | `dissemination` | `phase2` |
 | Dissemination convergence | per message: last `new` receive minus `originate` (two machines: clock caveat) | `dissemination` | `phase2` |
 | Offline reconciliation delay | per reconnect: from `reconnected` to the client's last `decided` row for that reconnect (one machine) | `offline` | `phase2` |
-| Number and type of conflicts | distinct `lease_id`s with `STALE` or `IN_RECONCILIATION`, by `conflict_type`; plus `decided` rows with verdict `IN_RECONCILIATION` | `leases`, `offline` | `phase2` |
+| Number and type of conflicts | distinct `lease_id`s with `STALE` or `IN_RECONCILIATION`, by `conflict_type`; plus `decided` rows with verdict `IN_RECONCILIATION`, by P3's reason label (`taken_back`, `lease_ended`, `stale_version`) | `leases`, `offline` | `phase2` |
 | CPU, memory, network, queue use | per node per second: `cpu_pct`, `mem_mb`, `net_rx_kbps` / `net_tx_kbps`, `queue_len`; mean and peak per run | `node_metrics-node<N>` | `phase2` |
 
 **`phase2`** (`crates/loadgen/src/bin/phase2.rs`) computes every row marked `phase2` from one or more run folders, per run and, for 2 runs or more, the mean ± standard deviation:
@@ -126,4 +128,6 @@ Put every log of a run in its folder (the simulator's `logs/` from each PC, and 
 | Discovery latency on the client | **Agreed:** P1 logs cloud calls in `peer-calls` with `direction = cloud`; no separate file. |
 | Presence-table convergence | **Agreed:** P4's digests and script; my old "convergence probe" file is dropped. |
 | `Forward` payload | **Open (proto: "agreed with P6").** Proposal: UTF-8 JSON. `INCIDENT_SUMMARY` = `{"incident_id":7,"category":"FIRE","severity":8,"zone":{"x":2,"y":3}}`; `ACKNOWLEDGEMENT` = `{"ack_of":"<message_id>"}` |
-| `leases`, `offline`, `client-faults` columns | **Open:** P2, P3, P5 to confirm today. |
+| `offline` columns | **Done:** P3's log is merged (#86) and the simulator writes it. |
+| `leases` columns | **Open:** P2. Until P2's lease manager is merged, owners are P1's `TempOwner`, which writes no lease log: conflicts are counted from `offline` only. |
+| `client-faults` columns | **Done:** written by the simulator. |
