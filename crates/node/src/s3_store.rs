@@ -821,7 +821,17 @@ impl SharedState for S3Store {
         if plan.assignments.is_empty() {
             // Already waiting (a client asking again): keep its place, add no second entry.
             match self.get::<PendingIncident>(&queued_key(request_id)).await {
-                Ok(Some(_)) => return CommitOutcome::Pending,
+                Ok(Some((marked, _))) => match self.get::<PendingIncident>(&pending_key(&marked)).await {
+                    Ok(Some(_)) => return CommitOutcome::Pending,
+                    // A marker without its entry (a crash between the two DELETEs of an older
+                    // node, #72): nothing would ever serve it. Remove the marker and queue again.
+                    Ok(None) => {
+                        if let Err(e) = self.delete_key(&queued_key(request_id)).await {
+                            return CommitOutcome::StateUnavailable(e);
+                        }
+                    }
+                    Err(e) => return CommitOutcome::StateUnavailable(e),
+                },
                 Ok(None) => {}
                 Err(e) => return CommitOutcome::StateUnavailable(e),
             }
@@ -1073,7 +1083,10 @@ impl SharedState for S3Store {
     /// Deletes the queue entry, then the "waiting" marker (the request is served, settled or
     /// expired, so it is no longer waiting).
     async fn drop_pending(&self, entry: &PendingIncident) -> Result<(), StateUnavailable> {
-        for key in [pending_key(entry), queued_key(&entry.request_id)] {
+        // The marker first, then the entry (#72): a crash in between leaves an entry without a
+        // marker, which the dispatcher still serves or drops. The other order could leave a
+        // marker without an entry, and every retry would be answered "queued" for good.
+        for key in [queued_key(&entry.request_id), pending_key(entry)] {
             let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
             let resp = self.http.delete(self.url(&key)).send().await.map_err(transport)?;
             match resp.status() {
@@ -1091,6 +1104,19 @@ impl SharedState for S3Store {
         let ids: Vec<ResourceId> = self.known_resources().iter().map(|r| r.id).collect();
         self.load_resources(ids.into_iter()).await?;
         self.snapshot().await
+    }
+}
+
+impl S3Store {
+    /// DELETE one key; a key that is already gone is fine.
+    async fn delete_key(&self, key: &str) -> Result<(), StateUnavailable> {
+        let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
+        let resp = self.http.delete(self.url(key)).send().await.map_err(transport)?;
+        match resp.status() {
+            StatusCode::NOT_FOUND => Ok(()),
+            s if s.is_success() => Ok(()),
+            s => Err(unavailable(format!("DELETE {key}: HTTP {s}"))),
+        }
     }
 }
 
@@ -1364,6 +1390,28 @@ mod tests {
         assert!(n[0].get::<PendingIncident>(&queued_key("r1")).await.unwrap().is_none());
 
         drop_bucket(&n[0]).await;
+    }
+
+    /// #72: a plug-pull between the two DELETEs of an older node left the marker without its
+    /// entry. Asking again must not be answered "queued" for good: the request is queued again.
+    #[tokio::test]
+    async fn a_marker_without_its_queue_entry_is_healed_on_the_next_ask() {
+        use crate::s3_race_tests::{incident, plan, store};
+        let fake = crate::fake_s3::FakeS3::start().await;
+        let s = store(&fake, "plugpull", 10_000, 1).await;
+        assert_eq!(s.commit("r1", incident(1), plan(1, &[])).await, CommitOutcome::Pending);
+        let entry = s.pending(10).await.unwrap().remove(0);
+        s.delete_key(&pending_key(&entry)).await.unwrap(); // the entry is gone, the marker stays
+        assert!(s.pending(10).await.unwrap().is_empty());
+
+        assert_eq!(s.commit("r1", incident(1), plan(1, &[])).await, CommitOutcome::Pending);
+        let again = s.pending(10).await.unwrap();
+        assert_eq!(again.len(), 1, "queued again, so the dispatcher can serve it");
+        assert_eq!(again[0].request_id, "r1");
+
+        s.drop_pending(&again[0]).await.unwrap();
+        assert!(s.get::<PendingIncident>(&queued_key("r1")).await.unwrap().is_none());
+        assert!(s.pending(10).await.unwrap().is_empty());
     }
 
     #[test]

@@ -10,7 +10,11 @@
 //! 3. for the oldest still waiting: snapshot, plan, commit under the client's own
 //!    `request_id`, so a retry of that request finds the plan; then drop it from the queue;
 //! 4. stop the round at the first incident that still finds nothing free: the queue is
-//!    served oldest first, so a younger incident never jumps ahead of an older one.
+//!    served oldest first, so a younger incident never jumps ahead of an older one. (The
+//!    planner gives an incident any free resource, so an empty plan means nothing at all is
+//!    free: a younger incident could not be served either, and planning it would only cost CPU.)
+//! 5. note whether incidents are still waiting (`NodeState::queue_waiting`): while they are, a
+//!    new Submit joins the queue instead of taking a freed resource ahead of them (#72).
 //!
 //! All three nodes run it. Serving the same incident at the same time is safe because the
 //! commit is the same one a client request uses: one plan per `request_id` (create-if-absent)
@@ -69,7 +73,9 @@ pub fn spawn(state: Arc<NodeState>) {
 pub async fn run_once(state: &Arc<NodeState>, now_ms: u64) -> Result<Round, StateUnavailable> {
     let store = &state.store;
     let mut round = Round::default();
-    for entry in store.pending(BATCH).await? {
+    let entries = store.pending(BATCH).await?;
+    let read = entries.len();
+    for entry in entries {
         if entry.expired(now_ms) {
             tracing::info!(request_id = %entry.request_id, incident = entry.incident.id,
                 waited_ms = now_ms.saturating_sub(entry.since_ms), "queued incident dropped: its time-to-live ran out");
@@ -113,6 +119,8 @@ pub async fn run_once(state: &Arc<NodeState>, now_ms: u64) -> Result<Round, Stat
             CommitOutcome::StateUnavailable(e) => return Err(e),
         }
     }
+    let waiting = read > round.assigned + round.expired + round.settled;
+    state.queue_waiting.store(waiting, std::sync::atomic::Ordering::SeqCst);
     Ok(round)
 }
 
@@ -199,6 +207,21 @@ mod tests {
         let left = store.pending(10).await.unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].request_id, "young");
+    }
+
+    /// #72: the round records whether incidents still wait, for the Submit handler.
+    #[tokio::test]
+    async fn the_round_says_whether_incidents_still_wait() {
+        use std::sync::atomic::Ordering;
+        let (state, store) = node(1);
+        let holder = incident(1, 600);
+        assert_eq!(submit(&state, "r1", holder.clone()).await, CommitOutcome::Committed);
+        assert_eq!(submit(&state, "r2", incident(2, 600)).await, CommitOutcome::Pending);
+        run_once(&state, NOW).await.unwrap();
+        assert!(state.queue_waiting.load(Ordering::SeqCst), "r2 is still waiting");
+        store.resolve("res-1", holder.id).await.unwrap();
+        run_once(&state, NOW).await.unwrap();
+        assert!(!state.queue_waiting.load(Ordering::SeqCst), "served: nothing waits");
     }
 
     #[tokio::test]
