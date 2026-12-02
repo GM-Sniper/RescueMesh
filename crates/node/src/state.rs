@@ -77,6 +77,10 @@ pub struct NodeState {
     /// dispatcher round. While true, a new Submit joins the queue instead of taking a resource
     /// that has just come free, so the oldest waiting incident gets it (see service.rs).
     pub queue_waiting: AtomicBool,
+    /// P1 (#84): when this node's dispatcher first saw each queued request, on this node's own
+    /// clock. A queued incident's time-to-live counts from here, so no two machines' clocks are
+    /// compared. A restart starts counting again: an incident waits longer, never shorter.
+    pub queue_first_seen: Mutex<HashMap<String, std::time::Instant>>,
 }
 
 /// One Submit's result, copied to everyone waiting for it.
@@ -110,6 +114,7 @@ impl NodeState {
             faults: Default::default(),
             peer_sync: Default::default(), // P4 peer-sync hook (D-08)
             queue_waiting: AtomicBool::new(false),
+            queue_first_seen: Mutex::new(HashMap::new()),
         }
     }
 
