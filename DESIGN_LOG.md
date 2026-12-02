@@ -334,6 +334,10 @@ Code: `crates/node/src/fault_round.rs`; hooks in `election.rs` (`bid_for`, `on_p
 
 Fault rounds appear in `logs/elections-node*.csv` with `request_id = fault-<round>` and the three seeded scores in `bids`. P6: filter them out of request-election statistics (`request_id` starting with `fault-`).
 
+## P6: Counting "met" requests and leaving out fault rounds (Phase 1 Fixes 1 and 3, Nov 30)
+
+Fix 1: a request now counts as **met** only when it ends with a resource, at once or later from P1's pending queue. loadgen writes a queued request's row when its follow-up ends, with two new CSV columns: `final` (assigned, assigned_later, gave_up, queued or none) and `queue_wait_ms`. `stats` reports met requests, the queue wait (mean / p50 / p95 / max), and time to a resource and throughput of met requests only. Older CSVs still read (met = ok with a resource). Fix 3: `elections` leaves out the injector's `fault-<round>` elections.
+
 ## P3: Notes mailbox and offline behaviour (Phase 2, Nov 30)
 
 Code: `crates/client/src/offline/`. Policy: `docs/p3-offline-policy.md`. Delivery of notes (send, receive, duplicates, acks) is P1's `presence.rs`; P3's `Offline` is the `NoteHandler` it calls. Cloud-side note rules stay in P1's directory rules and P4's storage.

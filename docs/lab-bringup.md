@@ -47,9 +47,11 @@ hostname -I           # first address; NOT 127.x or 172.17.x
 **4. Open the firewall.** Only needed if the first command says `active`:
 ```bash
 sudo ufw status
-for p in 50051 9333 19333 8080 18080 8888 18888 8333; do sudo ufw allow $p/tcp; done
+for p in 50051 9333 19333 8080 18080 8888 18888 8333 9327; do sudo ufw allow $p/tcp; done
 ```
-No `sudo`? Skip it; step 9 and step 16 show whether the ports are open. If they are blocked,
+Port 9327 is the S3 gateway's metrics (`/metrics`), read by `scripts/lab/max_clients.py`; the other
+ports are the node (50051) and SeaweedFS (master 9333/19333, volume 8080/18080, filer 8888/18888,
+gateway 8333). No `sudo`? Skip it; step 9 and step 16 show whether the ports are open. If they are blocked,
 ask the lab staff to open those TCP ports between the 3 PCs.
 
 **5. Check the clock.** You want `System clock synchronized: yes`. Write the offset down:

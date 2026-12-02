@@ -17,7 +17,9 @@
 //   cargo run --release -p loadgen -- --stages 1,2,4,8 --stage-secs 30
 //
 // Output, in the `results/` folder:
-//   <run_id>.csv       one row per request
+//   <run_id>.csv       one row per request. `final` says how it ended for the person asking:
+//                      assigned, assigned_later (waited in the nodes' queue, see queue_wait_ms),
+//                      gave_up, queued (never asked again) or none (no plan at all)
 //   <run_id>.meta.txt  how the run was made (flags, seed, git commit) and its totals
 
 use std::fs::{self, File};
@@ -114,7 +116,8 @@ struct Args {
 }
 
 /// One finished request, on its way to the CSV writer.
-/// One finished request, on its way to the CSV writer.
+/// A request first answered "no resource yet" is written only when its follow-up ends, so its
+/// row can say whether it got a resource later and how long it waited.
 struct Row {
     /// Wall-clock time when the request was sent, in Unix milliseconds.
     timestamp_ms: u64,
@@ -138,6 +141,44 @@ struct Row {
     no_plan_replies: u32,
     /// Short result label used by the stats script.
     outcome: &'static str,
+    /// How the request ended for the person asking (Phase 1 Fix 1), see `Final`.
+    final_outcome: Final,
+    /// For a request that waited in the nodes' queue: ms from the first "no resource yet"
+    /// answer until it got a plan (assigned_later) or was cancelled (gave_up). Empty otherwise.
+    queue_wait_ms: Option<u64>,
+}
+
+/// How a request finally ended, written to the CSV's `final` column. A request is "met" only
+/// when it ends with a resource: `Assigned` or `AssignedLater`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Final {
+    /// The first answer already had a resource.
+    Assigned,
+    /// The first answer was "no resource yet" (queued); asking again later returned a plan.
+    AssignedLater,
+    /// Queued, and still nothing after --wait-for-resource-ms (or on a stop): cancelled.
+    GaveUp,
+    /// Queued, and never asked about again (resolution off), so the end is unknown.
+    Queued,
+    /// No plan at all: every attempt timed out or failed.
+    NoPlan,
+}
+
+impl Final {
+    fn as_str(self) -> &'static str {
+        match self {
+            Final::Assigned => "assigned",
+            Final::AssignedLater => "assigned_later",
+            Final::GaveUp => "gave_up",
+            Final::Queued => "queued",
+            Final::NoPlan => "none",
+        }
+    }
+
+    /// Got a resource in the end.
+    fn met(self) -> bool {
+        matches!(self, Final::Assigned | Final::AssignedLater)
+    }
 }
 
 /// Everything one client task needs. One per client per stage.
@@ -150,10 +191,6 @@ struct ClientJob {
     seed: u64,
     resolve_after_ms: u64,
     wait_for_resource: Duration,
-    /// Incidents first answered "no resource yet" that got a plan later (from the queue).
-    assigned_later: Arc<AtomicU64>,
-    /// Incidents still without a plan after `wait_for_resource`: cancelled.
-    gave_up_waiting: Arc<AtomicU64>,
     max_requests: Option<u64>,
     stage_end: Option<Instant>,
     interval: Option<Duration>,
@@ -190,17 +227,23 @@ struct FollowUp {
     mission: Duration,
     wait: Duration,
     stop: tokio::sync::watch::Receiver<bool>,
-    assigned_later: Arc<AtomicU64>,
-    gave_up_waiting: Arc<AtomicU64>,
+    /// The request's CSV row, held back until we know how the wait ended.
+    row: Row,
+    /// When the first "no resource yet" answer came back: the queue wait starts here.
+    answered_at: Instant,
+    tx: mpsc::Sender<Row>,
 }
 
 /// Asks again about a waiting incident with backoff until it has a plan, then resolves it after
 /// its mission; or, after `wait` (or on a stop), cancels it with a resolve. Either way the
 /// incident ends resolved, so nothing it was given later stays held. Returns the resolve result.
+/// The request's row is written as soon as the wait ends (before the mission), with
+/// `final` = assigned_later or gave_up and how long it waited.
 async fn follow_up(mut f: FollowUp) -> bool {
     let incident_id = f.incident.id;
     let deadline = Instant::now() + f.wait;
     let mut gap = Duration::from_secs(1);
+    let mut got_plan = false;
     loop {
         let next = (Instant::now() + gap).min(deadline);
         tokio::select! {
@@ -212,16 +255,22 @@ async fn follow_up(mut f: FollowUp) -> bool {
         }
         let again = f.client.submit_with_id(f.request_id.clone(), f.incident.clone()).await;
         if again.assigned() == Some(true) {
-            f.assigned_later.fetch_add(1, Ordering::Relaxed);
-            tokio::select! {
-                _ = tokio::time::sleep(f.mission) => {}
-                _ = f.stop.wait_for(|s| *s) => {}
-            }
-            return resolve_until_done(&f.client, incident_id).await;
+            got_plan = true;
+            break;
         }
         gap = (gap * 2).min(Duration::from_secs(2));
     }
-    f.gave_up_waiting.fetch_add(1, Ordering::Relaxed);
+
+    f.row.final_outcome = if got_plan { Final::AssignedLater } else { Final::GaveUp };
+    f.row.queue_wait_ms = Some(f.answered_at.elapsed().as_millis() as u64);
+    let _ = f.tx.send(f.row); // the writer outlives every follow-up (main waits for them first)
+
+    if got_plan {
+        tokio::select! {
+            _ = tokio::time::sleep(f.mission) => {}
+            _ = f.stop.wait_for(|s| *s) => {}
+        }
+    }
     resolve_until_done(&f.client, incident_id).await
 }
 
@@ -259,9 +308,31 @@ impl ClientJob {
 
             // Cloned: a "no resource yet" answer is asked about again with the same incident.
             let outcome = self.client.submit(incident.clone()).await;
+            let answered_at = Instant::now();
 
             let assigned = outcome.assigned();
             let result = outcome.outcome();
+
+            let row = Row {
+                timestamp_ms,
+                client_id: self.client_id,
+                request_id: outcome.request_id.clone(),
+                latency_us: outcome.latency_us,
+                executor_node: outcome.executor_node,
+                status: outcome.status,
+                assigned,
+                stage: self.stage,
+                attempts: outcome.attempts,
+                no_plan_replies: outcome.no_plan_replies,
+                outcome: result,
+                // A queued request with resolution on is finished by its follow-up below.
+                final_outcome: match assigned {
+                    Some(true) => Final::Assigned,
+                    Some(false) => Final::Queued,
+                    None => Final::NoPlan,
+                },
+                queue_wait_ms: None,
+            };
 
             // Start a resolution task only when resolution is enabled. Resolve when resources
             // were assigned, and ALSO when no plan came back (timeout/error): during a failover a
@@ -289,6 +360,7 @@ impl ClientJob {
             } else if self.resolve_after_ms > 0 {
                 // No resource yet: the incident waits in the nodes' queue. Ask again (same
                 // request_id) until it has a plan, then run its mission and resolve it.
+                // The follow-up writes this request's row once the wait is over.
                 let task = tokio::spawn(follow_up(FollowUp {
                     client: self.client.clone(),
                     request_id: outcome.request_id.clone(),
@@ -296,25 +368,13 @@ impl ClientJob {
                     mission: Duration::from_millis(mission_delay_ms(self.seed, n, self.resolve_after_ms)),
                     wait: self.wait_for_resource,
                     stop: self.stop.clone(),
-                    assigned_later: self.assigned_later.clone(),
-                    gave_up_waiting: self.gave_up_waiting.clone(),
+                    row,
+                    answered_at,
+                    tx: self.tx.clone(),
                 }));
                 resolution_tasks.push(task);
+                continue;
             }
-
-            let row = Row {
-                timestamp_ms,
-                client_id: self.client_id,
-                request_id: outcome.request_id,
-                latency_us: outcome.latency_us,
-                executor_node: outcome.executor_node,
-                status: outcome.status,
-                assigned,
-                stage: self.stage,
-                attempts: outcome.attempts,
-                no_plan_replies: outcome.no_plan_replies,
-                outcome: result,
-            };
 
             if self.tx.send(row).is_err() {
                 break;
@@ -335,6 +395,12 @@ struct Counts {
     timeout: u64,
     error: u64,
     unassigned: u64,
+    /// Got a resource in the end (at once, or later from the queue): the requests really served.
+    met: u64,
+    /// First answered "no resource yet", got a plan later.
+    assigned_later: u64,
+    /// First answered "no resource yet", still nothing when the wait ran out: cancelled.
+    gave_up: u64,
     retried: u64,
     resolve_sent: u64,
     resolve_ok: u64,
@@ -432,8 +498,6 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let next = Arc::new(AtomicU64::new(0));
-    let assigned_later = Arc::new(AtomicU64::new(0));
-    let gave_up_waiting = Arc::new(AtomicU64::new(0));
     let interval = (args.rate > 0.0).then(|| Duration::from_secs_f64(1.0 / args.rate));
 
     // A clean stop (Ctrl+C, or SIGTERM from `kill`, which the demo panel sends): stop sending,
@@ -477,8 +541,6 @@ async fn main() -> anyhow::Result<()> {
                 seed: args.seed,
                 resolve_after_ms: args.resolve_after_ms,
                 wait_for_resource: Duration::from_millis(args.wait_for_resource_ms),
-                assigned_later: assigned_later.clone(),
-                gave_up_waiting: gave_up_waiting.clone(),
                 max_requests: (!ramp).then_some(args.requests),
                 stage_end,
                 interval,
@@ -529,12 +591,15 @@ async fn main() -> anyhow::Result<()> {
     let secs = elapsed.as_secs_f64();
     let throughput = counts.ok as f64 / secs;
 
+    // No "met per second" here: requests served from the queue get their resource after the
+    // sending ends, so `secs` is too short for them. The stats script times met requests properly.
     println!(
-        "done in {secs:.2} s: {} ok ({} with nothing assigned at first: {} got a resource later, {} cancelled after waiting; {} retried), {} timeout, {} error, {late_plans} late plans, {} resolves sent ({} successful, {} failed), {throughput:.1} ok/s",
+        "done in {secs:.2} s: {} met (got a resource), {} ok ({} with nothing assigned at first: {} got a resource later, {} cancelled after waiting; {} retried), {} timeout, {} error, {late_plans} late plans, {} resolves sent ({} successful, {} failed), {throughput:.1} ok/s",
+        counts.met,
         counts.ok,
         counts.unassigned,
-        assigned_later.load(Ordering::Relaxed),
-        gave_up_waiting.load(Ordering::Relaxed),
+        counts.assigned_later,
+        counts.gave_up,
         counts.retried,
         counts.timeout,
         counts.error,
@@ -552,7 +617,7 @@ async fn main() -> anyhow::Result<()> {
          stages: {}\nstage_secs: {}\nclients: {}\nrequests: {}\nseed: {}\nrate: {}\nresolve_after_ms: {}\n\
 git_commit: {}\n\
 duration_s: {secs:.3}\n\
-ok: {}\nunassigned: {}\nassigned_later: {}\ngave_up_waiting: {}\nwait_for_resource_ms: {}\nretried: {}\ntimeout: {}\nerror: {}\nlate_plans: {late_plans}\n\
+met: {}\nok: {}\nunassigned: {}\nassigned_later: {}\ngave_up_waiting: {}\nwait_for_resource_ms: {}\nretried: {}\ntimeout: {}\nerror: {}\nlate_plans: {late_plans}\n\
 resolve_sent: {}\nresolve_ok: {}\nresolve_failed: {}\n\
 throughput_ok_per_s: {throughput:.1}\n",
         std::env::args().collect::<Vec<_>>().join(" "),
@@ -589,10 +654,11 @@ throughput_ok_per_s: {throughput:.1}\n",
         args.rate,
         args.resolve_after_ms,
         git_commit(),
+        counts.met,
         counts.ok,
         counts.unassigned,
-        assigned_later.load(Ordering::Relaxed),
-        gave_up_waiting.load(Ordering::Relaxed),
+        counts.assigned_later,
+        counts.gave_up,
         args.wait_for_resource_ms,
         counts.retried,
         counts.timeout,
@@ -614,7 +680,7 @@ fn write_csv(path: &Path, run_id: &str, rx: mpsc::Receiver<Row>) -> std::io::Res
 
     writeln!(
         w,
-        "run_id,timestamp,client_id,request_id,latency_us,executor_node,status,assigned,stage,attempts,no_plan_replies,outcome"
+        "run_id,timestamp,client_id,request_id,latency_us,executor_node,status,assigned,stage,attempts,no_plan_replies,outcome,final,queue_wait_ms"
     )?;
 
     let mut counts = Counts::default();
@@ -644,6 +710,14 @@ fn write_csv(path: &Path, run_id: &str, rx: mpsc::Receiver<Row>) -> std::io::Res
         if row.assigned == Some(false) {
             counts.unassigned += 1;
         }
+        if row.final_outcome.met() {
+            counts.met += 1;
+        }
+        match row.final_outcome {
+            Final::AssignedLater => counts.assigned_later += 1,
+            Final::GaveUp => counts.gave_up += 1,
+            _ => {}
+        }
 
         if row.attempts > 1 {
             counts.retried += 1;
@@ -651,10 +725,11 @@ fn write_csv(path: &Path, run_id: &str, rx: mpsc::Receiver<Row>) -> std::io::Res
 
         let node = row.executor_node.map_or(String::new(), |n| n.to_string());
         let assigned = row.assigned.map_or(String::new(), |a| a.to_string());
+        let wait = row.queue_wait_ms.map_or(String::new(), |ms| ms.to_string());
 
         writeln!(
             w,
-            "{run_id},{},{},{},{},{node},{},{assigned},{},{},{},{}",
+            "{run_id},{},{},{},{},{node},{},{assigned},{},{},{},{},{},{wait}",
             row.timestamp_ms,
             row.client_id,
             row.request_id,
@@ -663,7 +738,8 @@ fn write_csv(path: &Path, run_id: &str, rx: mpsc::Receiver<Row>) -> std::io::Res
             row.stage,
             row.attempts,
             row.no_plan_replies,
-            row.outcome
+            row.outcome,
+            row.final_outcome.as_str()
         )?;
     }
 
