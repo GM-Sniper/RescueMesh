@@ -301,6 +301,13 @@ async fn handle_submit(
         })
         .await
         .map_err(|e| Status::internal(format!("planner failed: {e}")))?;
+        // P1 (#72): while incidents wait in the pending queue, a new request (or a retry) joins
+        // the queue instead of taking a resource that has just come free: the dispatcher gives
+        // it to the oldest waiting incident within a second, so the queue stays oldest first.
+        let mut plan = plan;
+        if !plan.assignments.is_empty() && state.queue_waiting.load(std::sync::atomic::Ordering::SeqCst) {
+            plan.assignments.clear();
+        }
 
         let started = std::time::Instant::now();
         let outcome = state
@@ -765,18 +772,37 @@ mod tests {
     // ---- Step C: Submit runs in its own task (found in the slow-request case).
 
     /// One node whose plans take a while (P2's workload knob), so a caller can give up mid-plan.
+    /// A node whose Submit work always takes over 200 ms: its store waits that long before each
+    /// snapshot. A fixed delay, not a slow planner, so these tests check the same thing in debug
+    /// and release builds (#78: 20 000 planner iterations finish in under 20 ms in release).
     fn slow_service() -> NodeService {
-        let cfg = ClusterConfig::parse(
-            "[[nodes]]
+        let cfg = ClusterConfig::parse("[[nodes]]
 id = 1
 addr = \"127.0.0.1:50051\"
-[planner]
-iterations = 20000
-",
-        )
-        .unwrap();
+").unwrap();
         let peers = Peers::new(&cfg, 1).unwrap();
-        NodeService::new(Arc::new(NodeState::new(1, cfg, peers)))
+        let store = Arc::new(SlowSnapshot(crate::store::InMemoryStore::with_default_resources()));
+        NodeService::new(Arc::new(NodeState::new(1, cfg, peers).with_store(store)))
+    }
+
+    /// An in-memory store whose snapshot takes 200 ms.
+    struct SlowSnapshot(crate::store::InMemoryStore);
+
+    #[async_trait::async_trait]
+    impl common::shared_state::SharedState for SlowSnapshot {
+        async fn snapshot(&self) -> Result<common::domain::Snapshot, common::shared_state::StateUnavailable> {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            self.0.snapshot().await
+        }
+        async fn commit(&self, request_id: &str, incident: common::domain::Incident, plan: common::domain::Plan) -> CommitOutcome {
+            self.0.commit(request_id, incident, plan).await
+        }
+        async fn lookup_request(&self, request_id: &str) -> Result<Option<common::domain::Plan>, common::shared_state::StateUnavailable> {
+            self.0.lookup_request(request_id).await
+        }
+        async fn resolve(&self, request_id: &str, incident_id: common::domain::IncidentId) -> Result<(), common::shared_state::StateUnavailable> {
+            self.0.resolve(request_id, incident_id).await
+        }
     }
 
     /// Waits (up to 10 s) until no Submit is in progress on this node.
