@@ -201,6 +201,8 @@ mod tests {
             urgency: if kind == pb::NoteKind::NeedResource { 9 } else { 0 },
             created_at_ms: 1_000,
             expires_at_ms: 121_000,
+            update: None,   // PENDING_UPDATE only
+            incident_id: 0, // PENDING_UPDATE only
         }
     }
 

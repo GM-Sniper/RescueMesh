@@ -35,6 +35,8 @@ fn note(from: u32, to: u32, kind: pb::NoteKind, resource_id: u64, lease_id: Stri
         urgency,
         created_at_ms: 0, // set by the node that stores it
         expires_at_ms: 0, // set by the node that stores it
+        update: None,   // PENDING_UPDATE only
+        incident_id: 0, // PENDING_UPDATE only
     }
 }
 
