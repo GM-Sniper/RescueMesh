@@ -236,6 +236,82 @@ async fn storage_stopped_queries_and_new_registrations_work_and_the_queue_flushe
     assert!(st.get(10_001).await.unwrap().unwrap().0.suspect.is_some(), "the flag reached the storage");
 }
 
+// ---- notes with the storage stopped (P3) ------------------------------------------------------
+
+// FLAG(P4 Yasmina): P3's test, placed in this file to reuse its helpers. It is the notes half of
+// the storage-stopped test above (Build Plan, P3: "Test delivery with the storage stopped").
+
+fn leave(id: &str, to: ClientId) -> pb::LeaveNoteRequest {
+    pb::LeaveNoteRequest {
+        request_id: format!("ln-{id}"),
+        note: Some(pb::Note {
+            note_id: id.into(),
+            to,
+            from: 10_002,
+            kind: pb::NoteKind::ReturnResource as i32,
+            resource_id: 7,
+            lease_id: format!("L-{id}"),
+            ..Default::default()
+        }),
+    }
+}
+
+fn note_ids(reply: &pb::RegisterReply) -> Vec<String> {
+    let mut ids: Vec<String> = reply.notes.iter().map(|n| n.note_id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+/// Notes do not need the storage (Contract decision 6): with it stopped, LeaveNote, delivery in
+/// the Register reply and AckNotes all work at once from the node's own copy. When the storage
+/// returns the queued writes flush, and a node started from the storage alone delivers only the
+/// note that was not handled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn storage_stopped_notes_are_left_delivered_and_acked_and_the_backup_catches_up() {
+    let fake = FakeS3::start().await;
+    let st = backup(&fake, "notes-down").await;
+    let n = node_with(MemoryFirstStore::unready(Some(st.clone()), Times::default()));
+    n.store.set_ready();
+    n.store.spawn_background(Duration::from_secs(3600));
+
+    fake.set_down(true);
+    let t = Instant::now();
+    for id in ["n1", "n2"] {
+        assert_eq!(n.rules.leave_note(leave(id, 10_001), NOW).await.unwrap(), Outcome::NoteAdded);
+    }
+    let (reply, _) = n.rules.register(reg(10_001, 1, 1, 1), NOW + 1).await.unwrap();
+    assert_eq!(note_ids(&reply), ["n1", "n2"], "delivered from the node's own copy");
+    let ack = pb::AckNotesRequest { request_id: "a-1".into(), client_id: 10_001, note_ids: vec!["n1".into()] };
+    n.rules.ack_notes(&ack).await.unwrap();
+    let (reply, _) = n.rules.register(reg(10_001, 1, 1, 2), NOW + 2).await.unwrap();
+    assert_eq!(note_ids(&reply), ["n2"], "a handled note is not delivered again");
+    assert!(t.elapsed() < Duration::from_millis(200), "no call waited on the storage: {:?}", t.elapsed());
+    tokio::time::sleep(Duration::from_millis(1_500)).await; // a retry round fails meanwhile
+    assert!(st.all_notes().await.is_err(), "the storage is really down");
+    assert!(n.store.pending_backup() >= 2, "the note writes wait in the queue");
+
+    fake.set_down(false);
+    let t = Instant::now();
+    while n.store.pending_backup() > 0 {
+        assert!(t.elapsed() < Duration::from_secs(5), "queue not flushed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    eprintln!("note queue flushed {:?} after the storage returned", t.elapsed());
+    // n1 was acked before its write reached the storage, so the queue kept only the ack, and an
+    // ack for a note the storage never had changes nothing: n1 is never stored, n2 is.
+    let stored: Vec<(String, bool)> =
+        st.all_notes().await.unwrap().into_iter().map(|(_, s)| (s.note.note_id, s.acked)).collect();
+    assert!(stored.contains(&("n2".to_string(), false)), "the unhandled note reached the storage: {stored:?}");
+    assert!(!stored.contains(&("n1".to_string(), false)), "the handled one is not stored as pending: {stored:?}");
+
+    // A node started from the storage alone (as after a restart) delivers only n2.
+    let fresh = node_with(MemoryFirstStore::unready(Some(st.clone()), Times::default()));
+    fresh.store.load_backup(NOW + 3).await.unwrap();
+    fresh.store.set_ready();
+    let (reply, _) = fresh.rules.register(reg(10_001, 1, 1, 3), NOW + 4).await.unwrap();
+    assert_eq!(note_ids(&reply), ["n2"], "the restarted node delivers only the unhandled note");
+}
+
 // ---- a node that missed a zone move -----------------------------------------------------------
 
 /// Node 3 missed the move (epoch 2): the client's next heartbeat (epoch 2) gets UNKNOWN there
