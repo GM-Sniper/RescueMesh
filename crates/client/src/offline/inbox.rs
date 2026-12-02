@@ -201,6 +201,7 @@ mod tests {
             urgency: if kind == pb::NoteKind::NeedResource { 9 } else { 0 },
             created_at_ms: 1_000,
             expires_at_ms: 121_000,
+            ..Default::default()
         }
     }
 
