@@ -18,6 +18,10 @@
 //!   (which is a normal reply, e.g. `REFUSED_BUSY`), so P1's fallback can tell them apart.
 //! * **Subscriptions** cover only the two parties: the owner keeps who subscribed to which
 //!   resource, pushes `Update`s, and drops a subscriber after a few failed pushes in a row.
+//! * **Zone subscriptions** ([`ZoneSubscriptions`]): a peer subscribes to incident updates for
+//!   one or more zones (`SubscribeZones` / `UnsubscribeZones`); `PeerNode::push_incident` sends
+//!   an incident summary to that zone's subscribers as an `INCIDENT_SUMMARY` forward, which
+//!   P6's dissemination passes on under the hop limit. Same drop rule as above.
 //! * **Every call is logged** with its latency, on both sides ([`PeerLog`]): the proof that the
 //!   cloud is off the path is that every row's address is a client listener.
 //! * **Client fault injection** ([`PeerNode::disconnect_for`], `kill`, `rejoin`, `set_delay`),
@@ -39,11 +43,14 @@ mod log;
 mod node;
 mod server;
 mod subscriptions;
+mod zones;
 
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod zone_tests;
 
 pub use caller::{CallResult, PeerCaller, ResourceOutcome, new_message_id};
 pub use dedup::{ReplyCache, WorkFailed};
@@ -52,3 +59,4 @@ pub use handler::{PeerHandler, StandInHandler};
 pub use log::{FLUSH_EVERY, FLUSH_EVERY_ROWS, PeerLog, PeerLogRow};
 pub use node::{PeerConfig, PeerNode};
 pub use subscriptions::{EndpointResolver, PushReport, StaticResolver, Subscriptions};
+pub use zones::{GRID, MyZoneSubscriptions, ZoneKey, ZoneSubscriptions, check_zones, zone_key, zone_of};

@@ -30,7 +30,9 @@ use super::faults::FaultSwitch;
 use super::handler::PeerHandler;
 use super::log::PeerLog;
 use super::server::PeerService;
+use super::caller::{CallResult, new_message_id};
 use super::subscriptions::{EndpointResolver, PushReport, Subscriptions};
+use super::zones::{MyZoneSubscriptions, ZoneKey, ZoneSubscriptions, zone_key, zone_of};
 
 /// Settings of one client's peer side.
 #[derive(Debug, Clone)]
@@ -86,6 +88,10 @@ pub struct PeerNode {
     log: Arc<PeerLog>,
     caller: Arc<PeerCaller>,
     subs: Mutex<Arc<Subscriptions>>,
+    /// Who subscribed here to which zones (receiver side).
+    zone_subs: Mutex<Arc<ZoneSubscriptions>>,
+    /// Where this client subscribed, for which zones (subscriber side).
+    my_zones: MyZoneSubscriptions,
     running: tokio::sync::Mutex<Option<Running>>,
 }
 
@@ -104,6 +110,7 @@ impl PeerNode {
         let faults = Arc::new(FaultSwitch::new());
         let caller = Arc::new(PeerCaller::new(cfg.client_id, cfg.contact_timeout, faults.clone(), log.clone()));
         let subs = Arc::new(Subscriptions::new(cfg.max_failed_pushes));
+        let zone_subs = Arc::new(ZoneSubscriptions::new(cfg.max_failed_pushes));
         let node = Arc::new(PeerNode {
             cfg,
             bound,
@@ -114,6 +121,8 @@ impl PeerNode {
             log,
             caller,
             subs: Mutex::new(subs),
+            zone_subs: Mutex::new(zone_subs),
+            my_zones: MyZoneSubscriptions::new(),
             running: tokio::sync::Mutex::new(None),
         });
         node.serve(listener).await;
@@ -160,6 +169,118 @@ impl PeerNode {
         subs.push(&self.caller, &self.resolver, resource_id, lease_id, version, state).await
     }
 
+    // ---- Zone subscriptions (Contract, "Zone subscriptions and incident updates") -----
+
+    /// Receiver side: who subscribed here to which zones.
+    pub fn zone_subscriptions(&self) -> Arc<ZoneSubscriptions> {
+        self.zone_subs.lock().unwrap().clone()
+    }
+
+    /// Subscriber side: the zones this client is subscribed to, and at whom.
+    pub fn my_zone_subscriptions(&self) -> &MyZoneSubscriptions {
+        &self.my_zones
+    }
+
+    /// Incident owner (P6's dissemination calls this when an incident is created or changes):
+    /// send the summary to this zone's subscribers as one `INCIDENT_SUMMARY` forward, the same
+    /// message_id to all, so receivers that also get it from a neighbour see a duplicate.
+    /// `hops_left` is P6's hop limit (default 3). A subscriber is dropped after
+    /// `max_failed_pushes` failed pushes in a row; a push that gets through resets its count.
+    pub async fn push_incident(&self, zone: &pb::Zone, payload: Vec<u8>, hops_left: u32) -> PushReport {
+        let key = zone_key(zone);
+        let table = self.zone_subscriptions();
+        if self.faults.is_disconnected() {
+            return PushReport::default(); // offline owner: nothing leaves, nobody is blamed
+        }
+        let msg = pb::ForwardMessage {
+            message_id: new_message_id(),
+            origin: self.cfg.client_id,
+            kind: pb::ForwardKind::IncidentSummary as i32,
+            zone_scope: Some(pb::Zone { x: zone.x, y: zone.y }),
+            payload,
+            hops_left,
+            created_at_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+        };
+        let mut tasks = tokio::task::JoinSet::new();
+        for client in table.subscribers(key) {
+            let (caller, resolver, msg) = (self.caller.clone(), self.resolver.clone(), msg.clone());
+            tasks.spawn(async move {
+                let ok = match resolver.endpoint_of(client).await {
+                    Some(endpoint) => matches!(caller.forward(&endpoint, client, msg).await, CallResult::Replied(_)),
+                    None => false, // no known endpoint counts as a failed push
+                };
+                (client, ok)
+            });
+        }
+        let mut report = PushReport::default();
+        while let Some(done) = tasks.join_next().await {
+            let (client, ok) = done.expect("push task does not panic");
+            if ok {
+                report.delivered.push(client);
+            } else {
+                report.failed.push(client);
+            }
+        }
+        report.delivered.sort_unstable();
+        report.failed.sort_unstable();
+        report.dropped = table.record(key, &report.delivered, &report.failed);
+        report
+    }
+
+    /// Subscriber side: subscribe to `zones` at each target, a client registered in them
+    /// (P1's zone Query gives the targets: client ID and endpoint). Returns the targets that
+    /// answered; only those are remembered. A silent target can be retried with a new call.
+    pub async fn subscribe_to_zones(&self, zones: &[pb::Zone], targets: &[(u32, String)]) -> Vec<u32> {
+        let keys: Vec<ZoneKey> = zones.iter().map(zone_key).collect();
+        let mut ok = Vec::new();
+        for (peer, endpoint) in targets {
+            let req = pb::SubscribeZonesRequest {
+                message_id: new_message_id(),
+                subscriber: self.cfg.client_id,
+                zones: zones.to_vec(),
+            };
+            if let CallResult::Replied(_) = self.caller.subscribe_zones(endpoint, *peer, req).await {
+                self.my_zones.record(&keys, *peer, endpoint);
+                ok.push(*peer);
+            }
+        }
+        ok
+    }
+
+    /// Subscriber side: unsubscribe from `zones` wherever this client subscribed to them.
+    /// Forgets them locally even if a peer does not answer: that peer drops this client
+    /// after its failed pushes anyway.
+    pub async fn unsubscribe_from_zones(&self, zones: &[pb::Zone]) {
+        let keys: Vec<ZoneKey> = zones.iter().map(zone_key).collect();
+        for (peer, (endpoint, peer_zones)) in self.my_zones.take(&keys) {
+            let req = pb::UnsubscribeZonesRequest {
+                message_id: new_message_id(),
+                subscriber: self.cfg.client_id,
+                zones: peer_zones.into_iter().map(zone_of).collect(),
+            };
+            let _ = self.caller.unsubscribe_zones(&endpoint, peer, req).await;
+        }
+    }
+
+    /// Unsubscribe from every zone (call when deregistering: a subscription lasts as long as
+    /// the subscriber's registration).
+    pub async fn unsubscribe_from_all_zones(&self) {
+        let all: Vec<pb::Zone> = self.my_zones.zones().into_iter().map(zone_of).collect();
+        if !all.is_empty() {
+            self.unsubscribe_from_zones(&all).await;
+        }
+    }
+
+    /// The client changed zone: drop the old zones' subscriptions, subscribe to the new ones at
+    /// `new_targets` (from a zone Query). Returns the targets that answered.
+    pub async fn move_zone_subscriptions(&self, old: &[pb::Zone], new: &[pb::Zone], new_targets: &[(u32, String)]) -> Vec<u32> {
+        self.unsubscribe_from_zones(old).await;
+        self.subscribe_to_zones(new, new_targets).await
+    }
+
     // ---- Fault injection ------------------------------------------------------------
 
     pub fn disconnect_for(&self, d: Duration) {
@@ -198,6 +319,8 @@ impl PeerNode {
             }
         }
         *self.subs.lock().unwrap() = Arc::new(Subscriptions::new(self.cfg.max_failed_pushes));
+        *self.zone_subs.lock().unwrap() = Arc::new(ZoneSubscriptions::new(self.cfg.max_failed_pushes));
+        self.my_zones.clear();
     }
 
     /// Start again after `kill`, on the same endpoint, with empty peer state. The caller then
@@ -223,12 +346,15 @@ impl PeerNode {
             faults: self.faults.clone(),
             log: self.log.clone(),
             subs: self.subscriptions(),
+            zone_subs: self.zone_subscriptions(),
             resource_replies: ReplyCache::new(memory),
             renew_replies: ReplyCache::new(memory),
             release_replies: ReplyCache::new(memory),
             subscribe_replies: ReplyCache::new(memory),
             update_replies: ReplyCache::new(memory),
             forward_replies: ReplyCache::new(memory),
+            subscribe_zones_replies: ReplyCache::new(memory),
+            unsubscribe_zones_replies: ReplyCache::new(memory),
         };
         let (stop, stopped) = oneshot::channel::<()>();
         let incoming = TcpIncoming::from(listener).with_nodelay(Some(true));
