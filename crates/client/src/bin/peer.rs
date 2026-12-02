@@ -35,7 +35,8 @@ use std::time::{Duration, Instant};
 
 use client::acquire::{Acquired, Answer, Attempt, Need, acquire};
 use client::offline::{
-    LeaseChecker, NotUsable, Offline, OfflineSettings, OwnerInbox, OwnerView, ReconnectReport, return_note,
+    LeaseChecker, NotUsable, Offline, OfflineCsv, OfflineSettings, OwnerInbox, OwnerView, ReconnectReport,
+    return_note,
 };
 use client::owner::TempOwner;
 use client::peer::{CallResult, PeerConfig, PeerHandler, PeerLog, PeerNode, new_message_id};
@@ -72,6 +73,9 @@ async fn main() -> Result<(), Error> {
     // P3's offline behaviour: what notes mean, held leases, offline log, reconnect check.
     let offline = Arc::new(Offline::new(me, OfflineSettings::default(), faults.clone(), Arc::new(Inbox(owner.clone()))));
     let _ = handler.offline.set(offline.clone());
+    // P3's offline CSV (actions taken while disconnected, notes, the reconnect check's verdicts
+    // with their labels), next to the peer-call log; before the first Register, so its notes count.
+    offline.set_csv(Arc::new(OfflineCsv::open(format!("{log_dir}/offline-{me}.csv"), &run_id)?));
 
     // P1's presence: the directory on the three nodes.
     let nodes: Vec<(u32, &str)> = cluster.nodes.iter().map(|n| (n.id, n.addr.as_str())).collect();
