@@ -47,7 +47,7 @@ Status values: not started, in progress, done (merged), shown in the lab.
 |---|---|---|---|
 | Replicated discovery / presence service | P4 (directory), P1 (registration from the middleware) | 3.1, 3.2 | in progress |
 | Direct P2P communication after discovery | P5 (transport), P1 (contacting owners) | 3.3, 3.2 | in progress |
-| Incident / resource dissemination with duplicate suppression and bounded forwarding | P6 | 3.6 | in progress (module and tests done; not wired to the transport yet) |
+| Incident / resource dissemination with duplicate suppression and bounded forwarding | P6 | 3.6 | in progress (rules and P5-transport wiring done, tested over real listeners; zone subscriptions wait for P5's SubscribeZones) |
 | Client disconnection / reconnection, and a documented best-effort offline policy | P3 (notes, local log, policy page), P1 (auto-register), P5 (disconnect and rejoin) | 3.5 | not started |
 | Lease / reservation handling, conflict detection and reconciliation | P2 (leases, STALE), P3 (reconnect check) | 3.4, 3.5 | not started |
 | Integration with the Phase 1 cloud, end to end | P1 (lead), P4 (storage), everyone | 2, 4 | not started |

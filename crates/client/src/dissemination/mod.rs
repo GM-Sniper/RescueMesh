@@ -11,17 +11,18 @@
 //!   forwards with 1, the next with 0, and a client that receives 0 stops ("forward only while
 //!   > 0, minus 1 per hop", proto v4).
 //!
-//! What this file does NOT do (on purpose, so it can be tested on its own):
-//! - sending: the caller sends the returned message to the returned peers through P5's peer
-//!   transport (the `Forward` call), and answers `ForwardAck` either way;
-//! - choosing candidates: the caller passes the peers it may forward to. For the default
-//!   "incident summaries to the affected zone", that is the clients of `zone_scope` from the
-//!   middleware's Query (P1);
-//! - writing files: `DisseminationRow` is one log row; the caller writes it (see
-//!   docs/p6-phase2-log-format.md).
+//! This file holds the rules only, with no network, so they can be tested on their own.
+//! `service.rs` plugs them into P5's peer transport: sending, the candidates from a
+//! [`PeerSource`], and the `dissemination-<pc>.csv` log (docs/p6-phase2-log-format.md).
 //!
 //! Time is passed in as `now_ms` (this client's own clock), so the tests need no waiting and
 //! no clock is compared between machines.
+
+mod service;
+#[cfg(test)]
+mod network_tests;
+
+pub use service::{Dissemination, DisseminationLog, Peer, PeerSource, StaticPeers, WithDissemination};
 
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};

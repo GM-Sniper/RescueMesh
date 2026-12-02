@@ -105,7 +105,7 @@ Used for **reconciliation delay**: from `reconnected` to the client's last `kept
 | Discovery latency | `cloud-calls` (`Query`, `Register`) | P1 |
 | Convergence time | `convergence` (directory); `dissemination` (messages) | P6 |
 | Peer latency | `peer-calls` (`out` rows) | P5 |
-| Duplicate rate | `dissemination` (also `peer-calls.repeat` for `Forward`) | P6 |
+| Duplicate rate | `peer-calls` (`Forward` rows, `repeat`), plus `dissemination` `duplicate` rows | P5, P6 |
 | Forwarding overhead | `dissemination` | P6 |
 | Reconciliation delay | `offline` (`reconnected` to the decisions) | P3 |
 | Number of conflicts | `leases` (`STALE`, `IN_RECONCILIATION`) | P2 |
@@ -116,4 +116,4 @@ Used for **reconciliation delay**: from `reconnected` to the client's last `kept
    - `INCIDENT_SUMMARY`: `{"incident_id":7,"category":"FIRE","severity":8,"zone":{"x":2,"y":3}}`
    - `ACKNOWLEDGEMENT`: `{"ack_of":"<message_id>"}`
 2. **Reconciliation delay**: P3 and P2, is "from `reconnected` to the decision" the right start and end?
-3. **Duplicates of `Forward`**: P5's handler already returns the stored reply for a repeated `message_id`. If it does that before calling my handler, the duplicate is counted in `peer-calls.repeat`, not in `dissemination`. Either is fine; we only need to know which one to read.
+3. ~~Duplicates of `Forward`~~ **Settled (Dec 2):** P5's transport answers a repeated `message_id` from its reply cache before the handler runs, so the **duplicate rate is read from `peer-calls`** (`call = Forward`, `repeat = 1`). `dissemination` rows marked `duplicate` only appear when a copy arrives after the transport's reply memory has expired.
