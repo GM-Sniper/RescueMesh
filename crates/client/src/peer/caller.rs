@@ -129,6 +129,20 @@ impl PeerCaller {
             .await
     }
 
+    /// Subscribe to incident updates for these zones at the client at `endpoint` (one that is
+    /// registered in them, found by a zone Query).
+    pub async fn subscribe_zones(&self, endpoint: &str, peer: u32, req: pb::SubscribeZonesRequest) -> CallResult<pb::SubscribeZonesReply> {
+        let id = req.message_id.clone();
+        self.call(endpoint, peer, "SubscribeZones", &id, |mut c| async move { c.subscribe_zones(req).await }, |_| "OK".into())
+            .await
+    }
+
+    pub async fn unsubscribe_zones(&self, endpoint: &str, peer: u32, req: pb::UnsubscribeZonesRequest) -> CallResult<pb::UnsubscribeZonesReply> {
+        let id = req.message_id.clone();
+        self.call(endpoint, peer, "UnsubscribeZones", &id, |mut c| async move { c.unsubscribe_zones(req).await }, |_| "OK".into())
+            .await
+    }
+
     pub async fn push_update(&self, endpoint: &str, subscriber: u32, update: pb::Update) -> CallResult<pb::UpdateAck> {
         let id = update.message_id.clone();
         self.call(endpoint, subscriber, "PushUpdate", &id, |mut c| async move { c.push_update(update).await }, |_| "OK".into())
