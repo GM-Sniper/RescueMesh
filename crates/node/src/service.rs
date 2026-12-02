@@ -772,6 +772,42 @@ mod tests {
     // ---- Step C: Submit runs in its own task (found in the slow-request case).
 
     /// One node whose plans take a while (P2's workload knob), so a caller can give up mid-plan.
+    /// #72 (review of #82): while incidents wait in the queue, a new Submit joins it even though
+    /// a resource is free, and the next dispatcher round gives that resource to the oldest.
+    #[tokio::test]
+    async fn while_incidents_wait_a_new_submit_joins_the_queue_and_the_oldest_is_served_first() {
+        use std::sync::atomic::Ordering;
+        let cfg = ClusterConfig::parse("[[nodes]]
+id = 1
+addr = \"127.0.0.1:50051\"
+").unwrap();
+        let peers = Peers::new(&cfg, 1).unwrap();
+        let resources = common::generators::generate_snapshot(42, 0, 1).resources; // one resource
+        let store = Arc::new(crate::store::InMemoryStore::new(resources));
+        let svc = NodeService::new(Arc::new(NodeState::new(1, cfg, peers).with_store(store.clone())));
+        let assigned = |reply: &SubmitReply| reply.plan.as_ref().is_some_and(|p| !p.assignments.is_empty());
+
+        let holder = svc.submit(submit_req("holder", 1)).await.unwrap().into_inner();
+        assert!(assigned(&holder), "the only resource is taken");
+        let old = svc.submit(submit_req("old", 2)).await.unwrap().into_inner();
+        assert!(!assigned(&old), "nothing free: queued");
+        crate::dispatch::run_once(&svc.state, 0).await.unwrap();
+        assert!(svc.state.queue_waiting.load(Ordering::SeqCst));
+
+        // The resource comes free; a new request arrives before the next round.
+        store.resolve("res-holder", generate_incident(1).id).await.unwrap();
+        let new = svc.submit(submit_req("new", 3)).await.unwrap().into_inner();
+        assert!(!assigned(&new), "joins the queue instead of taking the freed resource");
+        let queued: Vec<String> = store.pending(10).await.unwrap().into_iter().map(|e| e.request_id).collect();
+        assert_eq!(queued, vec!["old".to_string(), "new".to_string()], "oldest first");
+
+        // The next round: the oldest gets it; the new one waits its turn.
+        assert_eq!(crate::dispatch::run_once(&svc.state, 0).await.unwrap().assigned, 1);
+        assert!(store.lookup_request("old").await.unwrap().is_some());
+        assert!(store.lookup_request("new").await.unwrap().is_none());
+        assert!(svc.state.queue_waiting.load(Ordering::SeqCst), "the new one still waits");
+    }
+
     /// A node whose Submit work always takes over 200 ms: its store waits that long before each
     /// snapshot. A fixed delay, not a slow planner, so these tests check the same thing in debug
     /// and release builds (#78: 20 000 planner iterations finish in under 20 ms in release).
