@@ -334,3 +334,101 @@ async fn dead_client_disappears_from_all_three_within_one_lease_without_ping_pon
     // And no node took an expired item.
     assert_eq!(a.store.apply(vec![SyncItem::Entry { reg: pb::Registration { client_id: 10_001, epoch: 1, ..Default::default() }, remaining_ms: 0 }], last), 0);
 }
+
+// ---- notes acked while the storage is down (P4, pre-lab) ---------------------------------------
+
+fn p4_note(id: &str, to: ClientId) -> pb::LeaveNoteRequest {
+    pb::LeaveNoteRequest {
+        request_id: format!("p4-ln-{id}"),
+        note: Some(pb::Note {
+            note_id: id.into(),
+            to,
+            from: 10_002,
+            kind: pb::NoteKind::ReturnResource as i32,
+            resource_id: 7,
+            lease_id: format!("L-{id}"),
+            ..Default::default()
+        }),
+    }
+}
+
+fn p4_delivered(reply: &pb::RegisterReply) -> Vec<String> {
+    let mut ids: Vec<String> = reply.notes.iter().map(|n| n.note_id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+async fn p4_flush(n: &Node) {
+    let t = Instant::now();
+    while n.store.pending_backup() > 0 {
+        assert!(t.elapsed() < Duration::from_secs(5), "queue not flushed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A node started from the storage alone, as after a restart.
+async fn p4_restarted(st: &Arc<S3DirectoryStore>, now: u64) -> Node {
+    let fresh = node_with(MemoryFirstStore::unready(Some(st.clone()), Times::default()));
+    fresh.store.load_backup(now).await.unwrap();
+    fresh.store.set_ready();
+    fresh
+}
+
+/// A note stored before the outage and acked while the storage is down: the queued ack reaches
+/// the storage when it returns, so a restarted node does not deliver the note again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_note_acked_while_the_storage_is_down_stays_acked_after_a_restart() {
+    let fake = FakeS3::start().await;
+    let st = backup(&fake, "ack-down").await;
+    let n = node_with(MemoryFirstStore::unready(Some(st.clone()), Times::default()));
+    n.store.set_ready();
+    n.store.spawn_background(Duration::from_secs(3600));
+    assert_eq!(n.rules.leave_note(p4_note("n1", 10_001), NOW).await.unwrap(), Outcome::NoteAdded);
+    p4_flush(&n).await; // n1 is in the storage, not acked
+
+    fake.set_down(true);
+    let (reply, _) = n.rules.register(reg(10_001, 1, 1, 1), NOW + 1).await.unwrap();
+    assert_eq!(p4_delivered(&reply), ["n1"]);
+    let ack = pb::AckNotesRequest { request_id: "p4-a1".into(), client_id: 10_001, note_ids: vec!["n1".into()] };
+    n.rules.ack_notes(&ack).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1_500)).await; // a retry round fails meanwhile
+    assert!(n.store.pending_backup() >= 1, "the ack waits in the queue");
+
+    fake.set_down(false);
+    p4_flush(&n).await;
+    let fresh = p4_restarted(&st, NOW + 2).await;
+    let (reply, _) = fresh.rules.register(reg(10_001, 1, 1, 2), NOW + 3).await.unwrap();
+    assert!(p4_delivered(&reply).is_empty(), "the acked note came back after the restart");
+}
+
+/// A note left AND acked while the storage is down: the queue holds one op for it. The storage
+/// must still learn that the note was handled (an acked record), or a restarted node takes a
+/// late LeaveNote retry with the same note_id as new and delivers it a second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_note_left_and_acked_while_the_storage_is_down_is_not_delivered_again_after_a_restart() {
+    let fake = FakeS3::start().await;
+    let st = backup(&fake, "add-ack-down").await;
+    let n = node_with(MemoryFirstStore::unready(Some(st.clone()), Times::default()));
+    n.store.set_ready();
+    n.store.spawn_background(Duration::from_secs(3600));
+
+    fake.set_down(true);
+    assert_eq!(n.rules.leave_note(p4_note("n1", 10_001), NOW).await.unwrap(), Outcome::NoteAdded);
+    let (reply, _) = n.rules.register(reg(10_001, 1, 1, 1), NOW + 1).await.unwrap();
+    assert_eq!(p4_delivered(&reply), ["n1"]);
+    let ack = pb::AckNotesRequest { request_id: "p4-a2".into(), client_id: 10_001, note_ids: vec!["n1".into()] };
+    n.rules.ack_notes(&ack).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+
+    fake.set_down(false);
+    p4_flush(&n).await;
+    let stored: Vec<(String, bool)> =
+        st.all_notes().await.unwrap().into_iter().map(|(_, s)| (s.note.note_id, s.acked)).collect();
+    assert_eq!(stored, [("n1".to_string(), true)], "the storage holds n1 as handled");
+
+    let fresh = p4_restarted(&st, NOW + 2).await;
+    let late = fresh.rules.leave_note(p4_note("n1", 10_001), NOW + 3).await.unwrap();
+    assert_eq!(late, Outcome::NoteDuplicate, "a late LeaveNote retry is a duplicate");
+    let (reply, _) = fresh.rules.register(reg(10_001, 1, 1, 2), NOW + 4).await.unwrap();
+    assert!(p4_delivered(&reply).is_empty(), "n1 delivered a second time after the restart");
+}
