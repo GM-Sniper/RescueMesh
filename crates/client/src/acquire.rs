@@ -1,0 +1,481 @@
+//! Getting a resource from another client (P1, Phase 2): candidate order.
+//!
+//! 1. `find_candidates`: ask the directory who offers the resource type (a Query, all three
+//!    nodes, first answer), and rank the offers.
+//! 2. `try_candidates`: ask the owners directly, peer to peer, one at a time, best first, and act
+//!    on each answer:
+//!
+//! | Owner's answer | What happens |
+//! |---|---|
+//! | Granted | subscribe to that owner for this resource (so it can push EXPIRED / REVOKED), then done: the lease is returned |
+//! | Busy | next candidate (how long it is busy is kept, so the caller can try again later) |
+//! | Unknown resource | next candidate (the directory's offer was out of date) |
+//! | Silent (contact timeout) | ReportSuspect and a NEED_RESOURCE note to that owner, both in the background; its other offers are skipped; next candidate |
+//! | This client is disconnected | stop: nothing can be sent (offline work is P3's local log) |
+//! | Failed (the call itself was rejected) | next candidate |
+//!
+//! One at a time, so the client never ends up holding leases it does not need. The worst case
+//! is one contact timeout (1 s) per silent owner; ranking suspects last keeps that rare.
+//!
+//! Ranking (until meeting point 3.1 decides whether the cloud's planner ranks owners instead):
+//! offers marked available first (the flag is only a hint from the owner's last registration,
+//! meeting point 4.16), then owners nobody reported silent, then the nearest offer to the
+//! incident (grid distance), then client_id and resource_id, so the same directory always gives
+//! the same order and a run can be repeated. Finding and trying are separate, so a ranked list
+//! from somewhere else (the planner) can be tried the same way.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use common::ClientId;
+use common::conversions::zone_from_pb;
+use common::domain::Zone;
+use common::pb;
+use uuid::Uuid;
+
+use crate::peer::{CallResult, PeerCaller, ResourceOutcome, new_message_id};
+use crate::presence::{Presence, PresenceError};
+
+/// What the client needs.
+#[derive(Debug, Clone)]
+pub struct Need {
+    pub resource_type: pb::ResourceType,
+    pub quantity: u32,
+    /// 1..10, the incident's severity scale; the owner grants the most urgent request.
+    pub urgency: u32,
+    /// How long the client wants the resource.
+    pub duration_ms: u64,
+    /// Where the incident is: nearer offers are tried first.
+    pub zone: Zone,
+    pub incident_id: Option<u64>,
+}
+
+/// One offer to try.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    pub owner: ClientId,
+    /// The owner's peer listener, from its registration.
+    pub endpoint: String,
+    pub offer: pb::Offer,
+    /// Someone reported the owner silent (its registration's suspect label).
+    pub suspect: bool,
+    /// Grid distance from the offer's zone to the incident.
+    pub distance: u32,
+}
+
+/// What one owner answered.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    Granted,
+    Busy { busy_for_ms: u64 },
+    UnknownResource,
+    Silent,
+    Failed(String),
+}
+
+/// One owner tried.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attempt {
+    pub owner: ClientId,
+    pub resource_id: u64,
+    pub answer: Answer,
+}
+
+/// How getting a resource ended. Every variant lists the owners tried, in order.
+#[derive(Debug, Clone)]
+pub enum Acquired {
+    Granted {
+        candidate: Candidate,
+        lease: pb::Lease,
+        /// The owner accepted our Subscribe for this resource, so it will push RENEWED /
+        /// EXPIRED / REVOKED updates. false = it did not answer (the lease logic should not
+        /// count on updates and rely on its own lease timer).
+        subscribed: bool,
+        tried: Vec<Attempt>,
+    },
+    /// Every candidate refused or was silent (or there were none).
+    NoneAvailable { tried: Vec<Attempt> },
+    /// This client is disconnected: nothing more could be sent.
+    Offline { tried: Vec<Attempt> },
+    /// The directory could not be asked (no node answered, or it refused the query).
+    NoDirectory(String),
+}
+
+/// Finds and ranks the candidates for `need`, then tries them (see the module comment).
+pub async fn acquire(presence: &Arc<Presence>, caller: &PeerCaller, need: &Need) -> Acquired {
+    match find_candidates(presence, need).await {
+        Ok(candidates) => try_candidates(presence, caller, need, &candidates).await,
+        Err(PresenceError::Disconnected) => Acquired::Offline { tried: Vec::new() },
+        Err(e) => Acquired::NoDirectory(e.to_string()),
+    }
+}
+
+/// Every offer of `need.resource_type` with enough units, from other clients, ranked.
+pub async fn find_candidates(presence: &Presence, need: &Need) -> Result<Vec<Candidate>, PresenceError> {
+    let query = pb::QueryRequest { capability: need.resource_type as i32, ..Default::default() };
+    let found = presence.query(query).await?;
+    let me = presence.client_id();
+    let mut candidates = Vec::new();
+    for reg in found.registrations.into_iter().filter(|r| r.client_id != me) {
+        for offer in &reg.offers {
+            if offer.resource_type != need.resource_type as i32 || offer.quantity < need.quantity {
+                continue;
+            }
+            // An offer without a valid zone is tried last among equals.
+            let distance = offer
+                .location
+                .and_then(|z| zone_from_pb(z).ok())
+                .map_or(u32::MAX, |z| z.distance(&need.zone));
+            candidates.push(Candidate {
+                owner: reg.client_id,
+                endpoint: reg.endpoint.clone(),
+                offer: offer.clone(),
+                suspect: reg.suspect.is_some(),
+                distance,
+            });
+        }
+    }
+    rank(&mut candidates);
+    Ok(candidates)
+}
+
+/// Available first, then not suspected, then nearest, then client_id and resource_id.
+pub fn rank(candidates: &mut [Candidate]) {
+    candidates.sort_by_key(|c| (!c.offer.available, c.suspect, c.distance, c.owner, c.offer.resource_id));
+}
+
+/// Asks the candidates one at a time, in the given order, until one grants.
+pub async fn try_candidates(presence: &Arc<Presence>, caller: &PeerCaller, need: &Need, candidates: &[Candidate]) -> Acquired {
+    let mut tried = Vec::new();
+    // Silence is about the owner (its machine is unreachable), not one resource: once an owner
+    // was silent, its other offers are skipped, so it costs one timeout, one report and one
+    // note. Busy or unknown is about one resource only, so those owners' other offers are tried.
+    let mut silent_owners: HashSet<ClientId> = HashSet::new();
+    for c in candidates {
+        if silent_owners.contains(&c.owner) {
+            continue;
+        }
+        let request = pb::ResourceRequest {
+            message_id: new_message_id(),
+            from: presence.client_id(),
+            resource_id: c.offer.resource_id,
+            quantity: need.quantity,
+            urgency: need.urgency,
+            duration_ms: need.duration_ms,
+            created_at_ms: now_ms(),
+            incident_id: need.incident_id,
+        };
+        let answer = match caller.request_resource(&c.endpoint, c.owner, request).await {
+            ResourceOutcome::Granted(lease) => {
+                tried.push(Attempt { owner: c.owner, resource_id: c.offer.resource_id, answer: Answer::Granted });
+                // Granting does not subscribe the borrower (P5's transport), and without a
+                // subscription the owner cannot tell us about EXPIRED / REVOKED: subscribe now,
+                // from the moment the lease starts, so no update is missed. The owner has just
+                // answered, so this normally takes milliseconds (at most the contact timeout).
+                let subscribe = pb::SubscribeRequest {
+                    message_id: new_message_id(),
+                    resource_id: c.offer.resource_id,
+                    from: presence.client_id(),
+                };
+                let subscribed = matches!(caller.subscribe(&c.endpoint, c.owner, subscribe).await, CallResult::Replied(_));
+                return Acquired::Granted { candidate: c.clone(), lease, subscribed, tried };
+            }
+            ResourceOutcome::Disconnected => return Acquired::Offline { tried },
+            ResourceOutcome::RefusedBusy { busy_for_ms } => Answer::Busy { busy_for_ms },
+            ResourceOutcome::RefusedUnknown => Answer::UnknownResource,
+            ResourceOutcome::Failed(status) => Answer::Failed(format!("{:?}: {}", status.code(), status.message())),
+            ResourceOutcome::Silent => {
+                // The Contract's rule: report it and leave it a note right away, then move on.
+                // Note: this may be revisited. The owner is told about the need even if another
+                // owner grants a moment later; the note expires after 2 minutes, and the owner
+                // decides what (if anything) to do with it.
+                presence.report_suspect(c.owner);
+                presence.leave_note(pb::Note {
+                    note_id: Uuid::new_v4().to_string(),
+                    to: c.owner,
+                    from: presence.client_id(),
+                    kind: pb::NoteKind::NeedResource as i32,
+                    resource_id: c.offer.resource_id,
+                    lease_id: String::new(),
+                    urgency: need.urgency,
+                    created_at_ms: 0, // set by the node
+                    expires_at_ms: 0, // set by the node
+                    ..Default::default()
+                });
+                silent_owners.insert(c.owner);
+                Answer::Silent
+            }
+        };
+        tried.push(Attempt { owner: c.owner, resource_id: c.offer.resource_id, answer });
+    }
+    Acquired::NoneAvailable { tried }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::peer::{PeerConfig, PeerHandler, PeerLog, PeerNode, StaticResolver};
+    use crate::presence::StandInNoteHandler;
+    use crate::presence::tests::{FakeState, Mode, start_with};
+
+    const ME: ClientId = 10_001; // the requester (the fake directory's client identity)
+
+    /// How a test owner answers RequestResource.
+    #[derive(Clone, Copy)]
+    enum Reply {
+        Grant,
+        Busy,
+        Unknown,
+    }
+
+    struct Owner(Reply);
+
+    #[tonic::async_trait]
+    impl PeerHandler for Owner {
+        async fn request_resource(&self, req: pb::ResourceRequest) -> pb::ResourceReply {
+            let status = match self.0 {
+                Reply::Grant => pb::ResourceStatus::Granted,
+                Reply::Busy => pb::ResourceStatus::RefusedBusy,
+                Reply::Unknown => pb::ResourceStatus::RefusedUnknown,
+            };
+            let lease = matches!(self.0, Reply::Grant).then(|| pb::Lease {
+                lease_id: format!("lease-{}", req.resource_id),
+                resource_id: req.resource_id,
+                version: 1,
+                duration_ms: req.duration_ms,
+            });
+            let busy_for_ms = if matches!(self.0, Reply::Busy) { 5_000 } else { 0 };
+            pb::ResourceReply { status: status as i32, lease, busy_for_ms }
+        }
+        async fn renew(&self, _: pb::RenewRequest) -> pb::RenewReply {
+            pb::RenewReply::default()
+        }
+        async fn release(&self, _: pb::ReleaseRequest) -> pb::ReleaseReply {
+            pb::ReleaseReply::default()
+        }
+        async fn on_update(&self, _: pb::Update) {}
+        async fn forward(&self, _: pb::ForwardMessage) {}
+    }
+
+    /// A peer on localhost with a short contact timeout.
+    async fn peer(id: ClientId, reply: Reply) -> Arc<PeerNode> {
+        let listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let mut cfg = PeerConfig::new(id, listen);
+        cfg.contact_timeout = Duration::from_millis(200);
+        PeerNode::start(cfg, Arc::new(Owner(reply)), Arc::new(StaticResolver::new()), Arc::new(PeerLog::in_memory()))
+            .await
+            .unwrap()
+    }
+
+    fn offer(owner: ClientId, resource_id: u64, t: pb::ResourceType, available: bool, x: u32, y: u32) -> pb::Offer {
+        pb::Offer {
+            resource_id,
+            owner,
+            resource_type: t as i32,
+            quantity: 1,
+            available,
+            location: Some(pb::Zone { x, y }),
+            lease_ms: 10_000,
+        }
+    }
+
+    fn registration(owner: ClientId, endpoint: &str, offers: Vec<pb::Offer>, suspect: bool) -> pb::Registration {
+        pb::Registration {
+            client_id: owner,
+            endpoint: endpoint.into(),
+            offers,
+            expires_at_ms: u64::MAX,
+            suspect: suspect.then(|| pb::Suspect { reporter: 10_099, ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    fn need() -> Need {
+        Need {
+            resource_type: pb::ResourceType::Ambulance,
+            quantity: 1,
+            urgency: 8,
+            duration_ms: 30_000,
+            zone: Zone::new(2, 2),
+            incident_id: Some(42),
+        }
+    }
+
+    /// A fake directory listing `regs`, a Presence over it, and the requester's peer side,
+    /// sharing one fault switch (a disconnect cuts both, as in a real client).
+    async fn requester(regs: Vec<pb::Registration>) -> (Arc<Presence>, Arc<PeerNode>, Arc<FakeState>) {
+        let me = peer(ME, Reply::Unknown).await;
+        let dir = Arc::new(FakeState::new(Mode::Ok).registrations(regs));
+        let presence = start_with(&[dir.clone()], Arc::new(StandInNoteHandler), me.faults().clone()).await;
+        (presence, me, dir)
+    }
+
+    fn answers(tried: &[Attempt]) -> Vec<(ClientId, Answer)> {
+        tried.iter().map(|a| (a.owner, a.answer.clone())).collect()
+    }
+
+    #[test]
+    fn ranking_is_available_then_healthy_then_near_then_by_id() {
+        let c = |owner: ClientId, available, suspect, distance| Candidate {
+            owner,
+            endpoint: String::new(),
+            offer: offer(owner, owner as u64, pb::ResourceType::Ambulance, available, 0, 0),
+            suspect,
+            distance,
+        };
+        let mut list = vec![
+            c(10_006, false, false, 0), // not available: last, however near
+            c(10_005, true, true, 0),   // suspect: after every healthy one
+            c(10_004, true, false, 3),
+            c(10_003, true, false, 1),
+            c(10_002, true, false, 1), // same distance as 10_003: lower id first
+        ];
+        rank(&mut list);
+        let order: Vec<ClientId> = list.iter().map(|c| c.owner).collect();
+        assert_eq!(order, vec![10_002, 10_003, 10_004, 10_005, 10_006]);
+    }
+
+    #[tokio::test]
+    async fn candidates_are_other_clients_offers_of_that_type_with_enough_units() {
+        let (presence, _me, _) = requester(vec![
+            registration(ME, "x:1", vec![offer(ME, 11, pb::ResourceType::Ambulance, true, 2, 2)], false), // mine
+            registration(10_002, "x:2", vec![offer(10_002, 21, pb::ResourceType::FireTruck, true, 2, 2)], false), // other type
+            registration(10_003, "x:3", vec![offer(10_003, 31, pb::ResourceType::Ambulance, true, 2, 2)], false),
+            registration(10_004, "x:4", vec![offer(10_004, 41, pb::ResourceType::Ambulance, true, 4, 4)], false),
+        ])
+        .await;
+        let found = find_candidates(&presence, &need()).await.unwrap();
+        let got: Vec<(ClientId, u64, u32)> = found.iter().map(|c| (c.owner, c.offer.resource_id, c.distance)).collect();
+        assert_eq!(got, vec![(10_003, 31, 0), (10_004, 41, 4)], "nearest first; not mine, not fire trucks");
+
+        let mut two = need();
+        two.quantity = 2;
+        assert!(find_candidates(&presence, &two).await.unwrap().is_empty(), "nobody has 2 units");
+    }
+
+    #[tokio::test]
+    async fn busy_and_unknown_owners_are_skipped_until_one_grants() {
+        let busy = peer(10_002, Reply::Busy).await;
+        let unknown = peer(10_003, Reply::Unknown).await;
+        let grants = peer(10_004, Reply::Grant).await;
+        let (presence, me, _) = requester(vec![
+            registration(10_002, busy.endpoint(), vec![offer(10_002, 21, pb::ResourceType::Ambulance, true, 2, 2)], false),
+            registration(10_003, unknown.endpoint(), vec![offer(10_003, 31, pb::ResourceType::Ambulance, true, 2, 3)], false),
+            registration(10_004, grants.endpoint(), vec![offer(10_004, 41, pb::ResourceType::Ambulance, true, 4, 4)], false),
+        ])
+        .await;
+        let Acquired::Granted { candidate, lease, subscribed, tried } = acquire(&presence, me.caller(), &need()).await else {
+            panic!("expected a grant");
+        };
+        assert_eq!((candidate.owner, lease.resource_id, lease.lease_id.as_str()), (10_004, 41, "lease-41"));
+        assert_eq!(
+            answers(&tried),
+            vec![(10_002, Answer::Busy { busy_for_ms: 5_000 }), (10_003, Answer::UnknownResource), (10_004, Answer::Granted)]
+        );
+        // Subscribed at the grant: the owner will push this lease's updates to us.
+        assert!(subscribed);
+        assert_eq!(grants.subscriptions().subscribers(41), vec![ME]);
+    }
+
+    #[tokio::test]
+    async fn a_silent_owner_costs_one_timeout_but_a_busy_owner_s_other_offer_is_tried() {
+        // 10002 (silent) and 10003 (busy) each list two ambulances; 10004 grants. The silent
+        // owner's second offer is skipped; the busy owner's second offer is still asked.
+        let silent = peer(10_002, Reply::Grant).await;
+        silent.disconnect();
+        let busy = peer(10_003, Reply::Busy).await;
+        let grants = peer(10_004, Reply::Grant).await;
+        let amb = pb::ResourceType::Ambulance;
+        let (presence, me, dir) = requester(vec![
+            registration(10_002, silent.endpoint(), vec![offer(10_002, 21, amb, true, 2, 2), offer(10_002, 22, amb, true, 2, 2)], false),
+            registration(10_003, busy.endpoint(), vec![offer(10_003, 31, amb, true, 2, 3), offer(10_003, 32, amb, true, 2, 3)], false),
+            registration(10_004, grants.endpoint(), vec![offer(10_004, 41, amb, true, 4, 4)], false),
+        ])
+        .await;
+        let started = std::time::Instant::now();
+        let Acquired::Granted { tried, .. } = acquire(&presence, me.caller(), &need()).await else {
+            panic!("expected a grant");
+        };
+        let calls: Vec<(ClientId, u64)> = tried.iter().map(|a| (a.owner, a.resource_id)).collect();
+        assert_eq!(calls, vec![(10_002, 21), (10_003, 31), (10_003, 32), (10_004, 41)], "#22 skipped, #32 still tried");
+        assert!(started.elapsed() < Duration::from_millis(400), "one 200 ms timeout, not two: {:?}", started.elapsed());
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(dir.suspects.lock().unwrap().len(), 1, "one report");
+        assert_eq!(dir.left_notes.lock().unwrap().len(), 1, "one note");
+    }
+
+    #[tokio::test]
+    async fn a_silent_owner_is_reported_left_a_note_and_skipped() {
+        let silent = peer(10_002, Reply::Grant).await;
+        silent.disconnect(); // its cable is pulled: it would grant, but it is not heard
+        let grants = peer(10_003, Reply::Grant).await;
+        let (presence, me, dir) = requester(vec![
+            registration(10_002, silent.endpoint(), vec![offer(10_002, 21, pb::ResourceType::Ambulance, true, 2, 2)], false),
+            registration(10_003, grants.endpoint(), vec![offer(10_003, 31, pb::ResourceType::Ambulance, true, 4, 4)], false),
+        ])
+        .await;
+        let Acquired::Granted { candidate, tried, .. } = acquire(&presence, me.caller(), &need()).await else {
+            panic!("expected a grant");
+        };
+        assert_eq!(candidate.owner, 10_003);
+        assert_eq!(answers(&tried), vec![(10_002, Answer::Silent), (10_003, Answer::Granted)]);
+
+        tokio::time::sleep(Duration::from_millis(150)).await; // both are sent in the background
+        let reports = dir.suspects.lock().unwrap().clone();
+        assert_eq!(reports.len(), 1);
+        assert_eq!((reports[0].reporter, reports[0].target), (ME, 10_002));
+        let notes = dir.left_notes.lock().unwrap().clone();
+        assert_eq!(notes.len(), 1);
+        let note = notes[0].note.clone().unwrap();
+        assert_eq!((note.to, note.from, note.resource_id, note.urgency), (10_002, ME, 21, 8));
+        assert_eq!(note.kind, pb::NoteKind::NeedResource as i32);
+    }
+
+    #[tokio::test]
+    async fn when_nobody_grants_every_attempt_is_listed() {
+        let busy = peer(10_002, Reply::Busy).await;
+        let (presence, me, _) = requester(vec![registration(
+            10_002,
+            busy.endpoint(),
+            vec![offer(10_002, 21, pb::ResourceType::Ambulance, true, 2, 2)],
+            false,
+        )])
+        .await;
+        let Acquired::NoneAvailable { tried } = acquire(&presence, me.caller(), &need()).await else {
+            panic!("expected none available");
+        };
+        assert_eq!(answers(&tried), vec![(10_002, Answer::Busy { busy_for_ms: 5_000 })]);
+
+        let (empty, me2, _) = requester(vec![]).await;
+        assert!(matches!(acquire(&empty, me2.caller(), &need()).await, Acquired::NoneAvailable { tried } if tried.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_requester_sends_nothing() {
+        let grants = peer(10_002, Reply::Grant).await;
+        let (presence, me, dir) = requester(vec![registration(
+            10_002,
+            grants.endpoint(),
+            vec![offer(10_002, 21, pb::ResourceType::Ambulance, true, 2, 2)],
+            false,
+        )])
+        .await;
+        let candidates = find_candidates(&presence, &need()).await.unwrap();
+        me.disconnect();
+        assert!(matches!(acquire(&presence, me.caller(), &need()).await, Acquired::Offline { tried } if tried.is_empty()));
+        assert!(matches!(
+            try_candidates(&presence, me.caller(), &need(), &candidates).await,
+            Acquired::Offline { tried } if tried.is_empty()
+        ));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(dir.suspects.lock().unwrap().is_empty() && dir.left_notes.lock().unwrap().is_empty());
+    }
+}

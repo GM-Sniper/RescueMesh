@@ -75,6 +75,7 @@ fn incident_status_from_pb(value: i32) -> Result<IncidentStatus, String> {
         pb::IncidentStatus::Open => Ok(IncidentStatus::Open),
         pb::IncidentStatus::Assigned => Ok(IncidentStatus::Assigned),
         pb::IncidentStatus::Resolved => Ok(IncidentStatus::Resolved),
+        pb::IncidentStatus::Expired => Ok(IncidentStatus::Expired),
     }
 }
 
@@ -83,6 +84,7 @@ fn incident_status_to_pb(value: IncidentStatus) -> i32 {
         IncidentStatus::Open => pb::IncidentStatus::Open as i32,
         IncidentStatus::Assigned => pb::IncidentStatus::Assigned as i32,
         IncidentStatus::Resolved => pb::IncidentStatus::Resolved as i32,
+        IncidentStatus::Expired => pb::IncidentStatus::Expired as i32,
     }
 }
 

@@ -265,6 +265,8 @@ Objects: `resources/<id>` (written once, create-if-absent), `claims/<resource_id
 2. Claim each planned resource, lowest id first (create-if-absent). An existing claim is taken over with `If-Match` (compare-and-swap, 1 of 24 racing swaps won in testing) only if it has the same `request_id` (an earlier attempt of this request, so a client retry does not wait) or it has expired and its request never committed with that resource. Otherwise release ours and return `ResourceTaken`.
 3. Create `requests/<id>`. Won: mark the claims `confirmed`. Lost to another node: release the claims its plan does not use, confirm the rest, return its plan.
 
+**D-13: commit vs takeover arbitrated by a per-attempt decision record; no timing assumption.** (Nov 30, P4: `decisions/<request_id>/<attempt_id>` is the commit point; replaces the half-lease row below; details in docs/p4-f4-check.md.)
+
 | Decision | Alternatives | Why |
 |---|---|---|
 | Claims are leases with an expiry | Claims without expiry; rollback only | A node muted between steps 2 and 3 cannot roll back. Without expiry its resources would be held forever |
@@ -272,6 +274,9 @@ Objects: `resources/<id>` (written once, create-if-absent), `claims/<resource_id
 | Expiry uses wall clocks (claimer's `expires_at_ms`, reader's clock) | No clocks | Expiry needs time. Safe while the clock offset between machines (P1 measures it, Step D) is far below 10 s. The only place a wall clock decides anything; stated as a limit in the report |
 | `If-Match` on release | Plain DELETE | A plain DELETE could remove another node's newer claim |
 | Muted node: every state call returns `StateUnavailable` at once (`MuteGatedStore`) | Wait until the mute ends | Waiting would commit a plan made from a snapshot up to 20 s old. Failing behaves like a crash |
+
+**D-08: peer copies of committed records, Bayou-style sync; the store stays the referee and the fallback.** (Nov 30, P4: each node keeps an in-memory copy of committed plans and resolutions, numbered (origin, incarnation, seq) with the incarnation claimed by create-if-absent on `incarnations/<node_id>/<n>`; pushed after the store says `Committed`, gaps repaired with `SyncSince`, refilled from the first peer to answer on rejoin, else from the store after 2 s; lookups read through to the store on a miss. Claims stay store-only. S3 backend only. Code `crates/node/src/peer_sync.rs`; hooks and results in docs/p4-peer-sync.md.)
+**D-08c: records a node loads from the store sync like any other.** (Dec 1, P4: the loader numbers them as its own, `(self, incarnation, 1..N)` in key order; the lowest id loads and the others wait for its READY copy (`SyncSinceReply.copy_state`): at most 5 s while it is STARTING, and while it is LOADING only as long as `load_progress` moves; then they load themselves; a second number for a key already held is recorded, not stored (contents differ: conflict and store re-read); closed streams of dead incarnations leave the vector once every node holds them whole, records kept (`IncarnationFloor`); the hash covers every record. Details and tests in docs/p4-peer-sync.md.)
 
 ### Evidence (Oct 31, localhost, SeaweedFS 4.48 on Linux, one gateway)
 
@@ -332,3 +337,14 @@ Fault rounds appear in `logs/elections-node*.csv` with `request_id = fault-<roun
 ## P6: Counting "met" requests and leaving out fault rounds (Phase 1 Fixes 1 and 3, Nov 30)
 
 Fix 1: a request now counts as **met** only when it ends with a resource, at once or later from P1's pending queue. loadgen writes a queued request's row when its follow-up ends, with two new CSV columns: `final` (assigned, assigned_later, gave_up, queued or none) and `queue_wait_ms`. `stats` reports met requests, the queue wait (mean / p50 / p95 / max), and time to a resource and throughput of met requests only. Older CSVs still read (met = ok with a resource). Fix 3: `elections` leaves out the injector's `fault-<round>` elections.
+
+## P3: Notes mailbox and offline behaviour (Phase 2, Nov 30)
+
+Code: `crates/client/src/offline/`. Policy: `docs/p3-offline-policy.md`. Delivery of notes (send, receive, duplicates, acks) is P1's `presence.rs`; P3's `Offline` is the `NoteHandler` it calls. Cloud-side note rules stay in P1's directory rules and P4's storage.
+
+| Decision | Alternatives | Why |
+|---|---|---|
+| Notes are handled right after Register, before anything else: RETURN_RESOURCE from the owner drops the lease copy; NEED_RESOURCE becomes an incoming request only if the client still owns the resource; every handled note is acked | Replay notes in order as history | The Contract says notes are about the current state; a stale request must not act |
+| The borrower keeps its own lease copy with a local timer started when the grant arrives, and may not use it after the timer ends, online or not | Trust the owner's expiry time | The owner's clock is not the borrower's; a local timer makes clock skew irrelevant |
+| Actions taken while disconnected go into a local log, each speculative, at most 50, obsolete after 120 s or when a newer lease of the same resource replaces it | Block all actions while offline | Best effort: the client keeps working on what it holds and owns the risk openly |
+| On reconnect, each logged action is KEPT, DROPPED or IN_RECONCILIATION against the owner's answer; a silent owner leaves it pending | Accept offline actions silently | The spec's conflicting-claim case must be visible, not hidden |

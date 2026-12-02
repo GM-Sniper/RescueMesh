@@ -54,9 +54,14 @@ struct Args {
     #[arg(long)]
     node: Option<String>,
 
-    /// Multicast: tries per request, the first one included (1 = never retry).
-    #[arg(long, default_value_t = RetryPolicy::default().attempts, value_parser = clap::value_parser!(u32).range(1..))]
+    /// Multicast: most tries per request, the first one included (1 = never retry, 0 = no limit:
+    /// keep trying until --deadline-ms).
+    #[arg(long, default_value_t = RetryPolicy::default().attempts)]
     attempts: u32,
+
+    /// Multicast: give up on a request after this long, all tries together, in milliseconds (D-14).
+    #[arg(long, default_value_t = RetryPolicy::default().deadline.as_millis() as u64, value_parser = clap::value_parser!(u64).range(1..))]
+    deadline_ms: u64,
 
     /// Multicast: how long one attempt waits for a plan before retrying, in milliseconds.
     #[arg(long, default_value_t = RetryPolicy::default().attempt_timeout.as_millis() as u64)]
@@ -194,10 +199,10 @@ struct ClientJob {
     stop: tokio::sync::watch::Receiver<bool>,
 }
 
-/// Resolves one incident, retrying for up to ~15 s. A resolve is what gives the incident's
-/// resources back: a confirmed claim never expires, so a resolve given up on holds its
-/// resources for good. During a failover (a node just died or just came back) every node can
-/// be slow for several seconds, longer than the client's own 3 attempts, so keep trying.
+/// Resolves one incident, in up to 4 rounds. A resolve is what gives the incident's resources
+/// back: a confirmed claim never expires, so a resolve given up on holds its resources for good.
+/// Each round already retries until the client's deadline (D-14); the extra rounds are a last
+/// safety net for a long failover.
 async fn resolve_until_done(client: &ClientMiddleware, incident_id: u64) -> bool {
     let mut last = None;
     for round in 0..4u64 {
@@ -420,6 +425,7 @@ async fn main() -> anyhow::Result<()> {
     let policy = RetryPolicy {
         attempts: args.attempts,
         attempt_timeout: Duration::from_millis(args.attempt_timeout_ms),
+        deadline: Duration::from_millis(args.deadline_ms),
     };
 
     let destination = if single {
@@ -467,8 +473,8 @@ async fn main() -> anyhow::Result<()> {
         format!("to {destination}, one try per request")
     } else {
         format!(
-            "multicast to {destination}, {} attempts of {} ms",
-            policy.attempts, args.attempt_timeout_ms
+            "multicast to {destination}, attempts of {} ms until {} ms (at most {} tries, 0 = no limit)",
+            args.attempt_timeout_ms, args.deadline_ms, policy.attempts
         )
     };
 

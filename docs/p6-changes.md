@@ -850,6 +850,8 @@ GM-Sniper tested the PR merged with main and asked for four changes. All four ar
 **2. The folder store is gone; the runner uses `[shared_state]`.** `crates/node/src/file_store.rs` and the node's `--shared-state-dir` flag are deleted (they were TEMPORARY until the real shared state, which #33 is; the lab would have needed a network share). The experiment file loses `shared_state` and `shared_state_dir`. The runner now follows the cluster file:
 - `backend = "s3"`, local mode: it deletes the bucket before starting the nodes (one HTTP `DELETE`, like P5's `curl -X DELETE`), because a node fills an EMPTY bucket with the 10 starting resources. If SeaweedFS is not running it stops with a clear message.
 - `backend = "s3"`, lab mode: it prints the `curl -X DELETE` to run on a node PC before starting the nodes.
+
+  (P4, Dec 1: SeaweedFS 4.56 answers 409 for a non-empty bucket, so this reset fails; see `docs/lab-bringup.md`, "Between runs".)
 - `backend = "memory"`: it prints a note that each node has its own resources.
 - 2 new tests (the reset's answers, and the message when nothing listens).
 
