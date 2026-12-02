@@ -13,6 +13,7 @@
 //! | `copy_dropped` | the check dropped a lease copy | lease_id | | | | the reason |
 //! | `decided` | the check decided a logged action | action number | the lease's owner | as `logged_offline` | `kept`, `dropped`, `IN_RECONCILIATION`, `pending` | reason label, the lease, the explanation |
 //!
+//! * No field contains a comma (P6's rule): one in free text becomes `;`.
 //! * `detail` fields are separated by `; `. On `decided`, the first one is the label to count by:
 //!   `taken_back`, `lease_ended` or `stale_version` (IN_RECONCILIATION), `obsolete`, `replaced` or
 //!   `nothing_to_release` (dropped), `owner_silent` (pending), empty when kept.
@@ -193,13 +194,9 @@ impl OfflineCsv {
     }
 }
 
-/// Quotes a field only if it needs it.
+/// P6's rule: no field contains a comma (free text uses `;`), so a row is split on commas alone.
 fn csv(field: &str) -> String {
-    if field.contains([',', '"', '\n']) {
-        format!("\"{}\"", field.replace('"', "\"\""))
-    } else {
-        field.to_string()
-    }
+    field.replace(',', ";").replace('"', "'").replace(['\n', '\r'], " ")
 }
 
 #[cfg(test)]
@@ -223,11 +220,12 @@ mod tests {
     }
 
     #[test]
-    fn the_file_has_p6s_columns_one_header_and_quoted_fields() {
+    fn the_file_has_p6s_columns_one_header_and_no_comma_in_a_field() {
         let dir = std::env::temp_dir().join(format!("offline-csv-{}", uuid::Uuid::new_v4()));
         let path = dir.join("offline.csv");
         let v = Verdict::InReconciliation("stale_version: owner holds version 2, the client acted on version 1".into());
-        OfflineCsv::open(&path, "run-7").unwrap().record(CsvRow::logged_offline(10_001, &action()));
+        let used = LoggedAction { what: "sent to incident 42, \"fire\"\nzone 2".into(), ..action() };
+        OfflineCsv::open(&path, "run-7").unwrap().record(CsvRow::logged_offline(10_001, &used));
         // Opened again (a restart): appends, no second header.
         OfflineCsv::open(&path, "run-7").unwrap().record(CsvRow::decided(10_001, &action(), &v));
         let text = std::fs::read_to_string(&path).unwrap();
@@ -235,14 +233,15 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], "run_id,client_id,event,item_id,peer_client,kind,verdict,detail,wall_ts_us");
+        assert!(lines.iter().all(|l| l.split(',').count() == 9), "nine columns, split on commas alone");
         let no_time = |l: &str| l.rsplit_once(',').unwrap().0.to_string();
         assert_eq!(
             no_time(lines[1]),
-            "run-7,10001,logged_offline,3,20002,USED,,speculative; lease L1 v1 resource 5; sent to incident 42"
+            "run-7,10001,logged_offline,3,20002,USED,,speculative; lease L1 v1 resource 5; sent to incident 42; 'fire' zone 2"
         );
         assert_eq!(
             no_time(lines[2]),
-            "run-7,10001,decided,3,20002,USED,IN_RECONCILIATION,\"stale_version; lease L1 v1 resource 5; owner holds version 2, the client acted on version 1\""
+            "run-7,10001,decided,3,20002,USED,IN_RECONCILIATION,stale_version; lease L1 v1 resource 5; owner holds version 2; the client acted on version 1"
         );
     }
 
