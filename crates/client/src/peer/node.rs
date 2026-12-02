@@ -28,7 +28,7 @@ use super::caller::PeerCaller;
 use super::dedup::ReplyCache;
 use super::faults::FaultSwitch;
 use super::handler::PeerHandler;
-use super::log::PeerLog;
+use super::log::{ATTEMPT_MEMORY, AttemptCounter, PeerLog};
 use super::server::PeerService;
 use super::caller::{CallResult, new_message_id};
 use super::subscriptions::{EndpointResolver, PushReport, Subscriptions};
@@ -345,6 +345,7 @@ impl PeerNode {
             handler: self.handler.clone(),
             faults: self.faults.clone(),
             log: self.log.clone(),
+            received: AttemptCounter::new(ATTEMPT_MEMORY),
             subs: self.subscriptions(),
             zone_subs: self.zone_subscriptions(),
             resource_replies: ReplyCache::new(memory),

@@ -22,7 +22,7 @@ use super::caller::status_name;
 use super::dedup::ReplyCache;
 use super::faults::FaultSwitch;
 use super::handler::PeerHandler;
-use super::log::{PeerLog, PeerLogRow};
+use super::log::{AttemptCounter, PeerLog, PeerLogRow};
 use super::subscriptions::Subscriptions;
 use super::zones::{ZoneSubscriptions, check_zones};
 
@@ -34,6 +34,8 @@ pub(crate) struct PeerService {
     pub handler: Arc<dyn PeerHandler>,
     pub faults: Arc<FaultSwitch>,
     pub log: Arc<PeerLog>,
+    /// How often each message_id was received, for the log's `attempt` column.
+    pub received: AttemptCounter,
     pub subs: Arc<Subscriptions>,
     pub zone_subs: Arc<ZoneSubscriptions>,
     pub resource_replies: ReplyCache<pb::ResourceReply>,
@@ -70,6 +72,7 @@ impl PeerService {
         if message_id.is_empty() {
             return Err(Status::invalid_argument("message_id is empty"));
         }
+        let attempt = self.received.next(message_id);
         self.faults.apply_delay().await;
         let outcome = cache.run_once(message_id, run).await;
         self.hold_while_disconnected().await?;
@@ -88,6 +91,7 @@ impl PeerService {
             result,
             repeat,
             latency_us: started.elapsed().as_micros() as u64,
+            attempt,
         });
         match outcome {
             Ok((reply, _)) => Ok(Response::new(reply)),
