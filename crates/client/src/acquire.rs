@@ -62,6 +62,8 @@ pub struct Candidate {
     pub suspect: bool,
     /// Grid distance from the offer's zone to the incident.
     pub distance: u32,
+    /// The owner's registration epoch in the Query: a suspect report names it (D-04).
+    pub epoch: u64,
 }
 
 /// What one owner answered.
@@ -133,6 +135,7 @@ pub async fn find_candidates(presence: &Presence, need: &Need) -> Result<Vec<Can
                 offer: offer.clone(),
                 suspect: reg.suspect.is_some(),
                 distance,
+                epoch: reg.epoch,
             });
         }
     }
@@ -190,7 +193,7 @@ pub async fn try_candidates(presence: &Arc<Presence>, caller: &PeerCaller, need:
                 // Note: this may be revisited. The owner is told about the need even if another
                 // owner grants a moment later; the note expires after 2 minutes, and the owner
                 // decides what (if anything) to do with it.
-                presence.report_suspect(c.owner);
+                presence.report_suspect(c.owner, c.epoch);
                 presence.leave_note(pb::Note {
                     note_id: Uuid::new_v4().to_string(),
                     to: c.owner,
@@ -293,6 +296,7 @@ mod tests {
             endpoint: endpoint.into(),
             offers,
             expires_at_ms: u64::MAX,
+            epoch: owner as u64 * 10, // each owner's registration, as the Query shows it
             suspect: suspect.then(|| pb::Suspect { reporter: 10_099, ..Default::default() }),
             ..Default::default()
         }
@@ -330,6 +334,7 @@ mod tests {
             offer: offer(owner, owner as u64, pb::ResourceType::Ambulance, available, 0, 0),
             suspect,
             distance,
+            epoch: 1,
         };
         let mut list = vec![
             c(10_006, false, false, 0), // not available: last, however near
@@ -432,6 +437,7 @@ mod tests {
         let reports = dir.suspects.lock().unwrap().clone();
         assert_eq!(reports.len(), 1);
         assert_eq!((reports[0].reporter, reports[0].target), (ME, 10_002));
+        assert_eq!(reports[0].epoch, 100_020, "names the registration seen in the Query (D-04)");
         let notes = dir.left_notes.lock().unwrap().clone();
         assert_eq!(notes.len(), 1);
         let note = notes[0].note.clone().unwrap();
