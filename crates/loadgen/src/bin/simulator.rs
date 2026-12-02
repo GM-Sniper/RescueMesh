@@ -20,7 +20,10 @@
 //! 3. seeded offers: `--owner-share` of the clients own 1 or 2 resources;
 //! 4. a seeded workload: about every `--need-every-ms`, a need (random resource type, urgency
 //!    1-10). P1's `acquire` finds the owners and asks them directly, best first. The incident is
-//!    also disseminated to its zone (an INCIDENT_SUMMARY). A granted resource is used halfway
+//!    also disseminated to its zone (an INCIDENT_SUMMARY): pushed to every client subscribed to
+//!    that zone (P5's zone subscriptions; each client subscribes to its own zone at the clients
+//!    registered there, again after every reconnect, and unsubscribes at the end), then
+//!    forwarded under the hop limit and fan-out. A granted resource is used halfway
 //!    through its mission (P3 logs the use as speculative if the client is offline then) and
 //!    given back at the end (a release made offline is sent after the reconnect check);
 //! 5. seeded churn: about every `--offline-every-ms` (0 = never) the client disconnects or is
@@ -120,6 +123,8 @@ struct Args {
 #[derive(Default)]
 struct Totals {
     registered: AtomicU64,
+    /// Zone subscriptions accepted at start (one per client and peer it subscribed at).
+    subscriptions: AtomicU64,
     needs: AtomicU64,
     granted: AtomicU64,
     none_available: AtomicU64,
@@ -189,6 +194,19 @@ async fn main() -> anyhow::Result<()> {
     while registering.join_next().await.is_some() {}
     println!("registered: {} of {}", totals.registered.load(Ordering::Relaxed), args.clients);
 
+    // Zone subscriptions (P5): every client subscribes to incident updates for its own zone, at
+    // the clients registered there, once all are registered (so each finds the others).
+    let mut subscribing = tokio::task::JoinSet::new();
+    for c in &clients {
+        let (c, totals) = (c.clone(), totals.clone());
+        subscribing.spawn(async move {
+            let n = subscribe_to_own_zone(&c).await;
+            totals.subscriptions.fetch_add(n as u64, Ordering::Relaxed);
+        });
+    }
+    while subscribing.join_next().await.is_some() {}
+    println!("zone subscriptions: {}", totals.subscriptions.load(Ordering::Relaxed));
+
     // 2. The workload and the churn, until --secs or Ctrl+C.
     let started = Instant::now();
     let mut tasks = tokio::task::JoinSet::new();
@@ -221,8 +239,12 @@ async fn main() -> anyhow::Result<()> {
             h.abort();
         }
         c.node.reconnect(); // a client still disconnected by the churn could not send its Deregister
-        let presence = c.presence.clone();
-        leaving.spawn(async move { tokio::time::timeout(Duration::from_secs(5), presence.deregister()).await });
+        let (presence, node) = (c.presence.clone(), c.node.clone());
+        leaving.spawn(async move {
+            // A subscription lasts as long as the registration (Contract): unsubscribe, then leave.
+            let _ = tokio::time::timeout(Duration::from_secs(5), node.unsubscribe_from_all_zones()).await;
+            tokio::time::timeout(Duration::from_secs(5), presence.deregister()).await
+        });
     }
     while leaving.join_next().await.is_some() {}
     peer_log.flush();
@@ -241,7 +263,7 @@ async fn main() -> anyhow::Result<()> {
     );
     println!("{summary}");
     let meta = format!(
-        "run_id: {run_id}\npc: {}\ncommand: {}\ngit_commit: {}\nstarted_at_ms: {}\nclients: {}\nfirst_id: {}\nseed: {}\nsecs: {}\nowner_share: {}\nneed_every_ms: {}\noffline_every_ms: {}\nkill_share: {}\ndisseminate: {}\nowner_handler: {}\nregistered: {}\nneeds: {}\ngranted: {}\nnone_available: {}\nneeds_while_offline: {}\nno_directory: {}\nfaults: {}\ndelivered: {}\nran_s: {:.3}\n",
+        "run_id: {run_id}\npc: {}\ncommand: {}\ngit_commit: {}\nstarted_at_ms: {}\nclients: {}\nfirst_id: {}\nseed: {}\nsecs: {}\nowner_share: {}\nneed_every_ms: {}\noffline_every_ms: {}\nkill_share: {}\ndisseminate: {}\nowner_handler: {}\nregistered: {}\nzone_subscriptions: {}\nneeds: {}\ngranted: {}\nnone_available: {}\nneeds_while_offline: {}\nno_directory: {}\nfaults: {}\ndelivered: {}\nran_s: {:.3}\n",
         args.pc,
         std::env::args().collect::<Vec<_>>().join(" "),
         git_commit(),
@@ -257,6 +279,7 @@ async fn main() -> anyhow::Result<()> {
         args.disseminate,
         OWNER_HANDLER,
         t(&totals.registered),
+        t(&totals.subscriptions),
         t(&totals.needs),
         t(&totals.granted),
         t(&totals.none_available),
@@ -368,6 +391,9 @@ impl LeaseChecker for SimChecker {
 /// logged offline, then the renewed versions taken over, then the releases made while offline sent.
 async fn after_reconnect(c: &SimClient) {
     let report: ReconnectReport = c.offline.after_register(c.checker.clone()).await;
+    // A peer that was killed lost its subscriber table, and this client may have been dropped
+    // after failed pushes while it was away: subscribe to its zone again (a repeat is harmless).
+    subscribe_to_own_zone(c).await;
     let renewed = std::mem::take(&mut *c.checker.renewed.lock().unwrap());
     for (lease, sent_at) in renewed.values() {
         c.offline.held().on_renewed_at(lease, *sent_at);
@@ -379,6 +405,20 @@ async fn after_reconnect(c: &SimClient) {
             let _ = c.node.caller().release(&endpoint, a.owner, req).await;
         }
     }
+}
+
+/// Subscribes this client to incident updates for its own zone at the other clients registered
+/// there (P1's zone Query gives them, P5's `subscribe_to_zones` calls them). Returns how many
+/// accepted.
+async fn subscribe_to_own_zone(c: &SimClient) -> usize {
+    let zone = zone_to_pb(c.zone);
+    let query = pb::QueryRequest { zone: Some(zone), online_only: true, ..Default::default() };
+    let Ok(found) = c.presence.query(query).await else { return 0 };
+    let targets: Vec<(u32, String)> = found.registrations.into_iter().filter(|r| r.client_id != c.id).map(|r| (r.client_id, r.endpoint)).collect();
+    if targets.is_empty() {
+        return 0;
+    }
+    c.node.subscribe_to_zones(&[zone], &targets).await.len()
 }
 
 /// Every 200 ms: the owner ends the leases whose time is up (its own clock) and pushes EXPIRED.
@@ -442,7 +482,7 @@ async fn start_client(
     let node = PeerNode::start(peer_cfg, handler, resolver.clone(), peer_log.clone())
         .await
         .with_context(|| format!("cannot listen on port {port}"))?;
-    diss.attach(node.caller().clone());
+    diss.attach_node(node.clone(), resolver.clone()); // with zone subscriptions (P5)
 
     // P3's offline behaviour, with its CSV, before the first Register so its notes are logged.
     let offline = Arc::new(Offline::new(id, OfflineSettings::default(), node.faults().clone(), Arc::new(SimInbox(owner_side.clone()))));
