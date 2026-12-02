@@ -68,7 +68,13 @@ Most logs already exist in `main`. Only four things are missing, listed under "T
 
 `run_id,client_id,event,duration_ms,wall_ts_us`
 
-`event`: `DISCONNECT`, `RECONNECT`, `KILL`, `REJOIN`, `DELAY_START`, `DELAY_END`. **P5 (Ziad):** OK that the simulator logs the commands it issues, rather than the fault switch itself?
+`event`: `DISCONNECT`, `RECONNECT`, `KILL`, `REJOIN`, `DELAY_START`, `DELAY_END`. **P5 (Ziad):** OK that the simulator logs the commands it issues, rather than the fault switch itself? (Your `P5/seeded-faults` branch also writes `fault` rows into `peer-calls`; once it is merged the simulator can use it and this file becomes a cross-check.)
+
+Written by the simulator (`crates/loadgen/src/bin/simulator.rs`), together with `sim-<pc>.csv`, one row per need:
+
+`run_id,client_id,incident_id,resource_type,urgency,outcome,owner,tried,silent,busy,latency_us,wall_ts_us`
+
+`outcome`: `granted`, `none_available`, `offline` (the client was disconnected) or `no_directory`. `tried` / `silent` / `busy`: owners asked, and how many were silent or busy. `latency_us`: from the directory Query to the final answer (P1's `acquire`).
 
 #### 4. `node_metrics-node<N>.csv`: **P6**, new columns at the end
 
