@@ -1,0 +1,3 @@
+# Run on the Linux lab PCs: keep LF line endings.
+*.sh text eol=lf
+*.py text eol=lf

@@ -15,7 +15,9 @@
 # version (override only for experiments: ALLOW_OTHER_SEAWEEDFS=1).
 #
 # Starts, on this PC: a master (port 9333), a volume server (8080), a filer (8888) and the
-# S3 gateway (8333) that our nodes use (DESIGN_LOG.md, "P5: Shared-state backend").
+# S3 gateway (8333) that our nodes use (DESIGN_LOG.md, "P5: Shared-state backend"). The gateway
+# also serves Prometheus metrics on port 9327 (/metrics), read by scripts/lab/max_clients.py for
+# the S3 request rate.
 #
 # Why each choice:
 # - A master on every PC: the masters elect a leader with Raft and need 2 of 3 up, so
@@ -181,7 +183,7 @@ stop_all() {
 
 ports_free() {  # fails, naming the holder, if a SeaweedFS port is still taken
   local busy
-  busy=$(ss -ltnpH 2>/dev/null | awk '{print $4, $6}' | grep -E ':(9333|19333|8080|18080|8888|18888|8333) ' || true)
+  busy=$(ss -ltnpH 2>/dev/null | awk '{print $4, $6}' | grep -E ':(9333|19333|8080|18080|8888|18888|8333|9327) ' || true)
   if [ -n "$busy" ]; then
     echo "ERROR: SeaweedFS ports are still in use on this PC:"; echo "$busy"; exit 1
   fi
@@ -226,7 +228,7 @@ case "${1:-}" in
       -defaultStoreDir="$DIR/filer" -localSocket="$DIR/filer.sock"
     wait_up filer 4
     run s3 s3 -ip.bind="$S3_BIND" -ip="$ME" -port=8333 -filer="$FILERS" \
-      -port.iceberg=0 -port.lance=0 -localSocket="$DIR/s3.sock"
+      -port.iceberg=0 -port.lance=0 -localSocket="$DIR/s3.sock" -metricsPort=9327
     wait_up s3 4
     echo "S3 gateway filers: $FILERS"
     echo "check: curl -s -o /dev/null -w '%{http_code}\n' http://$ME:8333/   (want 200)"
