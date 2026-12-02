@@ -6,11 +6,17 @@
 //!
 //! 1. once a second, read the oldest queued incidents (at most `BATCH`);
 //! 2. drop the ones whose time-to-live has passed, or that already have a plan (a client
-//!    retry or another node's dispatcher got there first);
+//!    retry or another node's dispatcher got there first). The time-to-live counts from when
+//!    THIS node first saw the entry, on its own clock (#84): the entry's `since_ms` is another
+//!    node's clock, so comparing it with ours would let clock skew drop an incident early;
 //! 3. for the oldest still waiting: snapshot, plan, commit under the client's own
 //!    `request_id`, so a retry of that request finds the plan; then drop it from the queue;
 //! 4. stop the round at the first incident that still finds nothing free: the queue is
-//!    served oldest first, so a younger incident never jumps ahead of an older one.
+//!    served oldest first, so a younger incident never jumps ahead of an older one. (The
+//!    planner gives an incident any free resource, so an empty plan means nothing at all is
+//!    free: a younger incident could not be served either, and planning it would only cost CPU.)
+//! 5. note whether incidents are still waiting (`NodeState::queue_waiting`): while they are, a
+//!    new Submit joins the queue instead of taking a freed resource ahead of them (#72).
 //!
 //! All three nodes run it. Serving the same incident at the same time is safe because the
 //! commit is the same one a client request uses: one plan per `request_id` (create-if-absent)
@@ -19,7 +25,7 @@
 //! is not ready yet (rejoin rule, rejoin.rs) waits, like it does for elections.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::planner;
 use common::shared_state::{CommitOutcome, StateUnavailable};
@@ -65,14 +71,35 @@ pub fn spawn(state: Arc<NodeState>) {
     });
 }
 
-/// One pass over the head of the queue (see the module docs). `now_ms` decides expiry.
+/// One pass over the head of the queue (see the module docs). `now_ms` is the planner's clock
+/// (incident age); the time-to-live is counted on this node's monotonic clock.
 pub async fn run_once(state: &Arc<NodeState>, now_ms: u64) -> Result<Round, StateUnavailable> {
+    run_once_at(state, now_ms, Instant::now()).await
+}
+
+/// `run_once` with this node's clock given, so tests control it.
+pub async fn run_once_at(state: &Arc<NodeState>, now_ms: u64, now: Instant) -> Result<Round, StateUnavailable> {
     let store = &state.store;
     let mut round = Round::default();
-    for entry in store.pending(BATCH).await? {
-        if entry.expired(now_ms) {
+    let entries = store.pending(BATCH).await?;
+    let read = entries.len();
+    // #84: when this node first saw each entry. Entries no longer at the head of the queue are
+    // forgotten (served, dropped, or behind the batch): seen again later, they start counting
+    // again, so they wait longer, never shorter.
+    let first_seen: std::collections::HashMap<String, Instant> = {
+        let mut seen = state.queue_first_seen.lock().unwrap();
+        seen.retain(|id, _| entries.iter().any(|e| &e.request_id == id));
+        for e in &entries {
+            seen.entry(e.request_id.clone()).or_insert(now);
+        }
+        seen.clone()
+    };
+    for entry in entries {
+        let ttl = entry.incident.ttl_secs;
+        let waited = now.saturating_duration_since(first_seen[&entry.request_id]);
+        if ttl > 0 && waited >= Duration::from_secs(ttl) {
             tracing::info!(request_id = %entry.request_id, incident = entry.incident.id,
-                waited_ms = now_ms.saturating_sub(entry.since_ms), "queued incident dropped: its time-to-live ran out");
+                waited_ms = waited.as_millis() as u64, "queued incident dropped: its time-to-live ran out");
             store.drop_pending(&entry).await?;
             round.expired += 1;
             continue;
@@ -113,6 +140,8 @@ pub async fn run_once(state: &Arc<NodeState>, now_ms: u64) -> Result<Round, Stat
             CommitOutcome::StateUnavailable(e) => return Err(e),
         }
     }
+    let waiting = read > round.assigned + round.expired + round.settled;
+    state.queue_waiting.store(waiting, std::sync::atomic::Ordering::SeqCst);
     Ok(round)
 }
 
@@ -201,20 +230,58 @@ mod tests {
         assert_eq!(left[0].request_id, "young");
     }
 
+    /// #72: the round records whether incidents still wait, for the Submit handler.
+    #[tokio::test]
+    async fn the_round_says_whether_incidents_still_wait() {
+        use std::sync::atomic::Ordering;
+        let (state, store) = node(1);
+        let holder = incident(1, 600);
+        assert_eq!(submit(&state, "r1", holder.clone()).await, CommitOutcome::Committed);
+        assert_eq!(submit(&state, "r2", incident(2, 600)).await, CommitOutcome::Pending);
+        run_once(&state, NOW).await.unwrap();
+        assert!(state.queue_waiting.load(Ordering::SeqCst), "r2 is still waiting");
+        store.resolve("res-1", holder.id).await.unwrap();
+        run_once(&state, NOW).await.unwrap();
+        assert!(!state.queue_waiting.load(Ordering::SeqCst), "served: nothing waits");
+    }
+
     #[tokio::test]
     async fn an_expired_incident_is_dropped_not_served() {
         let (state, store) = node(1);
         assert_eq!(submit(&state, "holder", incident(1, 600)).await, CommitOutcome::Committed);
         let short = incident(2, 5); // may wait 5 s in the queue
         assert_eq!(store.commit("r1", short.clone(), empty(&short)).await, CommitOutcome::Pending);
-        let since = store.pending(1).await.unwrap()[0].since_ms;
 
-        // Its 2023 timestamp does not matter: only the time spent in the queue counts.
-        assert_eq!(run_once(&state, since + 4_999).await.unwrap(), Round::default());
-        let round = run_once(&state, since + 5_000).await.unwrap();
+        // Its 2023 timestamp does not matter: only the time this node has seen it waiting counts.
+        let t0 = Instant::now();
+        assert_eq!(run_once_at(&state, NOW, t0).await.unwrap(), Round::default());
+        assert_eq!(run_once_at(&state, NOW, t0 + Duration::from_millis(4_999)).await.unwrap(), Round::default());
+        let round = run_once_at(&state, NOW, t0 + Duration::from_millis(5_000)).await.unwrap();
         assert_eq!(round, Round { expired: 1, ..Round::default() });
         assert!(store.pending(10).await.unwrap().is_empty());
         assert!(store.lookup_request("r1").await.unwrap().is_none(), "an expired incident gets no plan");
+    }
+
+    /// #84: the queued time is never compared with another machine's clock. Here the wall
+    /// clock is an hour past the entry's `since_ms` (as if the writer's clock were far behind),
+    /// but this node has only just seen the entry: it keeps waiting.
+    #[tokio::test]
+    async fn the_time_to_live_counts_on_this_node_s_own_clock() {
+        let (state, store) = node(1);
+        assert_eq!(submit(&state, "holder", incident(1, 600)).await, CommitOutcome::Committed);
+        let short = incident(2, 5);
+        assert_eq!(store.commit("r1", short.clone(), empty(&short)).await, CommitOutcome::Pending);
+        let since = store.pending(1).await.unwrap()[0].since_ms;
+        let t0 = Instant::now();
+        let round = run_once_at(&state, since + 3_600_000, t0).await.unwrap();
+        assert_eq!(round.expired, 0, "the other clock says an hour; this node has seen it for 0 s");
+        assert_eq!(store.pending(10).await.unwrap().len(), 1);
+        // And a node that restarts (forgets) starts counting again: longer, never shorter.
+        state.queue_first_seen.lock().unwrap().clear();
+        let round = run_once_at(&state, NOW, t0 + Duration::from_secs(10)).await.unwrap();
+        assert_eq!(round.expired, 0, "first seen again just now");
+        let round = run_once_at(&state, NOW, t0 + Duration::from_secs(15)).await.unwrap();
+        assert_eq!(round.expired, 1, "5 s after it was seen again");
     }
 
     #[tokio::test]

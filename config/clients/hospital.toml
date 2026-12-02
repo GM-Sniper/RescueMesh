@@ -1,0 +1,12 @@
+# A hospital that lends ambulances (Phase 2 peer program: cargo run -p client --bin peer -- --me config/clients/hospital.toml)
+[client]
+client_id = 10001
+role = "hospital"
+zone = { x = 2, y = 2 }
+listen_addr = "127.0.0.1:60001"
+
+[[offers]]
+resource_id = 101
+resource_type = "ambulance"
+quantity = 1
+lease_ms = 20000

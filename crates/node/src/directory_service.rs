@@ -158,7 +158,9 @@ impl Directory for DirectoryService {
             took: start.elapsed(),
         });
         self.gate().await?;
-        result.map(|_| Response::new(pb::ReportSuspectReply {})).map_err(to_status)
+        result
+            .map(|o| Response::new(pb::ReportSuspectReply { duplicate: o != crate::directory::Outcome::Marked }))
+            .map_err(to_status)
     }
 
     async fn leave_note(
@@ -183,7 +185,9 @@ impl Directory for DirectoryService {
             took: start.elapsed(),
         });
         self.gate().await?;
-        result.map(|_| Response::new(pb::LeaveNoteReply {})).map_err(to_status)
+        result
+            .map(|o| Response::new(pb::LeaveNoteReply { duplicate: o == crate::directory::Outcome::NoteDuplicate }))
+            .map_err(to_status)
     }
 
     async fn ack_notes(
@@ -206,7 +210,9 @@ impl Directory for DirectoryService {
             took: start.elapsed(),
         });
         self.gate().await?;
-        result.map(|_| Response::new(pb::AckNotesReply {})).map_err(to_status)
+        result
+            .map(|o| Response::new(pb::AckNotesReply { duplicate: o == crate::directory::Outcome::AckDuplicate }))
+            .map_err(to_status)
     }
 
     /// Presence heartbeat (D-18, D-19a). The rules: `DirectoryRules::heartbeat`, and for client
@@ -382,6 +388,37 @@ mod tests {
         assert_eq!(err.code(), tonic::Code::Unavailable);
         assert!(held.elapsed() >= Duration::from_millis(150), "held while muted");
         assert_eq!(store.audit()[0].version, 2, "a muted node records nothing");
+    }
+
+    /// #77: the reply says whether the call changed anything, so a retry is visible.
+    #[tokio::test]
+    async fn repeats_of_report_suspect_leave_note_and_ack_notes_say_duplicate() {
+        let svc = service();
+        svc.register(Request::new(register_req(10_001, 100))).await.unwrap();
+        svc.register(Request::new(register_req(10_002, 100))).await.unwrap();
+
+        let report = pb::ReportSuspectRequest { request_id: "s1".into(), reporter: 10_002, target: 10_001, epoch: 100 };
+        assert!(!svc.report_suspect(Request::new(report.clone())).await.unwrap().into_inner().duplicate);
+        assert!(svc.report_suspect(Request::new(report)).await.unwrap().into_inner().duplicate);
+
+        let note = pb::LeaveNoteRequest {
+            request_id: "n1".into(),
+            note: Some(pb::Note {
+                note_id: "note-1".into(),
+                to: 10_001,
+                from: 10_002,
+                kind: pb::NoteKind::NeedResource as i32,
+                resource_id: 7,
+                urgency: 5,
+                ..Default::default()
+            }),
+        };
+        assert!(!svc.leave_note(Request::new(note.clone())).await.unwrap().into_inner().duplicate);
+        assert!(svc.leave_note(Request::new(note)).await.unwrap().into_inner().duplicate);
+
+        let ack = pb::AckNotesRequest { request_id: "a1".into(), client_id: 10_001, note_ids: vec!["note-1".into()] };
+        assert!(!svc.ack_notes(Request::new(ack.clone())).await.unwrap().into_inner().duplicate);
+        assert!(svc.ack_notes(Request::new(ack)).await.unwrap().into_inner().duplicate);
     }
 
     #[tokio::test]

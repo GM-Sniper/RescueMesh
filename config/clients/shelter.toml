@@ -1,0 +1,6 @@
+# A requester with nothing to lend
+[client]
+client_id = 10004
+role = "shelter"
+zone = { x = 1, y = 2 }
+listen_addr = "127.0.0.1:60004"

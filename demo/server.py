@@ -113,7 +113,7 @@ min_gap_ms = 10000
 max_gap_ms = 30000
 
 [shared_state]
-backend = "memory"
+backend = "s3"
 endpoint = "http://127.0.0.1:8333"
 bucket = "rescuemesh"
 lease_ms = 10000

@@ -424,11 +424,76 @@ pub struct ClientIdentity {
     pub listen_addr: String,
 }
 
-/// The client file: one `[client]` table.
+/// The client file: one `[client]` table, and optionally the resources it lends.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClientFile {
     client: ClientIdentity,
+    #[serde(default)]
+    offers: Vec<OfferConfig>,
+}
+
+/// One resource a client lends to other clients (Phase 2): an `[[offers]]` block in its client
+/// file. Published in the directory with every Register.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfferConfig {
+    /// Unique among this client's offers, and not 0.
+    pub resource_id: u64,
+    /// "ambulance", "fire_truck", "rescue_team" or "supply_truck".
+    pub resource_type: String,
+    /// How many units, at least 1.
+    pub quantity: u32,
+    /// The longest lease this client grants, in ms. Default 10 000 (the Contract's default).
+    #[serde(default = "default_offer_lease_ms")]
+    pub lease_ms: u64,
+}
+
+fn default_offer_lease_ms() -> u64 {
+    10_000
+}
+
+/// The resource types an offer may name, as written in the client file.
+pub const OFFER_TYPES: [&str; 4] = ["ambulance", "fire_truck", "rescue_team", "supply_truck"];
+
+/// Reads a client file with its offers (the `peer` program). Same checks as `ClientIdentity::load`,
+/// plus the offers'.
+pub fn load_client_file(path: impl AsRef<Path>) -> anyhow::Result<(ClientIdentity, Vec<OfferConfig>)> {
+    let path = path.as_ref();
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("cannot read client file {}", path.display()))?;
+    parse_client_file(&text).with_context(|| format!("bad client file {}", path.display()))
+}
+
+/// Parses and checks client file text with its offers.
+pub fn parse_client_file(text: &str) -> anyhow::Result<(ClientIdentity, Vec<OfferConfig>)> {
+    let file: ClientFile = toml::from_str(text)?;
+    file.client.check()?;
+    let mut seen = HashSet::new();
+    for o in &file.offers {
+        if o.resource_id == 0 {
+            bail!("client {}: an offer has resource_id 0", file.client.client_id);
+        }
+        if !seen.insert(o.resource_id) {
+            bail!("client {}: resource_id {} is offered twice", file.client.client_id, o.resource_id);
+        }
+        if !OFFER_TYPES.contains(&o.resource_type.as_str()) {
+            bail!(
+                "client {}: resource {} has type {:?}; use one of {}",
+                file.client.client_id,
+                o.resource_id,
+                o.resource_type,
+                OFFER_TYPES.join(", ")
+            );
+        }
+        if o.quantity == 0 {
+            bail!("client {}: resource {} has quantity 0", file.client.client_id, o.resource_id);
+        }
+        if o.lease_ms == 0 {
+            bail!("client {}: resource {} has lease_ms 0", file.client.client_id, o.resource_id);
+        }
+    }
+    Ok((file.client, file.offers))
 }
 
 impl ClientIdentity {
@@ -610,6 +675,50 @@ mod tests {
             let text = format!("{THREE_NODES}\n[peer]\n{bad}\n");
             assert!(ClusterConfig::parse(&text).is_err(), "should be refused: {bad}");
         }
+    }
+
+    #[test]
+    fn client_file_offers_are_read_and_checked() {
+        let base = "[client]
+client_id = 10001
+role = \"hospital\"
+zone = { x = 2, y = 3 }
+listen_addr = \"127.0.0.1:60001\"
+";
+        let (me, offers) = parse_client_file(base).unwrap();
+        assert_eq!((me.client_id, offers.len()), (10_001, 0), "offers are optional");
+        let one = format!("{base}[[offers]]
+resource_id = 101
+resource_type = \"ambulance\"
+quantity = 2
+");
+        let (_, offers) = parse_client_file(&one).unwrap();
+        assert_eq!(offers, vec![OfferConfig { resource_id: 101, resource_type: "ambulance".into(), quantity: 2, lease_ms: 10_000 }]);
+        for bad in [
+            "resource_id = 0
+resource_type = \"ambulance\"
+quantity = 1",
+            "resource_id = 1
+resource_type = \"boat\"
+quantity = 1",
+            "resource_id = 1
+resource_type = \"ambulance\"
+quantity = 0",
+            "resource_id = 1
+resource_type = \"ambulance\"
+quantity = 1
+lease_ms = 0",
+        ] {
+            assert!(parse_client_file(&format!("{base}[[offers]]
+{bad}
+")).is_err(), "should be refused: {bad}");
+        }
+        let twice = format!("{one}[[offers]]
+resource_id = 101
+resource_type = \"fire_truck\"
+quantity = 1
+");
+        assert!(parse_client_file(&twice).is_err(), "the same resource_id twice");
     }
 
     #[test]
