@@ -289,7 +289,10 @@ message ReportSuspectRequest {
   uint64 epoch = 4;             // P4 (D-04): the target's epoch the reporter saw (from Query); 0 = flag the current entry
 }
 
-message ReportSuspectReply {}   // OK. Ignored by the node if the target registered after the report
+// OK. Ignored by the node if the target registered after the report.
+message ReportSuspectReply {
+  bool duplicate = 1;           // #77: nothing changed (already suspect, unknown or expired target, or an old epoch)
+}
 
 enum NoteKind {
   NOTE_KIND_UNSPECIFIED = 0;
@@ -321,7 +324,10 @@ message LeaveNoteRequest {
   Note note = 2;
 }
 
-message LeaveNoteReply {}       // OK. Create-if-absent on note_id, so a retry is harmless
+// OK. Create-if-absent on note_id, so a retry is harmless.
+message LeaveNoteReply {
+  bool duplicate = 1;           // #77: a note with this note_id was already there (a retry): nothing stored
+}
 
 message AckNotesRequest {
   string request_id = 1;
@@ -329,7 +335,10 @@ message AckNotesRequest {
   repeated string note_ids = 3; // the notes it has handled
 }
 
-message AckNotesReply {}        // OK. Handled notes are deleted
+// OK. Handled notes are deleted.
+message AckNotesReply {
+  bool duplicate = 1;           // #77: every listed note was already acked or gone: nothing changed
+}
 
 // A client's presence heartbeat. Each node sets the entry's expiry to its own receipt time plus
 // the registration lease (30 s), in memory only (never written to the storage).

@@ -165,6 +165,8 @@ pub enum Outcome {
     NoteSuperseded,
     /// AckNotes: the listed notes are marked handled and never delivered again.
     Acked,
+    /// AckNotes: every listed note was already acked or gone (a retry); nothing changed (#77).
+    AckDuplicate,
     /// Heartbeat: the entry's in-memory expiry moved.
     Alive,
     /// Heartbeat: an older epoch or a seq not above the last one (a late copy); nothing changed.
@@ -193,6 +195,7 @@ impl Outcome {
             Outcome::NoteDuplicate => "note_duplicate",
             Outcome::NoteSuperseded => "note_superseded",
             Outcome::Acked => "acked",
+            Outcome::AckDuplicate => "ack_duplicate",
             Outcome::Alive => "alive",
             Outcome::HeartbeatIgnored => "heartbeat_ignored",
             Outcome::Unknown => "unknown",
@@ -536,10 +539,20 @@ impl DirectoryRules {
     pub async fn ack_notes(&self, req: &pb::AckNotesRequest) -> Result<Outcome, DirectoryError> {
         need_request_id(&req.request_id)?;
         need_client_id(req.client_id, "client_id")?;
+        // #77: did this ack change anything? Only if one of the notes was still unacked here.
+        let unacked: std::collections::HashSet<String> = self
+            .store
+            .notes_for(req.client_id)
+            .await?
+            .into_iter()
+            .filter(|s| !s.acked)
+            .map(|s| s.note.note_id)
+            .collect();
+        let changes = req.note_ids.iter().any(|id| unacked.contains(id));
         for id in &req.note_ids {
             self.store.ack_note(req.client_id, id).await?;
         }
-        Ok(Outcome::Acked)
+        Ok(if changes { Outcome::Acked } else { Outcome::AckDuplicate })
     }
 
     /// Unexpired, unacked notes for `client_id`, oldest first. Expired ones (tombstones too) are

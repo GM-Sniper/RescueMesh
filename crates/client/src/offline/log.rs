@@ -9,6 +9,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use super::held::HeldLease;
 use super::reconnect::Verdict;
@@ -35,6 +36,8 @@ pub struct LoggedAction {
     pub lease_id: String,
     /// The lease version the client believed it held.
     pub version: u64,
+    /// When the lease's local timer ended (or ends), as known when the client acted.
+    pub lease_until: Instant,
     /// Free text for the log and the panel, e.g. "sent to incident 42".
     pub what: String,
     /// Always true here: done without being able to check with the owner.
@@ -49,8 +52,7 @@ struct Inner {
 }
 
 // FLAG(P6 Habiba): `history()` holds every decided offline action with its verdict (kept,
-// dropped, IN_RECONCILIATION) for the demo panel and the "number of conflicts" and
-// "reconciliation delay" metrics. Tell P3 the CSV columns you want and P3 will write them.
+// dropped, IN_RECONCILIATION) for the demo panel. The CSV for the metrics is `csv.rs`.
 pub struct OfflineLog {
     capacity: usize,
     inner: Mutex<Inner>,
@@ -80,6 +82,7 @@ impl OfflineLog {
             resource_id: lease.resource_id,
             lease_id: lease.lease_id.clone(),
             version: lease.version,
+            lease_until: lease.until,
             what: what.to_string(),
             speculative: true,
         };

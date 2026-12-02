@@ -13,6 +13,7 @@ pub mod peer; // P5, Phase 2: direct client-to-client calls, subscriptions, clie
 pub mod presence; // P1, Phase 2: registering with the directory on all three nodes
 pub mod acquire; // P1, Phase 2: getting a resource from another client (candidate order)
 pub mod offline; // P3, Phase 2: what notes mean, held leases, offline log and reconnect check
+pub mod owner; // P1, Phase 2: a temporary owner side for the peer program, until P2's lease manager
 pub mod dissemination; // P6, Phase 2: forwarding with a hop limit and duplicate suppression
 
 use std::sync::Arc; // shared ownership: the late-plan counter is shared with background tasks
@@ -77,7 +78,23 @@ impl Default for RetryPolicy {
     }
 }
 
+/// Backoff between normal retries (D-14): the first pause is at most 0.25 s, then 0.5, 1, 2 and
+/// 4 s at most. Each pause is random between 0 and that cap ("full jitter"), so clients that
+/// failed together do not all retry together, and a busy cluster gets fewer retries.
+pub const BACKOFF_FIRST_MS: u64 = 250;
+pub const BACKOFF_MAX_MS: u64 = 4_000;
+
 impl RetryPolicy {
+    /// The pause before the next normal try, after `tries` tries: random up to the backoff cap,
+    /// and never past the request's deadline.
+    fn pause_before_retry(&self, tries: u32, start: Instant) -> Duration {
+        let cap_ms = (BACKOFF_FIRST_MS << tries.saturating_sub(1).min(4)).min(BACKOFF_MAX_MS);
+        let b = Uuid::new_v4().as_bytes().to_owned(); // random bits; avoids a new dependency
+        let random = u16::from_le_bytes([b[0], b[1]]) as u64;
+        let pause = Duration::from_millis(cap_ms * random / u16::MAX as u64);
+        pause.min(self.deadline.saturating_sub(start.elapsed()))
+    }
+
     /// May another try start, after `tries` tries, for a request started at `start`?
     fn may_try(&self, tries: u32, start: Instant) -> bool {
         (self.attempts == 0 || tries < self.attempts) && start.elapsed() < self.deadline
@@ -235,11 +252,6 @@ impl ClientMiddleware {
 
         while self.policy.may_try(attempt, start) {
             attempt += 1;
-            if attempt > 1 {
-                // A short random pause (0-50 ms), so many clients retrying together don't all hit the nodes at once.
-                let pause_ms = Uuid::new_v4().as_bytes()[0] as u64 % 51; // a random byte; avoids a new dependency
-                tokio::time::sleep(Duration::from_millis(pause_ms)).await;
-            }
             silent = false; // only the last attempt decides the final status
             let mut contended = false; // the winner said "aborted: resources kept changing, retry"
             let deadline = self.policy.attempt_end(start); // one deadline for the whole attempt
@@ -307,9 +319,10 @@ impl ClientMiddleware {
             }
             // No plan in this attempt. Wait out its deadline before retrying, even if every node
             // already answered: if the winner just died, the others still call it alive for up to
-            // 1.5 s, and a retry before then would only hear "no plan" again.
+            // 1.5 s, and a retry before then would only hear "no plan" again. Then the backoff.
             if self.policy.may_try(attempt, start) {
                 tokio::time::sleep_until(deadline).await;
+                tokio::time::sleep(self.policy.pause_before_retry(attempt, start)).await;
             }
         }
         // No attempt brought a plan before the deadline.
@@ -342,11 +355,6 @@ impl ClientMiddleware {
         let mut attempt = 0u32;
         while self.policy.may_try(attempt, start) {
             attempt += 1;
-            if attempt > 1 {
-                let pause_ms = Uuid::new_v4().as_bytes()[0] as u64 % 51;
-                tokio::time::sleep(Duration::from_millis(pause_ms)).await;
-            }
-
             let deadline = self.policy.attempt_end(start);
             let mut calls = self.send_to_all(&message, deadline);
 
@@ -383,6 +391,7 @@ impl ClientMiddleware {
 
             if self.policy.may_try(attempt, start) {
                 tokio::time::sleep_until(deadline).await;
+                tokio::time::sleep(self.policy.pause_before_retry(attempt, start)).await;
             }
         }
 
@@ -693,11 +702,27 @@ mod tests {
         let policy = RetryPolicy {
             attempt_timeout: Duration::from_millis(50),
             attempts: 0,
-            deadline: Duration::from_secs(5),
+            deadline: Duration::from_secs(10),
         };
         let out = client(&nodes, policy).submit(pb::Incident::default()).await;
         assert_eq!(out.status, SubmitStatus::Ok, "{out:?}");
         assert_eq!(out.attempts, 5, "the old 3-try limit would have given up");
+    }
+
+    // D-14 backoff: each pause is random up to 0.25 s, 0.5, 1, 2, then 4 s at most, and never
+    // runs past the request's deadline.
+    #[test]
+    fn the_backoff_grows_to_4_s_and_stops_at_the_deadline() {
+        let policy = RetryPolicy { attempt_timeout: Duration::from_secs(3), attempts: 0, deadline: Duration::from_secs(35) };
+        let start = Instant::now();
+        for (tries, cap_ms) in [(1, 250), (2, 500), (3, 1_000), (4, 2_000), (5, 4_000), (9, 4_000)] {
+            for _ in 0..50 {
+                assert!(policy.pause_before_retry(tries, start) <= Duration::from_millis(cap_ms));
+            }
+        }
+        let short = RetryPolicy { deadline: Duration::from_millis(1), ..policy };
+        std::thread::sleep(Duration::from_millis(2));
+        assert_eq!(short.pause_before_retry(5, start), Duration::ZERO, "no pause past the deadline");
     }
 
     // D-14: the deadline ends the request, and the last try is cut short to fit inside it.
@@ -711,7 +736,7 @@ mod tests {
         };
         let out = client(&nodes, policy).submit(pb::Incident::default()).await;
         assert_eq!(out.status, SubmitStatus::Timeout, "{out:?}");
-        assert_eq!(out.attempts, 2, "one full try, then one cut at the deadline");
+        assert!((1..=2).contains(&out.attempts), "one full try, then at most one cut at the deadline: {out:?}");
         assert!(
             (450_000..700_000).contains(&out.latency_us),
             "gave up at {} us, not at the 450 ms deadline",

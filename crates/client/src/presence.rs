@@ -506,13 +506,15 @@ impl Presence {
     /// so other clients try it last. Sent in the background (the caller moves on to its next
     /// candidate at once) to all three nodes with the usual delivery rule; nothing is sent
     /// while disconnected.
-    pub fn report_suspect(self: &Arc<Self>, target: ClientId) {
+    /// `epoch` is the target's registration as seen in the Query (D-04): if the target has
+    /// registered again since (a restart), the node ignores this report, so a fresh entry is
+    /// not flagged. 0 = whatever entry is current.
+    pub fn report_suspect(self: &Arc<Self>, target: ClientId, epoch: u64) {
         let request = pb::ReportSuspectRequest {
             request_id: Uuid::new_v4().to_string(),
             reporter: self.identity.client_id,
             target,
-            // TODO(P4's directory PR): also send the target's epoch seen in the Query (D-04).
-            epoch: 0, // P4 merge: 0 = flag the current entry (D-04's "any epoch"); P1 decides the real value
+            epoch,
         };
         self.in_background(request);
     }
@@ -563,28 +565,55 @@ impl Presence {
     /// the notes in that reply are handled before this returns, so the client catches up before
     /// it acts. Notes in the slower nodes' replies (a note only they have) are handled as those
     /// replies arrive.
-    async fn send(self: &Arc<Self>, request: pb::RegisterRequest) -> Result<Registered, PresenceError> {
+    async fn send(self: &Arc<Self>, mut request: pb::RegisterRequest) -> Result<Registered, PresenceError> {
         self.departed.store(false, Ordering::SeqCst); // registered again: heartbeats resume
-        let this = self.clone();
-        let epoch = request.epoch;
-        let wanted: StillWanted = Arc::new(move || this.epoch() == epoch);
-        let this = self.clone();
-        let late: LateOk<pb::RegisterReply> = Arc::new(move |_, reply| {
-            if !reply.notes.is_empty() {
-                let this = this.clone();
-                tokio::spawn(async move { this.deliver(reply.notes).await });
+        let mut handled_on_the_way = Vec::new();
+        loop {
+            let this = self.clone();
+            let epoch = request.epoch;
+            let wanted: StillWanted = Arc::new(move || this.epoch() == epoch);
+            let this = self.clone();
+            let late: LateOk<pb::RegisterReply> = Arc::new(move |_, reply| {
+                if reply.stale && this.epoch() == epoch {
+                    // A slower node holds a newer registration of this client: jump above it.
+                    this.raise_epoch_above(reply.stored_epoch);
+                    tokio::spawn(this.clone().register_in_background());
+                }
+                if !reply.notes.is_empty() {
+                    let this = this.clone();
+                    tokio::spawn(async move { this.deliver(reply.notes).await });
+                }
+            });
+            // If nobody answers, no background resends: `register_until_ok` resends the whole
+            // request itself, so the two never send it twice.
+            let (id, reply) = self.multicast(request.clone(), wanted, late, false).await?;
+            let mut notes = self.deliver(reply.notes).await;
+            if reply.stale {
+                // STALE (D-09): the node holds a newer epoch for this client (its clock went
+                // back after a restart, or a late copy met a Deregister tombstone). Nothing was
+                // written. Register again above the stored epoch: that node cannot answer
+                // STALE to it again, so this ends.
+                self.raise_epoch_above(reply.stored_epoch);
+                handled_on_the_way.append(&mut notes);
+                request = self.request(self.next_epoch());
+                continue;
             }
-        });
-        // If nobody answers, no background resends: `register_until_ok` resends the whole
-        // request itself, so the two never send it twice.
-        let (id, reply) = self.multicast(request.clone(), wanted, late, false).await?;
-        let notes = self.deliver(reply.notes).await;
-        Ok(Registered {
-            request_id: request.request_id,
-            epoch: request.epoch,
-            answered_by: id,
-            expires_in_ms: reply.expires_in_ms,
-            notes,
+            handled_on_the_way.append(&mut notes);
+            return Ok(Registered {
+                request_id: request.request_id,
+                epoch: request.epoch,
+                answered_by: id,
+                expires_in_ms: reply.expires_in_ms,
+                notes: handled_on_the_way,
+            });
+        }
+    }
+
+    /// `register` as a boxed task, for a late STALE reply (a boxed future breaks the type cycle
+    /// register -> send -> its late-reply callback -> register).
+    fn register_in_background(self: Arc<Self>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let _ = self.register().await;
         })
     }
 
@@ -798,6 +827,11 @@ impl Presence {
 
     /// The client's clock in unix ms, but always higher than the last epoch used (two Registers
     /// in the same millisecond, or a clock that stepped back).
+    /// The next epoch will be above `stored` (a node answered STALE with it).
+    fn raise_epoch_above(&self, stored: u64) {
+        self.epoch.fetch_max(stored, Ordering::SeqCst);
+    }
+
     fn next_epoch(&self) -> u64 {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
         let mut last = self.epoch.load(Ordering::SeqCst);
@@ -858,6 +892,7 @@ async fn call<C: DirectoryCall>(
     };
     if let Some(log) = &trace.log {
         log.record(PeerLogRow {
+            attempt: 0, // cloud rows: not counted (resends are marked in `repeat`)
             client_id: trace.me,
             direction: "cloud",
             call: C::NAME,
@@ -912,6 +947,8 @@ pub(crate) mod tests {
         heartbeats: Mutex<Vec<pb::PresenceHeartbeat>>,
         deregisters: Mutex<Vec<pb::DeregisterRequest>>,
         heartbeat_answer: Mutex<pb::PresenceStatus>,
+        /// An epoch this node already holds for the client: a lower Register is answered STALE.
+        held_epoch: Mutex<u64>,
     }
 
     impl FakeState {
@@ -930,7 +967,15 @@ pub(crate) mod tests {
                 heartbeats: Mutex::new(Vec::new()),
                 deregisters: Mutex::new(Vec::new()),
                 heartbeat_answer: Mutex::new(pb::PresenceStatus::Ok),
+                held_epoch: Mutex::new(0),
             }
+        }
+
+        /// This node already holds this epoch for the client (a registration from before a
+        /// clock step back): lower Registers are answered STALE with it.
+        fn holding_epoch(self, epoch: u64) -> Self {
+            *self.held_epoch.lock().unwrap() = epoch;
+            self
         }
 
         /// This node lists exactly these registrations.
@@ -978,9 +1023,10 @@ pub(crate) mod tests {
     #[tonic::async_trait]
     impl Directory for FakeNode {
         async fn register(&self, r: Request<pb::RegisterRequest>) -> Result<Response<pb::RegisterReply>, Status> {
+            let req = r.into_inner();
             let n = {
                 let mut got = self.0.registers.lock().unwrap();
-                got.push(r.into_inner());
+                got.push(req.clone());
                 got.len()
             };
             match self.0.mode {
@@ -990,7 +1036,12 @@ pub(crate) mod tests {
                 _ => {}
             }
             let notes = self.0.notes.lock().unwrap().clone();
-            Ok(Response::new(pb::RegisterReply { expires_in_ms: 1_800_000, notes, ..Default::default() }))
+            let held = *self.0.held_epoch.lock().unwrap();
+            if req.epoch < held {
+                return Ok(Response::new(pb::RegisterReply { stale: true, stored_epoch: held, notes, ..Default::default() }));
+            }
+            *self.0.held_epoch.lock().unwrap() = req.epoch;
+            Ok(Response::new(pb::RegisterReply { expires_in_ms: 1_800_000, notes, stored_epoch: req.epoch, ..Default::default() }))
         }
         async fn ack_notes(&self, r: Request<pb::AckNotesRequest>) -> Result<Response<pb::AckNotesReply>, Status> {
             let ack = r.into_inner();
@@ -1005,7 +1056,7 @@ pub(crate) mod tests {
             if !self.0.keep_acked {
                 self.0.notes.lock().unwrap().retain(|note| !ack.note_ids.contains(&note.note_id));
             }
-            Ok(Response::new(pb::AckNotesReply {}))
+            Ok(Response::new(pb::AckNotesReply::default()))
         }
         async fn query(&self, r: Request<pb::QueryRequest>) -> Result<Response<pb::QueryReply>, Status> {
             let q = r.into_inner();
@@ -1036,11 +1087,11 @@ pub(crate) mod tests {
             r: Request<pb::ReportSuspectRequest>,
         ) -> Result<Response<pb::ReportSuspectReply>, Status> {
             self.0.suspects.lock().unwrap().push(r.into_inner());
-            Ok(Response::new(pb::ReportSuspectReply {}))
+            Ok(Response::new(pb::ReportSuspectReply::default()))
         }
         async fn leave_note(&self, r: Request<pb::LeaveNoteRequest>) -> Result<Response<pb::LeaveNoteReply>, Status> {
             self.0.left_notes.lock().unwrap().push(r.into_inner());
-            Ok(Response::new(pb::LeaveNoteReply {}))
+            Ok(Response::new(pb::LeaveNoteReply::default()))
         }
         async fn heartbeat(&self, r: Request<pb::PresenceHeartbeat>) -> Result<Response<pb::PresenceReply>, Status> {
             self.0.heartbeats.lock().unwrap().push(r.into_inner());
@@ -1131,6 +1182,39 @@ pub(crate) mod tests {
     }
 
     // ---- Register ----
+
+    /// A node holds a newer epoch for this client (its clock went back after a restart) and
+    /// answers STALE: the client registers again above that epoch, on every node.
+    #[tokio::test]
+    async fn a_stale_reply_makes_the_client_register_above_the_stored_epoch() {
+        let ahead = 10_000_000_000_000; // an epoch from a clock far ahead of this one
+        let nodes = vec![Arc::new(FakeState::new(Mode::Ok).holding_epoch(ahead))];
+        let (p, nodes, _) = start(nodes, Arc::new(StandInNoteHandler)).await;
+        let done = p.register().await.unwrap();
+        assert!(done.epoch > ahead, "registered above the stored epoch: {}", done.epoch);
+        let sent = registers(&nodes[0]);
+        assert_eq!(sent.len(), 2, "the STALE try, then one above it");
+        assert!(sent[0].epoch < ahead && sent[1].epoch == done.epoch);
+    }
+
+    /// The first OK came from an up-to-date node; a slower one answers STALE afterwards. The
+    /// client still registers again above it, in the background.
+    #[tokio::test]
+    async fn a_late_stale_reply_also_makes_the_client_register_above_it() {
+        let ahead = 10_000_000_000_000;
+        let nodes = vec![
+            Arc::new(FakeState::new(Mode::Ok)),
+            Arc::new(FakeState::new(Mode::Slow(150)).holding_epoch(ahead)),
+        ];
+        let (p, nodes, _) = start(nodes, Arc::new(StandInNoteHandler)).await;
+        let first = p.register().await.unwrap();
+        assert!(first.epoch < ahead, "done at the first OK, from the up-to-date node");
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert!(p.epoch() > ahead, "jumped above the late STALE: {}", p.epoch());
+        for n in &nodes {
+            assert_eq!(registers(n).last().unwrap().epoch, p.epoch(), "the new epoch reached every node");
+        }
+    }
 
     #[tokio::test]
     async fn register_reaches_all_three_with_one_request_id_and_epoch() {
@@ -1454,7 +1538,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn suspect_reports_and_notes_go_to_every_node_in_the_background() {
         let (p, nodes, faults) = presence(&[Mode::Ok, Mode::SilentFirst(0), Mode::Ok]).await;
-        p.report_suspect(10_077);
+        p.report_suspect(10_077, 0);
         p.leave_note(pb::Note { note_id: "need-1".into(), to: 10_077, from: 10_001, ..Default::default() });
         tokio::time::sleep(Duration::from_millis(150)).await;
         for f in &nodes {
@@ -1464,7 +1548,7 @@ pub(crate) mod tests {
             assert_eq!(f.left_notes.lock().unwrap()[0].note.as_ref().unwrap().note_id, "need-1");
         }
         faults.disconnect();
-        p.report_suspect(10_078);
+        p.report_suspect(10_078, 0);
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(nodes[0].suspects.lock().unwrap().len(), 1, "nothing sent while disconnected");
     }
