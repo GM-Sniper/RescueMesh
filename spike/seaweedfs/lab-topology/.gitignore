@@ -1,0 +1,7 @@
+# Per-object manifests are ~1.4 MB each and are rebuilt by every `fix2_repro.py write`.
+results/*-manifest.json
+__pycache__/
+# Raw per-trial race logs and their console output (up to 9 MB each): committed gzipped (*.gz); `gunzip -k` before re-analysing.
+results/race-fail-*-create.json
+results/race-fail-*-cas.json
+results/race-fail-*.stdout

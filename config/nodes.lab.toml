@@ -58,3 +58,8 @@ endpoint = "http://127.0.0.1:8333"  # this machine's own S3 gateway (one per mac
 bucket = "rescuemesh"   # reset between runs = DELETE this bucket, never a new name per run
 lease_ms = 10000        # a resource claim frees itself after this if its request never commits
 request_timeout_ms = 2500  # per gateway call; racing writers can wait ~1 s on the gateway's lock
+# Client-to-client calls (P5, Phase 2). Optional: these are the defaults.
+[peer]
+contact_timeout_ms = 1000    # wait this long for a peer before treating it as silent
+reply_memory_ms = 120000     # keep the reply to a message_id this long (at least 10 x the timeout)
+max_failed_pushes = 2        # drop a subscriber after this many failed pushes in a row

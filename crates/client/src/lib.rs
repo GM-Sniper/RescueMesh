@@ -9,6 +9,10 @@
 //! to all of them at once, the first reply with a plan wins, and a request with no plan
 //! before the attempt deadline is retried with the same request_id (`RetryPolicy`).
 
+pub mod peer; // P5, Phase 2: direct client-to-client calls, subscriptions, client fault injection
+pub mod presence; // P1, Phase 2: registering with the directory on all three nodes
+pub mod acquire; // P1, Phase 2: getting a resource from another client (candidate order)
+pub mod offline; // P3, Phase 2: what notes mean, held leases, offline log and reconnect check
 use std::sync::Arc; // shared ownership: the late-plan counter is shared with background tasks
 use std::sync::atomic::{AtomicU64, Ordering}; // a counter many tasks can add to without a lock
 use std::time::{Duration, Instant}; // Duration = a length of time; Instant = a stopwatch reading
@@ -45,21 +49,42 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 /// of the normal attempts. Each waits 25 ms to 0.8 s (growing), so 8 of them add at most ~4 s.
 pub const MAX_QUICK_RETRIES: u32 = 8;
 
-/// When to give up on an attempt and retry (Step B). Final values: P1's design log.
+/// When to give up on an attempt and retry (Step B), and when to give up on the request (D-14).
+/// Final values: P1's design log.
 #[derive(Debug, Clone, Copy)] // lets us print and copy it
 pub struct RetryPolicy {
     pub attempt_timeout: Duration, // how long one attempt waits for a plan: the client's failure detection
-    pub attempts: u32,             // tries in total, the first one included (1 = never retry)
+    pub attempts: u32,             // most tries, the first one included (1 = never retry, 0 = no limit: the deadline decides)
+    pub deadline: Duration,        // D-14: the whole request, all tries together; no new try starts after it
 }
 
 impl Default for RetryPolicy {
-    /// 2 s per attempt: longer than the nodes' suspicion time (1.5 s) + bid timeout (0.3 s)
-    /// + planning, so when a winner dies, the retry arrives after the others treat it as down.
+    /// D-14: keep retrying until 35 s, with no fixed number of tries. A busy system made the old
+    /// "3 tries" run out long before that.
+    /// 3 s per attempt: longer than the node's storage timeout (2.5 s), so an attempt is not
+    /// given up while the node is still writing, and longer than the nodes' suspicion time
+    /// (1.5 s) + bid timeout (0.3 s) + planning, so when a winner dies, the retry arrives after
+    /// the others treat it as down. Giving up an attempt never drops work: the node runs it on
+    /// its own, and a retry with the same request_id joins it.
     fn default() -> Self {
         RetryPolicy {
-            attempt_timeout: Duration::from_secs(2),
-            attempts: 3,
+            attempt_timeout: Duration::from_secs(3),
+            attempts: 0,
+            deadline: Duration::from_secs(35),
         }
+    }
+}
+
+impl RetryPolicy {
+    /// May another try start, after `tries` tries, for a request started at `start`?
+    fn may_try(&self, tries: u32, start: Instant) -> bool {
+        (self.attempts == 0 || tries < self.attempts) && start.elapsed() < self.deadline
+    }
+
+    /// When the try starting now ends: one attempt's time, but never past the request's deadline.
+    fn attempt_end(&self, start: Instant) -> tokio::time::Instant {
+        let left = self.deadline.saturating_sub(start.elapsed());
+        tokio::time::Instant::now() + self.attempt_timeout.min(left)
     }
 }
 
@@ -128,6 +153,7 @@ impl ClientMiddleware {
             policy: RetryPolicy {
                 attempt_timeout: timeout,
                 attempts: 1,
+                deadline: timeout,
             }, // Step A behaviour: one try
             late_plans: Arc::new(AtomicU64::new(0)),
         })
@@ -205,7 +231,7 @@ impl ClientMiddleware {
         let mut quick_retries = 0u32; // retries after an explicit "aborted" (see below)
         let mut attempt = 0u32;
 
-        while attempt < self.policy.attempts {
+        while self.policy.may_try(attempt, start) {
             attempt += 1;
             if attempt > 1 {
                 // A short random pause (0-50 ms), so many clients retrying together don't all hit the nodes at once.
@@ -214,7 +240,7 @@ impl ClientMiddleware {
             }
             silent = false; // only the last attempt decides the final status
             let mut contended = false; // the winner said "aborted: resources kept changing, retry"
-            let deadline = tokio::time::Instant::now() + self.policy.attempt_timeout; // one deadline for the whole attempt
+            let deadline = self.policy.attempt_end(start); // one deadline for the whole attempt
             let mut calls = self.send_to_all(&message, deadline); // every node at once, so nobody waits on the slowest
             while let Some(joined) = calls.join_next().await {
                 // answers in the order they arrive
@@ -265,7 +291,7 @@ impl ClientMiddleware {
                 }
             }
             // The winner is alive and answered "aborted": other requests kept taking the
-            // resources it planned with (contention under load). Waiting out the 2 s deadline
+            // resources it planned with (contention under load). Waiting out the attempt's deadline
             // would gain nothing, so retry after a short random pause, growing 25-50, 50-100,
             // ... up to 400-800 ms, so clients that collided do not collide again. These quick
             // retries do not use up the normal attempts: up to MAX_QUICK_RETRIES of them.
@@ -280,11 +306,11 @@ impl ClientMiddleware {
             // No plan in this attempt. Wait out its deadline before retrying, even if every node
             // already answered: if the winner just died, the others still call it alive for up to
             // 1.5 s, and a retry before then would only hear "no plan" again.
-            if attempt < self.policy.attempts {
+            if self.policy.may_try(attempt, start) {
                 tokio::time::sleep_until(deadline).await;
             }
         }
-        // No attempt brought a plan.
+        // No attempt brought a plan before the deadline.
         let status = if silent {
             SubmitStatus::Timeout
         } else {
@@ -292,7 +318,7 @@ impl ClientMiddleware {
         };
         let mut outcome =
             SubmitOutcome::failed(request_id, micros_since(start), status, last_error);
-        outcome.attempts = self.policy.attempts + quick_retries;
+        outcome.attempts = attempt + quick_retries;
         outcome.no_plan_replies = no_plan_replies;
         outcome
     }
@@ -311,13 +337,15 @@ impl ClientMiddleware {
         let start = Instant::now();
         let mut last_error = String::from("no node confirmed the resolve request");
 
-        for attempt in 1..=self.policy.attempts {
+        let mut attempt = 0u32;
+        while self.policy.may_try(attempt, start) {
+            attempt += 1;
             if attempt > 1 {
                 let pause_ms = Uuid::new_v4().as_bytes()[0] as u64 % 51;
                 tokio::time::sleep(Duration::from_millis(pause_ms)).await;
             }
 
-            let deadline = tokio::time::Instant::now() + self.policy.attempt_timeout;
+            let deadline = self.policy.attempt_end(start);
             let mut calls = self.send_to_all(&message, deadline);
 
             while let Some(joined) = calls.join_next().await {
@@ -351,7 +379,7 @@ impl ClientMiddleware {
                 }
             }
 
-            if attempt < self.policy.attempts {
+            if self.policy.may_try(attempt, start) {
                 tokio::time::sleep_until(deadline).await;
             }
         }
@@ -359,7 +387,7 @@ impl ClientMiddleware {
         ResolveOutcome {
             ok: false,
             latency_us: micros_since(start),
-            attempts: self.policy.attempts,
+            attempts: attempt,
             error: Some(last_error),
         }
     }
@@ -594,6 +622,7 @@ mod tests {
     const FAST: RetryPolicy = RetryPolicy {
         attempt_timeout: Duration::from_millis(300),
         attempts: 3,
+        deadline: Duration::from_secs(35),
     };
     #[tokio::test]
     async fn resolve_succeeds_without_waiting_for_a_plan() {
@@ -648,6 +677,46 @@ mod tests {
         assert_eq!(out.attempts, 1);
     }
 
+    // D-14: with no limit on tries, a busy cluster is retried until the deadline, not 3 times.
+    #[tokio::test]
+    async fn without_a_try_limit_the_client_keeps_trying_past_three() {
+        let (nodes, _) = start(&[|n| {
+            if n <= 4 {
+                Act::Fail
+            } else {
+                Act::Plan { after_ms: 0, duplicate: false }
+            }
+        }])
+        .await;
+        let policy = RetryPolicy {
+            attempt_timeout: Duration::from_millis(50),
+            attempts: 0,
+            deadline: Duration::from_secs(5),
+        };
+        let out = client(&nodes, policy).submit(pb::Incident::default()).await;
+        assert_eq!(out.status, SubmitStatus::Ok, "{out:?}");
+        assert_eq!(out.attempts, 5, "the old 3-try limit would have given up");
+    }
+
+    // D-14: the deadline ends the request, and the last try is cut short to fit inside it.
+    #[tokio::test]
+    async fn the_deadline_ends_the_request_and_cuts_the_last_try() {
+        let (nodes, _) = start(&[|_| Act::Hang, |_| Act::Hang]).await;
+        let policy = RetryPolicy {
+            attempt_timeout: Duration::from_millis(300),
+            attempts: 0,
+            deadline: Duration::from_millis(450),
+        };
+        let out = client(&nodes, policy).submit(pb::Incident::default()).await;
+        assert_eq!(out.status, SubmitStatus::Timeout, "{out:?}");
+        assert_eq!(out.attempts, 2, "one full try, then one cut at the deadline");
+        assert!(
+            (450_000..700_000).contains(&out.latency_us),
+            "gave up at {} us, not at the 450 ms deadline",
+            out.latency_us
+        );
+    }
+
     // Step B plan, multicast check: the calls run at the same time, the first plan wins,
     // later plans are ignored (and counted), and nothing waits on the slowest node.
     #[tokio::test]
@@ -667,6 +736,7 @@ mod tests {
         let policy = RetryPolicy {
             attempt_timeout: Duration::from_secs(2),
             attempts: 1,
+            deadline: Duration::from_secs(35),
         };
         let client = client(&nodes, policy);
         let out = client.submit(pb::Incident::default()).await;

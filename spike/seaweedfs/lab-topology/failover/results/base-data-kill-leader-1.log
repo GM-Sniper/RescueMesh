@@ -1,0 +1,201 @@
+== 02:15:47 base-data-kill-leader-1  MASTER_EXTRA=''
+/usr/bin/weed master -ip=pc1 -port=9333 -mdir=/data/master -peers=pc1:9333,pc2:9333,pc3:9333 -defaultReplication=001 -volumeSizeLimitMB=256 -electionTimeout=3s
+leader pc1:9333.19333; data-kill on pc1
+{
+ "mode": "data-kill",
+ "target": "leader",
+ "pc": "pc1",
+ "old_leader": "pc1:9333.19333",
+ "master_flags": "-electionTimeout=3s ",
+ "fail_at": 1796084190.738,
+ "fail_call_s": 0.061,
+ "live_gateways": [
+  "http://pc2:8333",
+  "http://pc3:8333"
+ ],
+ "live_masters": [
+  "http://pc1:9333",
+  "http://pc2:9333",
+  "http://pc3:9333"
+ ],
+ "leader_changes": [],
+ "new_leader_self_s": 0.19,
+ "new_leader_agreed_s": 0.2,
+ "assign": {
+  "ops": 679,
+  "bad": 0,
+  "slowest_s": 0.01,
+  "statuses": {
+   "200": 679
+  },
+  "recovered_s": 0.0
+ },
+ "write": {
+  "ops": 452,
+  "bad": 15,
+  "slowest_s": 3.02,
+  "statuses": {
+   "200": 437,
+   "503": 15
+  },
+  "recovered_s": 5.74,
+  "first_ok_end_s": 0.12
+ },
+ "read": {
+  "ops": 182,
+  "bad": 0,
+  "slowest_s": 0.02,
+  "statuses": {
+   "200": 182
+  },
+  "recovered_s": 0.0
+ },
+ "load": {
+  "ops": 6008,
+  "bad": 206,
+  "slowest_s": 3.02,
+  "statuses": {
+   "200": 5802,
+   "503": 206
+  },
+  "recovered_s": 6.05,
+  "first_ok_end_s": 0.01
+ },
+ "writes_started_first_2s": [
+  [
+   0.12,
+   0.0,
+   200
+  ],
+  [
+   0.14,
+   0.0,
+   200
+  ],
+  [
+   0.32,
+   0.0,
+   200
+  ],
+  [
+   0.34,
+   0.0,
+   200
+  ],
+  [
+   0.52,
+   0.0,
+   200
+  ],
+  [
+   0.54,
+   0.0,
+   200
+  ],
+  [
+   0.72,
+   3.01,
+   503
+  ],
+  [
+   0.74,
+   3.01,
+   503
+  ],
+  [
+   0.92,
+   3.02,
+   503
+  ],
+  [
+   0.94,
+   0.0,
+   200
+  ],
+  [
+   1.12,
+   0.01,
+   503
+  ],
+  [
+   1.14,
+   0.01,
+   503
+  ],
+  [
+   1.32,
+   0.0,
+   200
+  ],
+  [
+   1.34,
+   0.0,
+   200
+  ],
+  [
+   1.52,
+   0.01,
+   503
+  ],
+  [
+   1.54,
+   0.0,
+   200
+  ],
+  [
+   1.72,
+   0.0,
+   200
+  ],
+  [
+   1.74,
+   0.0,
+   200
+  ],
+  [
+   1.92,
+   0.0,
+   200
+  ],
+  [
+   1.94,
+   0.0,
+   200
+  ]
+ ]
+}
+-- pc1 master.log election lines
+I1201 00:15:49.677876 master_server.go:352 [pc1:9333.19333]  - is the leader.
+I1201 00:15:49.679963 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:49.681947 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:49.683591 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:50.685615 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:50.687104 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:50.688220 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:51.186268 masterclient.go:844 No existing leader found!
+I1201 00:15:51.186331 master_server.go:317 leader change event:  => pc1:9333.19333
+I1201 00:15:51.186344 master_server.go:320 [pc1:9333.19333] pc1:9333.19333 becomes leader.
+I1201 00:15:51.227186 cluster_commands.go:54 TopologyId generated and applied on leader: 917156b1-e4a6-4141-a977-f7fdc57a31cf
+I1201 00:15:51.690510 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc1:9333.19333"}
+-- pc2 master.log election lines
+I1201 00:15:49.586178 raft_server.go:253 current cluster leader: 
+I1201 00:15:49.586201 master_server.go:352 [pc2:9333.19333]  - is the leader.
+I1201 00:15:49.590111 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:50.592210 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:50.593563 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:50.594220 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:51.187659 master_server.go:317 leader change event:  => pc1:9333.19333
+I1201 00:15:51.187678 master_server.go:320 [pc2:9333.19333] pc1:9333.19333 becomes leader.
+I1201 00:15:51.599042 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc1:9333.19333"}
+-- pc3 master.log election lines
+I1201 00:15:49.622389 raft_server.go:253 current cluster leader: 
+I1201 00:15:49.622416 master_server.go:352 [pc3:9333.19333]  - is the leader.
+I1201 00:15:49.626381 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:49.627295 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:50.630522 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:50.632497 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:50.633426 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 00:15:51.187660 master_server.go:317 leader change event:  => pc1:9333.19333
+I1201 00:15:51.187680 master_server.go:320 [pc3:9333.19333] pc1:9333.19333 becomes leader.
+I1201 00:15:51.635680 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc1:9333.19333"}
+== 02:17:27 done base-data-kill-leader-1

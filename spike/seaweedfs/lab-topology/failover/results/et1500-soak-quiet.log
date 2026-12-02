@@ -1,0 +1,52 @@
+== 03:11:08 et1500-soak-quiet  MASTER_EXTRA='-electionTimeout=1500ms'
+/usr/bin/weed master -ip=pc1 -port=9333 -mdir=/data/master -peers=pc1:9333,pc2:9333,pc3:9333 -defaultReplication=001 -volumeSizeLimitMB=256 -electionTimeout=3s -electionTimeout=1500ms
+{
+ "master_flags": "-electionTimeout=3s -electionTimeout=1500ms",
+ "seconds": 245.5,
+ "pause_target": "leader",
+ "leader_changes": [],
+ "freezes": [],
+ "writes": {
+  "ops": 3603,
+  "bad": 0
+ },
+ "assigns": {
+  "ops": 3603,
+  "bad": 0
+ }
+}
+-- pc1 master.log election lines
+I1201 01:11:10.067417 master_server.go:352 [pc1:9333.19333]  - is the leader.
+I1201 01:11:10.069638 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:10.071832 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:10.073628 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:11.075783 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:11.077634 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:11.079683 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:11.693297 masterclient.go:844 No existing leader found!
+I1201 01:11:11.693360 master_server.go:317 leader change event:  => pc1:9333.19333
+I1201 01:11:11.693409 master_server.go:320 [pc1:9333.19333] pc1:9333.19333 becomes leader.
+I1201 01:11:11.727296 cluster_commands.go:54 TopologyId generated and applied on leader: e52267b5-e42b-4882-819e-74656e6a6d19
+I1201 01:11:12.082857 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc1:9333.19333"}
+-- pc2 master.log election lines
+I1201 01:11:09.969954 raft_server.go:253 current cluster leader: 
+I1201 01:11:09.969983 master_server.go:352 [pc2:9333.19333]  - is the leader.
+I1201 01:11:09.971531 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:09.973178 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:10.976242 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:10.978040 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:10.979629 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:11.694907 master_server.go:317 leader change event:  => pc1:9333.19333
+I1201 01:11:11.694927 master_server.go:320 [pc2:9333.19333] pc1:9333.19333 becomes leader.
+I1201 01:11:11.982720 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc1:9333.19333"}
+-- pc3 master.log election lines
+I1201 01:11:09.902089 raft_server.go:253 current cluster leader: 
+I1201 01:11:09.902116 master_server.go:352 [pc3:9333.19333]  - is the leader.
+I1201 01:11:09.906300 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:10.909152 masterclient.go:425 .master masterClient failed to receive from pc1:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:10.910291 masterclient.go:425 .master masterClient failed to receive from pc2:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:10.910870 masterclient.go:425 .master masterClient failed to receive from pc3:9333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1201 01:11:11.695182 master_server.go:317 leader change event:  => pc1:9333.19333
+I1201 01:11:11.695199 master_server.go:320 [pc3:9333.19333] pc1:9333.19333 becomes leader.
+I1201 01:11:11.914558 masterclient.go:564 updateVidMap ignore short heartbeat: volume_location:{leader:"pc1:9333.19333"}
+== 03:15:56 done et1500-soak-quiet
