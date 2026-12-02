@@ -1055,7 +1055,7 @@ pub(crate) mod tests {
             if !self.0.keep_acked {
                 self.0.notes.lock().unwrap().retain(|note| !ack.note_ids.contains(&note.note_id));
             }
-            Ok(Response::new(pb::AckNotesReply {}))
+            Ok(Response::new(pb::AckNotesReply::default()))
         }
         async fn query(&self, r: Request<pb::QueryRequest>) -> Result<Response<pb::QueryReply>, Status> {
             let q = r.into_inner();
@@ -1086,11 +1086,11 @@ pub(crate) mod tests {
             r: Request<pb::ReportSuspectRequest>,
         ) -> Result<Response<pb::ReportSuspectReply>, Status> {
             self.0.suspects.lock().unwrap().push(r.into_inner());
-            Ok(Response::new(pb::ReportSuspectReply {}))
+            Ok(Response::new(pb::ReportSuspectReply::default()))
         }
         async fn leave_note(&self, r: Request<pb::LeaveNoteRequest>) -> Result<Response<pb::LeaveNoteReply>, Status> {
             self.0.left_notes.lock().unwrap().push(r.into_inner());
-            Ok(Response::new(pb::LeaveNoteReply {}))
+            Ok(Response::new(pb::LeaveNoteReply::default()))
         }
         async fn heartbeat(&self, r: Request<pb::PresenceHeartbeat>) -> Result<Response<pb::PresenceReply>, Status> {
             self.0.heartbeats.lock().unwrap().push(r.into_inner());
