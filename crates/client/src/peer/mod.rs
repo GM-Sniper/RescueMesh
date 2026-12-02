@@ -41,12 +41,15 @@ mod faults;
 mod handler;
 mod log;
 mod node;
+mod seeded;
 mod server;
 mod subscriptions;
 mod zones;
 
 #[cfg(test)]
 mod retry_tests;
+#[cfg(test)]
+mod seeded_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
@@ -60,5 +63,6 @@ pub use faults::FaultSwitch;
 pub use handler::{PeerHandler, StandInHandler};
 pub use log::{ATTEMPT_MEMORY, AttemptCounter, FLUSH_EVERY, FLUSH_EVERY_ROWS, PeerLog, PeerLogRow};
 pub use node::{PeerConfig, PeerNode};
+pub use seeded::{FaultKind, SeededFaults};
 pub use subscriptions::{EndpointResolver, PushReport, StaticResolver, Subscriptions};
 pub use zones::{GRID, MyZoneSubscriptions, ZoneKey, ZoneSubscriptions, check_zones, zone_key, zone_of};
