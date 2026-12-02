@@ -28,7 +28,7 @@ Most logs already exist in `main`. Only four things are missing, listed under "T
 | `elections-node<N>.csv` | P3 | `run_id,node_id,request_id,round,bids,winner,duration_us,waited_full_t,late_bids,split_decision,bid_calls_sent,wall_ts_us` (fault rounds are `fault-<round>`) |
 | `faults-node<N>.csv` | P5 | `run_id,node_id,event,fault_id,peer_id,duration_ms,wall_ts_us` (`MUTE_START`, `MUTE_END`, `peer_down`, `peer_up`, `READY`, ...) |
 | `requests-node<N>.csv` | P1 | `run_id,node_id,request_id,event,detail,duration_us,wall_ts_us` (`START`, `SNAPSHOT`, `COMMIT`, `END`) |
-| `node_metrics-node<N>.csv` | P6 | `node_id,wall_ts_us,queue_len,cpu_pct,service_ms,load_score`, once per second (**memory and network to add**, below) |
+| `node_metrics-node<N>.csv` | P6 | `node_id,wall_ts_us,queue_len,cpu_pct,service_ms,load_score,mem_mb,net_rx_kbps,net_tx_kbps`, once per second (memory and network added Dec 2) |
 | `peer-calls` (one per client process) | P5 (peer calls), P1 (cloud calls) | `run_id,client_id,direction,call,peer_client,peer_addr,message_id,result,repeat,latency_us,wall_ts_us`. `direction`: `out` / `in` for peer calls, **`cloud`** for the middleware's calls to the nodes (`Register`, `Query`, `Heartbeat`, ...; `peer_client` = the node) |
 | `directory-node<N>.csv` | P1, P4 | `run_id,node_id,call,request_id,client_id,epoch,outcome,duration_us,wall_ts_us` (outcome words in `docs/p4-directory.md`, "Experiment logs (for P6)") |
 | `directory-sync-node<N>.csv` | P4 | `run_id,node_id,kind,peer,buckets_compared,buckets_differing,pulled,pushed,duration_us,outcome,wall_ts_us` |
@@ -76,9 +76,9 @@ Written by the simulator (`crates/loadgen/src/bin/simulator.rs`), together with 
 
 `outcome`: `granted`, `none_available`, `offline` (the client was disconnected) or `no_directory`. `tried` / `silent` / `busy`: owners asked, and how many were silent or busy. `latency_us`: from the directory Query to the final answer (P1's `acquire`).
 
-#### 4. `node_metrics-node<N>.csv`: **P6**, new columns at the end
+#### 4. `node_metrics-node<N>.csv`: **P6, done (Dec 2)**
 
-`... ,mem_mb,net_rx_kbps,net_tx_kbps`: the node process's memory (resident, MB) and the machine's network receive and send rate over the last second. Older files without them still read.
+`... ,mem_mb,net_rx_kbps,net_tx_kbps`: the node process's memory (resident set, MB) and the machine's network receive and send rate since the previous row (kbit/s, all interfaces, so on a lab PC it includes SeaweedFS traffic; loopback is counted on Linux, not on Windows). A file from before these columns is renamed to `node_metrics-node<N>.old-<unix s>.csv` when the node starts, never appended to.
 
 ## Metric definitions (one table, for the report)
 
@@ -93,15 +93,23 @@ Each metric is reported as the **mean and standard deviation over at least 3 run
 | Behaviour before, during and after a failure | met, retried and lost requests, and latency, split by whether the request overlapped a fault | loadgen `<run>.csv` + `faults-node<N>` | `reliability`, `failover` |
 | Recovery time | from `MUTE_END` (or restart) to the node's `READY` row, same node | `faults-node<N>` | `failover` |
 | Failover time | latency of the requests the failure caught that a retry saved | loadgen `<run>.csv` + `faults-node<N>` | `failover` |
-| Discovery query latency | client: `Query` send to reply (`direction = cloud`); node: `query` handling time | `peer-calls`, `directory-node<N>` | P6 script (client side); `scripts/directory_metrics.py` (node side) |
+| Discovery query latency | client: `Query` send to reply (`direction = cloud`); node: `query` handling time | `peer-calls`, `directory-node<N>` | `phase2` (client side); `scripts/directory_metrics.py` (node side) |
 | Presence-table convergence | from a Register that changed the table to the first sample at which all three nodes' digests are equal; also first-to-last node row for the same `(client_id, epoch)` | `directory-node<N>`, `directory-digest-node<N>` | `scripts/directory_metrics.py` (P4) |
-| Peer delivery latency | send to reply of a peer call, by call type, `direction = out`, `result` not `SILENT` | `peer-calls` | P6 script |
-| Duplicate rate | repeated deliveries / all deliveries of `Forward`: `repeat = 1` rows over all `in` `Forward` rows, plus `dissemination` `duplicate` rows | `peer-calls`, `dissemination` | P6 script |
-| Forwarding overhead | `Forward` copies sent per message, and per client reached (= copies / distinct clients with a `new` row) | `dissemination` | P6 script |
-| Dissemination convergence | per message: last `new` receive minus `originate` (two machines: clock caveat) | `dissemination` | P6 script |
-| Offline reconciliation delay | per reconnect: from `reconnected` to the client's last `decided` row for that reconnect (one machine) | `offline` | P6 script |
-| Number and type of conflicts | distinct `lease_id`s with `STALE` or `IN_RECONCILIATION`, by `conflict_type`; plus `decided` rows with verdict `IN_RECONCILIATION` | `leases`, `offline` | P6 script |
-| CPU, memory, network, queue use | per node per second: `cpu_pct`, `mem_mb`, `net_rx_kbps` / `net_tx_kbps`, `queue_len`; mean and peak per run | `node_metrics-node<N>` | P6 script |
+| Peer delivery latency | send to reply of a peer call, by call type, `direction = out`, `result` not `SILENT` | `peer-calls` | `phase2` |
+| Duplicate rate | repeated deliveries / all deliveries of `Forward`: `repeat = 1` rows over all `in` `Forward` rows, plus `dissemination` `duplicate` rows | `peer-calls`, `dissemination` | `phase2` |
+| Forwarding overhead | `Forward` copies sent per message, and per client reached (= copies / distinct clients with a `new` row) | `dissemination` | `phase2` |
+| Dissemination convergence | per message: last `new` receive minus `originate` (two machines: clock caveat) | `dissemination` | `phase2` |
+| Offline reconciliation delay | per reconnect: from `reconnected` to the client's last `decided` row for that reconnect (one machine) | `offline` | `phase2` |
+| Number and type of conflicts | distinct `lease_id`s with `STALE` or `IN_RECONCILIATION`, by `conflict_type`; plus `decided` rows with verdict `IN_RECONCILIATION` | `leases`, `offline` | `phase2` |
+| CPU, memory, network, queue use | per node per second: `cpu_pct`, `mem_mb`, `net_rx_kbps` / `net_tx_kbps`, `queue_len`; mean and peak per run | `node_metrics-node<N>` | `phase2` |
+
+**`phase2`** (`crates/loadgen/src/bin/phase2.rs`) computes every row marked `phase2` from one or more run folders, per run and, for 2 runs or more, the mean ± standard deviation:
+
+```
+cargo run --release -p loadgen --bin phase2 -- results/sim-r1 results/sim-r2 results/sim-r3
+```
+
+Put every log of a run in its folder (the simulator's `logs/` from each PC, and each node's `logs/`, in any subfolders). Rows are kept by `run_id` (the folder name, or `--run-id`); `node_metrics` rows by the run's time window.
 
 ## Experiment rules (grading)
 
