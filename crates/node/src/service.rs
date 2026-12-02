@@ -460,6 +460,7 @@ pub(crate) async fn handle_inject_fault(
         }));
     }
 
+    let in_flight = crate::fault_log::requests_in_flight(state); // N4: before the mute starts
     let duration = Duration::from_millis(cmd.duration_ms);
     // P3: not ready from now until the rejoin rule passes after the mute.
     state.set_ready(false);
@@ -472,8 +473,7 @@ pub(crate) async fn handle_inject_fault(
         "muted"
     );
     if let Some(log) = &state.fault_log {
-        log.mute_start(&cmd.fault_id, cmd.duration_ms);
-    }
+        log.mute_start_in_flight(&cmd.fault_id, cmd.duration_ms, &in_flight);    }
     // Logging only: the node wakes up by itself when muted_until passes. No overlap is
     // possible, because a muted node holds (ignores) new fault orders at the gate.
     let fault_id = cmd.fault_id.clone();
