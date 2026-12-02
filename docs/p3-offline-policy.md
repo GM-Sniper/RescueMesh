@@ -45,18 +45,21 @@ The owner's answer is the truth. Each logged action gets one verdict:
 | A later action on the same resource is about a newer lease | **Dropped**: replaced by a newer state |
 | The owner is silent | **Pending**: stays in the log, still speculative, checked again at the next reconnect |
 | Used, and the owner holds the lease at the same version | **Kept** |
-| Used, but the owner holds another version or no longer holds it | **IN_RECONCILIATION**: shown in the log and the panel, never accepted silently |
+| Used, but the owner holds another version or no longer holds it | **IN_RECONCILIATION**: shown in the log and the panel, never accepted silently. Labelled `taken_back` (the owner left a return note), `lease_ended` (the timer ended and no such note came) or `stale_version` (any other mismatch) |
 | Released, and the owner still holds it | **Kept**: the Release is sent now |
 | Released, and the owner no longer holds it | **Dropped**: nothing left to give back |
 
 Lease copies follow the Contract's STALE rule: a copy the owner no longer holds at that version is dropped. A copy whose timer ended, with nothing logged on it, is dropped without asking anyone.
 
-**Example (unplugged cable).** F holds H's ambulance (lease L1, version 1) and is unplugged. F sends the ambulance to incident 42, so the log gets "Used L1 v1, speculative". H wants it back for a more urgent request, finds F silent, and leaves a RETURN_RESOURCE note. F comes back and registers. It gets the note first, drops its L1 copy and acks the note. Then the check asks H about L1, H says it no longer holds it, and the "Used L1" action is marked IN_RECONCILIATION. The conflict is visible instead of silently accepted. Test: `offline::tests::on_reconnect_notes_come_first_then_the_check`.
+**Example (unplugged cable).** F holds H's ambulance (lease L1, version 1) and is unplugged. F sends the ambulance to incident 42, so the log gets "Used L1 v1, speculative". H wants it back for a more urgent request, finds F silent, and leaves a RETURN_RESOURCE note. F comes back and registers. It gets the note first, drops its L1 copy and acks the note. Then the check asks H about L1, H says it no longer holds it, and the "Used L1" action is marked IN_RECONCILIATION (`taken_back`). The conflict is visible instead of silently accepted. Test: `offline::tests::on_reconnect_notes_come_first_then_the_check`.
+
+**Evidence.** `offline/csv.rs` writes one row per offline event, in P6's `offline` log format: the speculative action, the notes handled on return, and each verdict with its label.
 
 ## 5. Limits (honest)
 
 - **Obsolete wins over conflict.** An action older than 120 s is dropped even if it would have been a conflict. Leases last 10 s, so after two minutes the action is long over; we report current state, not history.
-- **No read-only lease check in the Contract.** The check needs the owner's current version of a lease. The closest call is Renew, which also extends the lease. This is open with P1 and P2.
+- **No read-only lease check in the Contract.** The check needs the owner's current version of a lease, so the middleware asks with a Renew, which also changes the owner's version. If the owner handles the Renew but its reply is lost, the two sides hold different versions, and the next check can show a valid use as IN_RECONCILIATION. Reusing the same message_id for that question avoids this while the owner remembers its reply (120 s).
+- **A lease that ended normally also shows as a conflict.** If a client uses a lease in time and comes back after it ended, the owner answers STALE, which does not say whether the lease just ended or was taken back. We keep the cautious verdict (IN_RECONCILIATION) and label it `lease_ended`. The label means "probably harmless", not proof, because a return note can be lost. Counts of conflicts should be read per label.
 - **A NEED_RESOURCE note has no open call to answer.** If the owner grants it, the grant must reach the requester another way. This is open with P2 and P5.
 - **Stand-in directory.** With P1's in-memory stand-in, each node keeps its own notes, so a note only a slower node has arrives a moment later, in that node's Register reply (P1 hands it over as it arrives). With P4's SeaweedFS directory there is one shared table.
 - **Numbers are code defaults for now** (50 entries, 120 s), not yet in the cluster config, to avoid clashing with the open config changes. They move to the config once those are merged.

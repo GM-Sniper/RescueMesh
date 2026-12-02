@@ -160,10 +160,11 @@ fn request_from(note: &pb::Note) -> pb::ResourceRequest {
     }
 }
 
-fn kind_name(kind: i32) -> &'static str {
+pub(super) fn kind_name(kind: i32) -> &'static str {
     match pb::NoteKind::try_from(kind) {
         Ok(pb::NoteKind::NeedResource) => "NEED_RESOURCE",
         Ok(pb::NoteKind::ReturnResource) => "RETURN_RESOURCE",
+        Ok(pb::NoteKind::PendingUpdate) => "PENDING_UPDATE",
         _ => "UNKNOWN",
     }
 }
