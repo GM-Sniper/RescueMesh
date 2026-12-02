@@ -576,9 +576,13 @@ fn unix_us() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(0)
 }
 
+/// Asked in the folder of the simulator program itself (inside the repo's `target/`), not the
+/// folder the run was started from, so a run started anywhere is still labelled with its version (#81).
 fn git_commit() -> String {
+    let here = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
     std::process::Command::new("git")
         .args(["describe", "--always", "--dirty"])
+        .current_dir(here)
         .output()
         .ok()
         .filter(|o| o.status.success())

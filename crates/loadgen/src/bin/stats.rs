@@ -137,9 +137,29 @@ fn main() -> anyhow::Result<()> {
         let text = fs::read_to_string(path).with_context(|| format!("can't read {}", path.display()))?; // whole file into memory
         let summary = summarize(&text).with_context(|| format!("bad CSV {}", path.display()))?;
         println!("== {}", path.display());
+        let meta = fs::read_to_string(path.with_extension("meta.txt")).unwrap_or_default(); // <run>.csv -> <run>.meta.txt
+        println!("{}", version_line(&meta, summary.has_final));
         print_summary(&summary);
     }
     Ok(())
+}
+
+/// Which loadgen produced the numbers (issue #81): #57 changed what counts as met and #62 the
+/// retries, so numbers from different loadgen versions measure different things. Printed above
+/// every summary, so a number copied into the report can carry its version.
+fn version_line(meta: &str, has_final: bool) -> String {
+    let field = |name: &str| meta.lines().find_map(|l| l.strip_prefix(&format!("{name}: "))).map(str::trim);
+    let commit = field("git_commit").unwrap_or("unknown (no .meta.txt next to the CSV)");
+    let counting = if has_final {
+        "met = got a resource, at once or from the queue (#57, main from 5da0e0e)"
+    } else {
+        "Phase 1 rule, before 5da0e0e: an answer with an empty plan counted as ok"
+    };
+    let retries = match (field("attempts"), field("attempt_timeout_ms")) {
+        (Some(a), Some(t)) => format!("; retries: {a} attempts of {t} ms"),
+        _ => String::new(),
+    };
+    format!("loadgen version: {commit}; counting: {counting}{retries}")
 }
 
 /// Reads the CSV text and counts everything. Columns are found by name, so adding a column later doesn't break this.
@@ -343,6 +363,18 @@ mod tests {
         assert_eq!((s.assigned_later, s.gave_up, s.still_queued), (1, 1, 1));
         assert_eq!(s.queue_waits_ms, vec![4000]); // only requests that got a resource later
         assert_eq!(s.latencies_us, vec![2000, 4_003_000]); // b: 3 ms answer + 4 s in the queue
+    }
+
+    /// Issue #81: every summary says which loadgen produced it, how it counted, and its retries.
+    #[test]
+    fn the_version_line_names_the_commit_the_counting_and_the_retries() {
+        let meta = "run_id: r\ngit_commit: 54f5e51\nattempts: 3\nattempt_timeout_ms: 2000\n";
+        let new = version_line(meta, true);
+        assert!(new.starts_with("loadgen version: 54f5e51;"), "{new}");
+        assert!(new.contains("#57") && new.contains("3 attempts of 2000 ms"), "{new}");
+        let old = version_line("git_commit: 1e2a3b4\n", false);
+        assert!(old.contains("before 5da0e0e") && old.contains("empty plan counted as ok"), "{old}");
+        assert!(version_line("", true).contains("unknown"));
     }
 
     #[test]

@@ -24,6 +24,14 @@ This file has three parts: the outline, who writes what, and every requirement m
 
 Each person writes their own design section **with its justification and its limitations**, since the spec asks us to justify every choice (build plan, "How we work").
 
+## Rule for every number in the report (issue #81)
+
+Next to every measured number, give the **loadgen commit** that produced it. #57 changed what counts as a met request (`final` column, main from `5da0e0e`) and #62 changes the retries, so the same run gives different numbers on different loadgen versions.
+
+- **Phase 1 numbers** (the Phase 1 report) were produced **before `5da0e0e`**: an answer with an empty plan counted as ok. Label them "Phase 1 counting, loadgen before 5da0e0e".
+- **New runs** carry their commit in the run folder: `<run>.meta.txt` (loadgen) and `sim-meta-<pc>.txt` (simulator), field `git_commit`. `stats` and `phase2` print it on the first line of every summary ("loadgen version: …; counting: …; retries: …"), and `phase2` warns when runs from different versions are averaged together.
+- **Never compare** an old number with a new one as if they measured the same thing. In "Changes after Phase 1 feedback", give both with their versions and say what the counting difference is.
+
 ## 2. Contribution sections
 
 Each member fills in their own, in this shape: **what I built** (files), **the main decisions and why**, **how I tested it**, **its limitations**.

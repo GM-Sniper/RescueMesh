@@ -864,9 +864,13 @@ fn unix_ms() -> u64 {
 }
 
 /// The current git commit (e.g. "b41acd2", or "b41acd2-dirty" if there are uncommitted changes).
+/// Asked in the folder of the loadgen program itself (inside the repo's `target/`), not the folder
+/// the run was started from, so a run started anywhere is still labelled with its version (#81).
 fn git_commit() -> String {
+    let here = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
     std::process::Command::new("git")
         .args(["describe", "--always", "--dirty"])
+        .current_dir(here)
         .output()
         .ok()
         .filter(|out| out.status.success())
