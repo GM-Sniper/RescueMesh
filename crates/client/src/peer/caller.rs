@@ -20,7 +20,7 @@ use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Status};
 
 use super::faults::FaultSwitch;
-use super::log::{PeerLog, PeerLogRow};
+use super::log::{ATTEMPT_MEMORY, AttemptCounter, PeerLog, PeerLogRow};
 
 /// A fresh message_id (UUID v4, made by the sender: Contract rule 2).
 pub fn new_message_id() -> String {
@@ -80,6 +80,8 @@ pub struct PeerCaller {
     faults: Arc<FaultSwitch>,
     log: Arc<PeerLog>,
     channels: Mutex<HashMap<String, Channel>>,
+    /// How often each message_id was sent, for the log's `attempt` column (retries reuse the ID).
+    sent: AttemptCounter,
 }
 
 impl PeerCaller {
@@ -90,6 +92,7 @@ impl PeerCaller {
             faults,
             log,
             channels: Mutex::new(HashMap::new()),
+            sent: AttemptCounter::new(ATTEMPT_MEMORY),
         }
     }
 
@@ -170,6 +173,7 @@ impl PeerCaller {
         Fut: Future<Output = Result<tonic::Response<T>, Status>>,
     {
         let started = Instant::now();
+        let attempt = self.sent.next(message_id);
         let result = if self.faults.is_disconnected() {
             CallResult::Disconnected // cable pulled: nothing leaves this client
         } else {
@@ -208,6 +212,7 @@ impl PeerCaller {
             result: text,
             repeat: false,
             latency_us: started.elapsed().as_micros() as u64,
+            attempt,
         });
         result
     }

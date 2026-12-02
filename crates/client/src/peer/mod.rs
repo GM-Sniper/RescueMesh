@@ -46,6 +46,8 @@ mod subscriptions;
 mod zones;
 
 #[cfg(test)]
+mod retry_tests;
+#[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 mod tests;
@@ -56,7 +58,7 @@ pub use caller::{CallResult, PeerCaller, ResourceOutcome, new_message_id};
 pub use dedup::{ReplyCache, WorkFailed};
 pub use faults::FaultSwitch;
 pub use handler::{PeerHandler, StandInHandler};
-pub use log::{FLUSH_EVERY, FLUSH_EVERY_ROWS, PeerLog, PeerLogRow};
+pub use log::{ATTEMPT_MEMORY, AttemptCounter, FLUSH_EVERY, FLUSH_EVERY_ROWS, PeerLog, PeerLogRow};
 pub use node::{PeerConfig, PeerNode};
 pub use subscriptions::{EndpointResolver, PushReport, StaticResolver, Subscriptions};
 pub use zones::{GRID, MyZoneSubscriptions, ZoneKey, ZoneSubscriptions, check_zones, zone_key, zone_of};
