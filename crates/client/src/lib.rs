@@ -13,6 +13,7 @@ pub mod peer; // P5, Phase 2: direct client-to-client calls, subscriptions, clie
 pub mod presence; // P1, Phase 2: registering with the directory on all three nodes
 pub mod acquire; // P1, Phase 2: getting a resource from another client (candidate order)
 pub mod offline; // P3, Phase 2: what notes mean, held leases, offline log and reconnect check
+pub mod owner; // P1, Phase 2: a temporary owner side for the peer program, until P2's lease manager
 use std::sync::Arc; // shared ownership: the late-plan counter is shared with background tasks
 use std::sync::atomic::{AtomicU64, Ordering}; // a counter many tasks can add to without a lock
 use std::time::{Duration, Instant}; // Duration = a length of time; Instant = a stopwatch reading
