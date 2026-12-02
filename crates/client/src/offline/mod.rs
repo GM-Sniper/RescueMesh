@@ -15,25 +15,29 @@
 //! | Inbox | `inbox.rs` | what each delivered note means (P1's `NoteHandler`) |
 //! | Offline log | `log.rs` | what the client did while disconnected, each entry speculative |
 //! | Reconnect check | `reconnect.rs` | each logged action: kept, dropped or IN_RECONCILIATION |
+//! | CSV log | `csv.rs` | one row per offline event, for the evidence and P6's metrics |
 //!
 //! [`Offline`] ties them together. The policy, for the report: `docs/p3-offline-policy.md`.
 //!
 //! Comments marked `FLAG(<person>)` are places where another piece has to plug in or decide.
 
+mod csv;
 mod held;
 mod inbox;
 mod log;
 mod notes;
 mod reconnect;
 
+pub use csv::{CsvRow, OfflineCsv};
 pub use held::{HeldLease, HeldLeases, NotUsable};
 pub use inbox::{HandledNote, Inbox, NoOwner, NoteOutcome, OwnerInbox};
 pub use log::{ActionKind, LoggedAction, OfflineLog};
 pub use notes::{need_note, return_note};
 pub use reconnect::{LeaseChecker, OwnerView, ReconnectReport, Verdict, decide, obsolete_reason, reconnect_check};
 
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::pb;
 
@@ -69,6 +73,10 @@ pub struct Offline {
     held: Arc<HeldLeases>,
     log: Arc<OfflineLog>,
     inbox: Inbox,
+    /// (lease_id, sender) of the RETURN_RESOURCE notes handled lately, so a conflict can say
+    /// whether the owner took the lease back.
+    taken_back: Mutex<HashMap<(String, u32), Instant>>,
+    csv: OnceLock<Arc<OfflineCsv>>,
 }
 
 impl Offline {
@@ -77,7 +85,24 @@ impl Offline {
     pub fn new(me: u32, settings: OfflineSettings, faults: Arc<FaultSwitch>, owner: Arc<dyn OwnerInbox>) -> Self {
         let held = Arc::new(HeldLeases::new());
         let inbox = Inbox::new(me, held.clone(), owner, Duration::from_millis(settings.seen_note_memory_ms));
-        Offline { me, settings, faults, held, log: Arc::new(OfflineLog::new(settings.log_capacity)), inbox }
+        let log = Arc::new(OfflineLog::new(settings.log_capacity));
+        let taken_back = Mutex::new(HashMap::new());
+        Offline { me, settings, faults, held, log, inbox, taken_back, csv: OnceLock::new() }
+    }
+
+    // FLAG(P1 Ramy): open this at client start next to your peer-call log, for example
+    // `OfflineCsv::open("logs/offline-<client_id>.csv", run_id)` (one file per process is fine:
+    // rows carry the client_id), and call this before the first Register.
+    // FLAG(P6 Habiba): the columns and what each metric reads are in `csv.rs`.
+    /// Writes this client's offline events to `csv` from now on. Only the first call counts.
+    pub fn set_csv(&self, csv: Arc<OfflineCsv>) {
+        let _ = self.csv.set(csv);
+    }
+
+    fn record(&self, row: CsvRow) {
+        if let Some(csv) = self.csv.get() {
+            csv.record(row);
+        }
     }
 
     /// The lease copies (the middleware records grants and renewals here).
@@ -98,7 +123,9 @@ impl Offline {
         if !self.faults.is_disconnected() {
             return Ok(None);
         }
-        Ok(Some(self.log.record(ActionKind::Used, &copy, what, now_ms())))
+        let action = self.log.record(ActionKind::Used, &copy, what, now_ms());
+        self.record(CsvRow::logged_offline(self.me, &action));
+        Ok(Some(action))
     }
 
     // FLAG(P1 Ramy): call this when the client is done with a resource. If connected, send the
@@ -108,7 +135,8 @@ impl Offline {
     pub fn stop_using(&self, lease_id: &str) -> Option<HeldLease> {
         let copy = self.held.drop_lease(lease_id)?;
         if self.faults.is_disconnected() {
-            self.log.record(ActionKind::Released, &copy, "stopped using", now_ms());
+            let action = self.log.record(ActionKind::Released, &copy, "stopped using", now_ms());
+            self.record(CsvRow::logged_offline(self.me, &action));
         }
         Some(copy)
     }
@@ -120,7 +148,18 @@ impl Offline {
     /// After a Register (whose notes are already handled): check the lease versions with the
     /// owners and decide each action in the offline log (Contract: notes first, then the check).
     pub async fn after_register(&self, checker: Arc<dyn LeaseChecker>) -> ReconnectReport {
-        reconnect_check(self.me, &self.log, &self.held, checker, self.settings.obsolete_after_ms, now_ms()).await
+        self.record(CsvRow::reconnected(self.me));
+        let taken_back: HashSet<(String, u32)> = self.taken_back.lock().unwrap().keys().cloned().collect();
+        let obsolete_after_ms = self.settings.obsolete_after_ms;
+        let report =
+            reconnect_check(self.me, &self.log, &self.held, checker, &taken_back, obsolete_after_ms, now_ms()).await;
+        for (lease_id, why) in &report.copies_dropped {
+            self.record(CsvRow::copy_dropped(self.me, lease_id, why));
+        }
+        for (action, verdict) in &report.decided {
+            self.record(CsvRow::decided(self.me, action, verdict));
+        }
+        report
     }
 }
 
@@ -129,7 +168,17 @@ impl Offline {
 #[tonic::async_trait]
 impl NoteHandler for Offline {
     async fn handle(&self, note: pb::Note) {
-        self.inbox.handle(note).await;
+        let (lease_id, resource_id) = (note.lease_id.clone(), note.resource_id);
+        if note.to == self.me && note.kind == pb::NoteKind::ReturnResource as i32 {
+            // Kept as long as an action can still be decided (then it is obsolete anyway).
+            let keep = Duration::from_millis(self.settings.obsolete_after_ms);
+            let now = Instant::now();
+            let mut taken_back = self.taken_back.lock().unwrap();
+            taken_back.retain(|_, at| now.duration_since(*at) <= keep);
+            taken_back.insert((lease_id.clone(), note.from), now);
+        }
+        let done = self.inbox.handle(note).await;
+        self.record(CsvRow::note_delivered(self.me, &lease_id, resource_id, &done));
     }
 }
 
@@ -159,6 +208,8 @@ mod tests {
     fn actions_are_logged_only_while_disconnected() {
         let faults = Arc::new(FaultSwitch::new());
         let off = offline(&faults);
+        let csv = Arc::new(OfflineCsv::in_memory());
+        off.set_csv(csv.clone());
         off.held().on_grant(OWNER, &lease("L1"));
         assert_eq!(off.use_lease("L1", "online"), Ok(None));
         faults.disconnect();
@@ -169,6 +220,12 @@ mod tests {
         let kinds: Vec<ActionKind> = off.log().pending().iter().map(|a| a.kind).collect();
         assert_eq!(kinds, vec![ActionKind::Used, ActionKind::Released]);
         assert_eq!(off.use_lease("L1", ""), Err(NotUsable::NotHeld), "given back: no longer usable");
+        let rows: Vec<(&str, &str)> = csv.rows().iter().map(|r| (r.event, r.kind)).collect();
+        assert_eq!(
+            rows,
+            vec![("logged_offline", "USED"), ("logged_offline", "RELEASED")],
+            "only the actions taken while disconnected are in the CSV"
+        );
     }
 
     /// The unplugged-cable case, through P1's real Register path. The client keeps using a lease
@@ -183,6 +240,8 @@ mod tests {
             (0..3).map(|_| Arc::new(FakeState::new(Mode::Ok).with_these_notes(vec![back.clone()]))).collect();
         let faults = Arc::new(FaultSwitch::new());
         let off = offline(&faults);
+        let csv = Arc::new(OfflineCsv::in_memory());
+        off.set_csv(csv.clone());
         let presence = start_with(&nodes, off.clone(), faults.clone()).await;
         off.held().on_grant(OWNER, &lease("L1"));
 
@@ -201,6 +260,18 @@ mod tests {
         assert!(matches!(report.decided[0].1, Verdict::InReconciliation(_)));
         assert!(off.log().pending().is_empty());
 
+        // The CSV tells the same story, in order, and says the owner took the lease back.
+        let rows = csv.rows();
+        let story: Vec<(&str, &str)> = rows.iter().map(|r| (r.event, r.verdict)).collect();
+        assert_eq!(
+            story,
+            vec![("logged_offline", ""), ("note_delivered", ""), ("reconnected", ""), ("decided", "IN_RECONCILIATION")]
+        );
+        assert!(rows[0].detail.starts_with("speculative; lease L1 v1"));
+        assert!(rows[3].detail.starts_with("taken_back; lease L1 v1"));
+        assert_eq!(rows[3].item_id, rows[0].item_id, "the verdict points back at the action");
+        assert_eq!((rows[1].item_id.as_str(), rows[1].peer_client), (back.note_id.as_str(), Some(OWNER)));
+
         // P1 acks the handled note on the nodes (in the background, after the handler returned).
         for _ in 0..50 {
             if nodes.iter().all(|n| n.acked().contains(&back.note_id)) {
@@ -209,5 +280,27 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("the note was not acked on every node");
+    }
+
+    /// A lease that just ended while offline, and a return note from someone who is not its
+    /// owner: both are conflicts, and neither is labelled as taken back.
+    #[tokio::test]
+    async fn a_lease_that_ended_is_not_labelled_taken_back() {
+        let faults = Arc::new(FaultSwitch::new());
+        let off = offline(&faults);
+        off.held().on_grant(OWNER, &pb::Lease { duration_ms: 100, resource_id: 6, ..lease("short") });
+        off.held().on_grant(OWNER, &lease("long"));
+        faults.disconnect();
+        off.use_lease("short", "").unwrap();
+        off.use_lease("long", "").unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        faults.reconnect();
+        NoteHandler::handle(off.as_ref(), return_note(30_003, ME, 5, "long")).await;
+
+        let checker = FakeChecker::with(&[("short", OwnerView::Gone), ("long", OwnerView::Gone)]);
+        let report = off.after_register(checker).await;
+        let why: Vec<String> = report.decided.iter().map(|(_, v)| v.to_string()).collect();
+        assert!(why[0].starts_with("IN_RECONCILIATION (lease_ended:"), "{why:?}");
+        assert!(why[1].starts_with("IN_RECONCILIATION (stale_version:"), "{why:?}");
     }
 }

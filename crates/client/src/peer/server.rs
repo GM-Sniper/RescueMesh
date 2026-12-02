@@ -22,8 +22,9 @@ use super::caller::status_name;
 use super::dedup::ReplyCache;
 use super::faults::FaultSwitch;
 use super::handler::PeerHandler;
-use super::log::{PeerLog, PeerLogRow};
+use super::log::{AttemptCounter, PeerLog, PeerLogRow};
 use super::subscriptions::Subscriptions;
+use super::zones::{ZoneSubscriptions, check_zones};
 
 pub(crate) struct PeerService {
     pub me: u32,
@@ -33,13 +34,18 @@ pub(crate) struct PeerService {
     pub handler: Arc<dyn PeerHandler>,
     pub faults: Arc<FaultSwitch>,
     pub log: Arc<PeerLog>,
+    /// How often each message_id was received, for the log's `attempt` column.
+    pub received: AttemptCounter,
     pub subs: Arc<Subscriptions>,
+    pub zone_subs: Arc<ZoneSubscriptions>,
     pub resource_replies: ReplyCache<pb::ResourceReply>,
     pub renew_replies: ReplyCache<pb::RenewReply>,
     pub release_replies: ReplyCache<pb::ReleaseReply>,
     pub subscribe_replies: ReplyCache<pb::SubscribeReply>,
     pub update_replies: ReplyCache<pb::UpdateAck>,
     pub forward_replies: ReplyCache<pb::ForwardAck>,
+    pub subscribe_zones_replies: ReplyCache<pb::SubscribeZonesReply>,
+    pub unsubscribe_zones_replies: ReplyCache<pb::UnsubscribeZonesReply>,
 }
 
 impl PeerService {
@@ -66,6 +72,7 @@ impl PeerService {
         if message_id.is_empty() {
             return Err(Status::invalid_argument("message_id is empty"));
         }
+        let attempt = self.received.next(message_id);
         self.faults.apply_delay().await;
         let outcome = cache.run_once(message_id, run).await;
         self.hold_while_disconnected().await?;
@@ -84,6 +91,7 @@ impl PeerService {
             result,
             repeat,
             latency_us: started.elapsed().as_micros() as u64,
+            attempt,
         });
         match outcome {
             Ok((reply, _)) => Ok(Response::new(reply)),
@@ -178,18 +186,41 @@ impl Peer for PeerService {
         .await
     }
 
-    /// Contract, "Zone subscriptions and incident updates": P5 adds these.
+    /// Contract, "Zone subscriptions and incident updates": remember the subscriber for these
+    /// zones; `PeerNode::push_incident` then sends it this client's incident summaries.
     async fn subscribe_zones(
         &self,
-        _req: Request<pb::SubscribeZonesRequest>,
+        req: Request<pb::SubscribeZonesRequest>,
     ) -> Result<Response<pb::SubscribeZonesReply>, Status> {
-        Err(Status::unimplemented("SubscribeZones: not built yet (P5)"))
+        let remote = req.remote_addr();
+        let r = req.into_inner();
+        if r.subscriber == 0 {
+            return Err(Status::invalid_argument("SubscribeZones needs `subscriber`, the subscriber's client_id"));
+        }
+        let zones = check_zones(&r.zones).map_err(|e| Status::invalid_argument(e))?;
+        let (id, who, table) = (r.message_id.clone(), r.subscriber, self.zone_subs.clone());
+        self.serve("SubscribeZones", remote, who, &id, &self.subscribe_zones_replies, move || async move {
+            table.add(&zones, who);
+            pb::SubscribeZonesReply {}
+        }, |_| "OK".into())
+        .await
     }
 
     async fn unsubscribe_zones(
         &self,
-        _req: Request<pb::UnsubscribeZonesRequest>,
+        req: Request<pb::UnsubscribeZonesRequest>,
     ) -> Result<Response<pb::UnsubscribeZonesReply>, Status> {
-        Err(Status::unimplemented("UnsubscribeZones: not built yet (P5)"))
+        let remote = req.remote_addr();
+        let r = req.into_inner();
+        if r.subscriber == 0 {
+            return Err(Status::invalid_argument("UnsubscribeZones needs `subscriber`, whose subscription to drop"));
+        }
+        let zones = check_zones(&r.zones).map_err(|e| Status::invalid_argument(e))?;
+        let (id, who, table) = (r.message_id.clone(), r.subscriber, self.zone_subs.clone());
+        self.serve("UnsubscribeZones", remote, who, &id, &self.unsubscribe_zones_replies, move || async move {
+            table.remove(&zones, who);
+            pb::UnsubscribeZonesReply {}
+        }, |_| "OK".into())
+        .await
     }
 }

@@ -892,6 +892,7 @@ async fn call<C: DirectoryCall>(
     };
     if let Some(log) = &trace.log {
         log.record(PeerLogRow {
+            attempt: 0, // cloud rows: not counted (resends are marked in `repeat`)
             client_id: trace.me,
             direction: "cloud",
             call: C::NAME,

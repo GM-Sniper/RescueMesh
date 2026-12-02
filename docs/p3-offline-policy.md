@@ -45,13 +45,15 @@ The owner's answer is the truth. Each logged action gets one verdict:
 | A later action on the same resource is about a newer lease | **Dropped**: replaced by a newer state |
 | The owner is silent | **Pending**: stays in the log, still speculative, checked again at the next reconnect |
 | Used, and the owner holds the lease at the same version | **Kept** |
-| Used, but the owner holds another version or no longer holds it | **IN_RECONCILIATION**: shown in the log and the panel, never accepted silently |
+| Used, but the owner holds another version or no longer holds it | **IN_RECONCILIATION**: shown in the log and the panel, never accepted silently. Labelled `taken_back` (the owner left a return note), `lease_ended` (the timer ended and no such note came) or `stale_version` (any other mismatch) |
 | Released, and the owner still holds it | **Kept**: the Release is sent now |
 | Released, and the owner no longer holds it | **Dropped**: nothing left to give back |
 
 Lease copies follow the Contract's STALE rule: a copy the owner no longer holds at that version is dropped. A copy whose timer ended, with nothing logged on it, is dropped without asking anyone.
 
-**Example (unplugged cable).** F holds H's ambulance (lease L1, version 1) and is unplugged. F sends the ambulance to incident 42, so the log gets "Used L1 v1, speculative". H wants it back for a more urgent request, finds F silent, and leaves a RETURN_RESOURCE note. F comes back and registers. It gets the note first, drops its L1 copy and acks the note. Then the check asks H about L1, H says it no longer holds it, and the "Used L1" action is marked IN_RECONCILIATION. The conflict is visible instead of silently accepted. Test: `offline::tests::on_reconnect_notes_come_first_then_the_check`.
+**Example (unplugged cable).** F holds H's ambulance (lease L1, version 1) and is unplugged. F sends the ambulance to incident 42, so the log gets "Used L1 v1, speculative". H wants it back for a more urgent request, finds F silent, and leaves a RETURN_RESOURCE note. F comes back and registers. It gets the note first, drops its L1 copy and acks the note. Then the check asks H about L1, H says it no longer holds it, and the "Used L1" action is marked IN_RECONCILIATION (`taken_back`). The conflict is visible instead of silently accepted. Test: `offline::tests::on_reconnect_notes_come_first_then_the_check`.
+
+**Evidence.** `offline/csv.rs` writes one row per offline event, in P6's `offline` log format: the speculative action, the notes handled on return, and each verdict with its label.
 
 ## 5. Limits (honest)
 
