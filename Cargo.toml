@@ -28,7 +28,7 @@ rand = "=0.8.8"                                       # P2 seeded generators
 # Added by P4 (shared state trait): lets `dyn SharedState` have async methods.
 async-trait = "=0.1.92"
 # Added by P3 (load collector); only the "system" part, for CPU use:
-sysinfo = { version = "=0.38.4", default-features = false, features = ["system"] }
+sysinfo = { version = "=0.38.4", default-features = false, features = ["system", "network"] }  # P6: "network" for node_metrics' network columns
 # Added by P5 (shared-state backend, Step C): talk to the SeaweedFS S3 gateway over plain HTTP.
 # No TLS and no AWS SDK: the gateway runs without auth inside the lab network.
 reqwest = { version = "=0.13.5", default-features = false }
