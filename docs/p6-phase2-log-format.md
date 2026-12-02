@@ -1,119 +1,115 @@
-# Phase 2 log format (P6, draft for agreement)
+# Phase 2 log format and metric definitions (P6)
 
-**Status: draft, Nov 30.** Every owner, please check your file's columns and reply with "OK" or a change. P6 computes every Phase 2 metric from these files, so a metric can only be produced if the columns it needs are logged.
+**Status: for agreement, Dec 2.** Owners of a file marked **to add**: please reply "OK" or a change today. Everything is due at the Lab run, **Thu Dec 3, 8 PM**.
+
+This doc does two things the build plan asks for:
+1. names the file and columns each metric in the spec list is computed from (one CSV per component, agreed with every owner);
+2. gives each metric's **raw definition** in one table, which the report needs (grading).
+
+Most logs already exist in `main`. Only four things are missing, listed under "To add". Everything else is unchanged; it is listed so the metrics have one reference.
 
 ## Rules for every file
 
-- **One CSV per component per PC**, written to `results/<run_id>/logs/`. A process hosting many logical clients writes **one** file; the `client_id` column tells clients apart.
-- **First row is the header.** Columns are read **by name**, so a column added at the end never breaks the scripts.
-- **First column `run_id`, last column `wall_ts_us`** (wall clock, µs since 1970), like the Phase 1 logs. `wall_ts_us` is only for joining files by time. Durations are measured with a monotonic clock (`Instant`) on one machine and logged in their own column (`latency_us`, `duration_ms`).
+- **One CSV per component per machine**, under `logs/` (nodes) or the run's `logs/` folder (clients). A process hosting many logical clients writes one file; `client_id` tells them apart.
+- **The header is written once; columns are read by name.** A column added at the end never breaks a script.
+- **`run_id` is the first column and `wall_ts_us` the last** (wall clock, µs since 1970). `wall_ts_us` is only for joining files by time. Durations are measured with a monotonic clock on one machine, in their own column (`latency_us`, `duration_us`).
 - **No field contains a comma.** IDs are numbers or UUIDs; free text uses `;` or `_`.
-- **Clocks:** a metric that compares times from two PCs (for example dissemination convergence) is only as good as the PCs' clock sync (see `docs/lab-setup.md`). Metrics measured on one machine (peer latency, discovery latency) are not affected.
+- **Clocks.** A metric that compares `wall_ts_us` from two machines (Register propagation, dissemination convergence) is only as good as the lab's clock sync (`docs/lab-setup.md`); the report says so. Metrics measured on one machine (all latencies) are not affected.
+- **Run names for repeats (grading).** Every measured scenario runs at least 3 times, as `<scenario>-r1`, `-r2`, `-r3`, under the same conditions. The `run_id` is the same in every log of that run.
 
 ## The files
 
-### 1. `peer-calls-<pc>.csv` (P5, already on `P5/Peer-Foundation`)
+### Already in `main` (unchanged; listed for reference)
 
-`run_id,client_id,direction,call,peer_client,peer_addr,message_id,result,repeat,latency_us,wall_ts_us`
+| File | Owner | Columns |
+|---|---|---|
+| `<run>.csv` (loadgen) | P6 | `run_id,timestamp,client_id,request_id,latency_us,executor_node,status,assigned,stage,attempts,no_plan_replies,outcome,final,queue_wait_ms` |
+| `<run>.meta.txt` (loadgen) | P6 | the run's flags, seed, git commit and totals: used to check two runs had the same conditions |
+| `elections-node<N>.csv` | P3 | `run_id,node_id,request_id,round,bids,winner,duration_us,waited_full_t,late_bids,split_decision,bid_calls_sent,wall_ts_us` (fault rounds are `fault-<round>`) |
+| `faults-node<N>.csv` | P5 | `run_id,node_id,event,fault_id,peer_id,duration_ms,wall_ts_us` (`MUTE_START`, `MUTE_END`, `peer_down`, `peer_up`, `READY`, ...) |
+| `requests-node<N>.csv` | P1 | `run_id,node_id,request_id,event,detail,duration_us,wall_ts_us` (`START`, `SNAPSHOT`, `COMMIT`, `END`) |
+| `node_metrics-node<N>.csv` | P6 | `node_id,wall_ts_us,queue_len,cpu_pct,service_ms,load_score`, once per second (**memory and network to add**, below) |
+| `peer-calls` (one per client process) | P5 (peer calls), P1 (cloud calls) | `run_id,client_id,direction,call,peer_client,peer_addr,message_id,result,repeat,latency_us,wall_ts_us`. `direction`: `out` / `in` for peer calls, **`cloud`** for the middleware's calls to the nodes (`Register`, `Query`, `Heartbeat`, ...; `peer_client` = the node) |
+| `directory-node<N>.csv` | P1, P4 | `run_id,node_id,call,request_id,client_id,epoch,outcome,duration_us,wall_ts_us` (outcome words in `docs/p4-directory.md`, "Experiment logs (for P6)") |
+| `directory-sync-node<N>.csv` | P4 | `run_id,node_id,kind,peer,buckets_compared,buckets_differing,pulled,pushed,duration_us,outcome,wall_ts_us` |
+| `directory-digest-node<N>.csv` | P4 | `run_id,node_id,digest,entries,tombstones,ready,wall_ts_us`, every 5 s |
+| `dissemination` (one per client process) | P6 | `run_id,client_id,event,message_id,origin,kind,hops_left,from_client,result,forwarded_to,wall_ts_us` (`event`: `originate` / `receive`; `result`: `new` / `duplicate` / `invalid`) |
 
-Kept exactly as Ziad wrote it. Used for **peer latency** (`direction = out`, by `call`) and as evidence that the cloud is off the data path (`peer_addr` is always a client).
+### To add
 
-### 2. `cloud-calls-<pc>.csv` (P1, client middleware)
+#### 1. `leases` (one per client process): **P2 (Laila)**
 
-`run_id,client_id,call,request_id,node_id,result,count,latency_us,wall_ts_us`
-
-| Column | Meaning |
-|---|---|
-| `call` | `Register`, `Query`, `ReportSuspect`, `LeaveNote`, `AckNotes` |
-| `node_id` | the node whose reply was used (empty if none answered) |
-| `result` | `OK`, or the error code, or `NO_ANSWER` |
-| `count` | `Query`: registrations returned. `Register`: notes delivered in the reply. Otherwise 0 |
-| `latency_us` | send to the reply that was used, all attempts included |
-
-Used for **discovery latency**: `Query` latency (and `Register` latency at start-up).
-
-### 3. `directory-node<N>.csv` (P4, on each cloud node)
-
-`run_id,node_id,call,request_id,client_id,epoch,result,wall_ts_us`
+`run_id,owner,resource_id,lease_id,holder,version,event,conflict_type,urgency,message_id,wall_ts_us`
 
 | Column | Meaning |
 |---|---|
-| `call` | `Register`, `Query`, `ReportSuspect`, `LeaveNote`, `AckNotes` |
-| `result` | `Register`: `created`, `replaced` or `ignored_older`. `ReportSuspect`: `flagged` or `ignored`. Others: `OK` or the error code |
+| `owner` | the owning client (the one writing the row) |
+| `holder` | the client the lease is for (or that asked, for a refusal) |
+| `version` | the lease's version after this event |
+| `event` | `GRANTED`, `REFUSED_BUSY`, `RENEWED`, `RENEW_REFUSED`, `RELEASED`, `EXPIRED`, `REVOKED`, `STALE`, `IN_RECONCILIATION` |
+| `conflict_type` | only on `STALE` / `IN_RECONCILIATION`: `stale_renew`, `stale_release`, or `double_claim` (a holder acted on a lease the owner had already given again); empty otherwise |
+| `urgency` | the request's urgency on `GRANTED` / `REFUSED_BUSY`; empty otherwise |
+| `message_id` | the peer call that caused it (joins with `peer-calls`); empty for `EXPIRED` |
 
-Used for the directory's six problems (duplicate and late registrations: `ignored_older`), and to line up convergence probes with what each node did.
+#### 2. `offline` (one per client process): **P3 (Farida)**, as asked in the FLAG in `crates/client/src/offline/log.rs`
 
-### 4. `convergence-<pc>.csv` (P6, simulator probe)
-
-`run_id,client_id,epoch,change,registered_us,seen_node1_us,seen_node2_us,seen_node3_us,wall_ts_us`
-
-After a client registers or changes (zone move, offer change), the simulator asks each of the three nodes until each returns the new `epoch`. All times are taken on the probing PC, so there is no clock offset. `change` is `start`, `zone_move` or `offer_change`. An empty `seen_nodeN_us` means that node never showed it before the probe gave up.
-
-Used for **convergence time** of the directory: `max(seen_nodeN_us) - registered_us`.
-
-### 5. `dissemination-<pc>.csv` (P6, `crates/client/src/dissemination.rs`)
-
-`run_id,client_id,event,message_id,origin,kind,hops_left,from_client,result,forwarded_to,wall_ts_us`
+`run_id,client_id,event,item_id,peer_client,kind,verdict,detail,wall_ts_us`
 
 | Column | Meaning |
 |---|---|
-| `event` | `originate` (this client started it) or `receive` |
-| `kind` | `incident_summary` or `acknowledgement` |
-| `hops_left` | as received (or as sent, for `originate`) |
-| `result` | `new`, `duplicate` or `invalid` |
-| `forwarded_to` | peers this client passed it on to |
+| `event` | notes: `note_left`, `note_delivered`, `note_acked`, `note_expired`. Local log: `logged_offline`, `reconnected`, `decided` |
+| `item_id` | the `note_id`, or the logged action's number |
+| `peer_client` | the other client (the note's sender or recipient, or the lease's owner) |
+| `kind` | `NEED_RESOURCE`, `RETURN_RESOURCE`, `PENDING_UPDATE` for notes; the action kind for the local log |
+| `verdict` | on `decided`: `kept`, `dropped` or `IN_RECONCILIATION`; empty otherwise |
+| `detail` | a short reason, e.g. `obsolete`, `replaced`, `stale_version` |
 
-Used for:
-- **duplicate rate** = `duplicate` rows / `receive` rows;
-- **forwarding overhead** = copies sent (`forwarded_to` summed) per message, and per client reached;
-- **dissemination convergence** = last `new` receive minus `originate`, per message (two PCs: see "Clocks").
-
-### 6. `leases-<pc>.csv` (P2, owner side)
-
-`run_id,owner,resource_id,lease_id,holder,version,event,urgency,message_id,wall_ts_us`
-
-| Column | Meaning |
-|---|---|
-| `event` | `GRANTED`, `REFUSED_BUSY`, `RENEWED`, `RENEW_REFUSED`, `RELEASED`, `EXPIRED`, `REVOKED`, `STALE`, `IN_RECONCILIATION`, `RECONCILED` |
-| `urgency` | the request's urgency, for decisions; empty otherwise |
-
-Used for the **number of conflicts** (distinct `lease_id`s with a `STALE` or `IN_RECONCILIATION` row) and for the owner's decisions in the demo (who won, and why).
-
-### 7. `offline-<pc>.csv` (P3, local log and notes)
-
-`run_id,client_id,event,item_id,peer_client,kind,detail,wall_ts_us`
-
-| Column | Meaning |
-|---|---|
-| `event` | notes: `note_left`, `note_delivered`, `note_acked`, `note_expired`, `note_overflow`. Local log: `logged_offline`, `reconnected`, `kept`, `dropped`, `in_reconciliation` |
-| `item_id` | the `note_id`, or the logged action's ID |
-| `kind` | `NEED_RESOURCE` / `RETURN_RESOURCE` for notes; the action type for the local log |
-| `detail` | short reason, e.g. `obsolete` or `replaced` |
-
-Used for **reconciliation delay**: from `reconnected` to the client's last `kept` / `dropped` / `in_reconciliation` decision for that reconnect (one PC, so no clock offset), and for the offline-peer scenario.
-
-### 8. `client-faults-<pc>.csv` (P5, client fault injection)
+#### 3. `client-faults` (one per simulator process): **P6**, from the commands the simulator or the demo panel sends to P5's fault switch
 
 `run_id,client_id,event,duration_ms,wall_ts_us`
 
-`event`: `DISCONNECT`, `RECONNECT`, `KILL`, `REJOIN`, `DELAY_START`, `DELAY_END`. Used to mark the scenarios on the timeline and to split the metrics into "no fault" and "during a fault".
+`event`: `DISCONNECT`, `RECONNECT`, `KILL`, `REJOIN`, `DELAY_START`, `DELAY_END`. **P5 (Ziad):** OK that the simulator logs the commands it issues, rather than the fault switch itself?
 
-## Metric to file
+#### 4. `node_metrics-node<N>.csv`: **P6**, new columns at the end
 
-| Metric (spec) | Computed from | Owner of the columns |
-|---|---|---|
-| Discovery latency | `cloud-calls` (`Query`, `Register`) | P1 |
-| Convergence time | `convergence` (directory); `dissemination` (messages) | P6 |
-| Peer latency | `peer-calls` (`out` rows) | P5 |
-| Duplicate rate | `peer-calls` (`Forward` rows, `repeat`), plus `dissemination` `duplicate` rows | P5, P6 |
-| Forwarding overhead | `dissemination` | P6 |
-| Reconciliation delay | `offline` (`reconnected` to the decisions) | P3 |
-| Number of conflicts | `leases` (`STALE`, `IN_RECONCILIATION`) | P2 |
+`... ,mem_mb,net_rx_kbps,net_tx_kbps`: the node process's memory (resident, MB) and the machine's network receive and send rate over the last second. Older files without them still read.
 
-## To agree
+## Metric definitions (one table, for the report)
 
-1. **Payload of a `Forward` message** (proto: "format agreed with P6"). Proposal: UTF-8 JSON.
-   - `INCIDENT_SUMMARY`: `{"incident_id":7,"category":"FIRE","severity":8,"zone":{"x":2,"y":3}}`
-   - `ACKNOWLEDGEMENT`: `{"ack_of":"<message_id>"}`
-2. **Reconciliation delay**: P3 and P2, is "from `reconnected` to the decision" the right start and end?
-3. ~~Duplicates of `Forward`~~ **Settled (Dec 2):** P5's transport answers a repeated `message_id` from its reply cache before the handler runs, so the **duplicate rate is read from `peer-calls`** (`call = Forward`, `repeat = 1`). `dissemination` rows marked `duplicate` only appear when a copy arrives after the transport's reply memory has expired.
+Each metric is reported as the **mean and standard deviation over at least 3 runs** (grading); latencies also as p50 / p95 / p99 within a run.
+
+| Metric (spec list) | Raw definition | From | Script |
+|---|---|---|---|
+| Request latency | send to the reply with a resource, per request (queue wait included), at the client: mean, median, p95, p99 | loadgen `<run>.csv` (`final`, `latency_us`, `queue_wait_ms`) | `stats` |
+| Throughput as clients grow | met requests per second, per ramp stage (clients 1, 2, 4, 8, ...) | loadgen `<run>.csv` (`stage`) | `stats` |
+| Election frequency, duration, message overhead | elections per second; time from election start to decision, per node; bid calls sent per election (fault rounds left out) | `elections-node<N>` | `elections` |
+| Load distribution | share of elections won (requests planned) per node, overall and per 10 s window | `elections-node<N>` | `elections` |
+| Behaviour before, during and after a failure | met, retried and lost requests, and latency, split by whether the request overlapped a fault | loadgen `<run>.csv` + `faults-node<N>` | `reliability`, `failover` |
+| Recovery time | from `MUTE_END` (or restart) to the node's `READY` row, same node | `faults-node<N>` | `failover` |
+| Failover time | latency of the requests the failure caught that a retry saved | loadgen `<run>.csv` + `faults-node<N>` | `failover` |
+| Discovery query latency | client: `Query` send to reply (`direction = cloud`); node: `query` handling time | `peer-calls`, `directory-node<N>` | P6 script (client side); `scripts/directory_metrics.py` (node side) |
+| Presence-table convergence | from a Register that changed the table to the first sample at which all three nodes' digests are equal; also first-to-last node row for the same `(client_id, epoch)` | `directory-node<N>`, `directory-digest-node<N>` | `scripts/directory_metrics.py` (P4) |
+| Peer delivery latency | send to reply of a peer call, by call type, `direction = out`, `result` not `SILENT` | `peer-calls` | P6 script |
+| Duplicate rate | repeated deliveries / all deliveries of `Forward`: `repeat = 1` rows over all `in` `Forward` rows, plus `dissemination` `duplicate` rows | `peer-calls`, `dissemination` | P6 script |
+| Forwarding overhead | `Forward` copies sent per message, and per client reached (= copies / distinct clients with a `new` row) | `dissemination` | P6 script |
+| Dissemination convergence | per message: last `new` receive minus `originate` (two machines: clock caveat) | `dissemination` | P6 script |
+| Offline reconciliation delay | per reconnect: from `reconnected` to the client's last `decided` row for that reconnect (one machine) | `offline` | P6 script |
+| Number and type of conflicts | distinct `lease_id`s with `STALE` or `IN_RECONCILIATION`, by `conflict_type`; plus `decided` rows with verdict `IN_RECONCILIATION` | `leases`, `offline` | P6 script |
+| CPU, memory, network, queue use | per node per second: `cpu_pct`, `mem_mb`, `net_rx_kbps` / `net_tx_kbps`, `queue_len`; mean and peak per run | `node_metrics-node<N>` | P6 script |
+
+## Experiment rules (grading)
+
+1. **At least 3 runs per measured scenario**, named `<scenario>-r1..r3`. The report gives the mean and the standard deviation across the runs.
+2. **Same conditions only.** Two runs are compared only if their `.meta.txt` flags, seeds, client counts and build match. A run that differs (for example, clients stopped early) is labelled as different in the report, not averaged in.
+3. **One run with a failure during Phase 2 traffic:** a cloud node, or the storage, is stopped while clients register and query. Its rows are split into before / during / after by the fault log.
+4. **Volume:** tens of thousands of operations per scenario, from the logs, not screenshots.
+
+## Agreed or still open
+
+| Item | Status |
+|---|---|
+| Duplicates of `Forward` | **Agreed:** P5's transport answers a repeated `message_id` from its cache before the handler runs, so the duplicate rate reads `peer-calls.repeat`. |
+| Discovery latency on the client | **Agreed:** P1 logs cloud calls in `peer-calls` with `direction = cloud`; no separate file. |
+| Presence-table convergence | **Agreed:** P4's digests and script; my old "convergence probe" file is dropped. |
+| `Forward` payload | **Open (proto: "agreed with P6").** Proposal: UTF-8 JSON. `INCIDENT_SUMMARY` = `{"incident_id":7,"category":"FIRE","severity":8,"zone":{"x":2,"y":3}}`; `ACKNOWLEDGEMENT` = `{"ack_of":"<message_id>"}` |
+| `leases`, `offline`, `client-faults` columns | **Open:** P2, P3, P5 to confirm today. |
