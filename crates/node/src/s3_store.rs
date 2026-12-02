@@ -225,6 +225,35 @@ impl S3Store {
         Self::connect_with(cfg, starting, http).await
     }
 
+    /// Tests on a live SeaweedFS: create `cfg.bucket` and wait until it takes a write and gives
+    /// it back, before the test's own stores connect. Right after a bucket is made, or after the
+    /// containers restarted, 4.56 can answer 403 (or not answer) for a few seconds; the lab
+    /// scripts warm a bucket up the same way. Panics after 60 s.
+    #[cfg(test)]
+    pub(crate) async fn warm_up_live(cfg: &SharedStateConfig) {
+        let start = std::time::Instant::now();
+        let mut last = String::new();
+        while start.elapsed() < Duration::from_secs(60) {
+            match Self::connect(cfg, Vec::new()).await {
+                Ok(s) => {
+                    let key = format!("warmup/{}", uuid::Uuid::new_v4());
+                    let wrote = s.put(&key, &"warm-up", Cond::IfAbsent).await;
+                    let read = s.get::<String>(&key).await;
+                    match (wrote, read) {
+                        (Ok(_), Ok(Some(_))) => {
+                            let _ = s.delete_any(&key).await;
+                            return;
+                        }
+                        (w, r) => last = format!("write {:?}, read {:?}", w.err(), r.map(|o| o.is_some())),
+                    }
+                }
+                Err(e) => last = format!("connect: {e:?}"),
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        panic!("bucket {} not writable after 60 s: {last}", cfg.bucket);
+    }
+
     /// `connect` with a given HTTP client. Tests share one client between many stores, so
     /// thousands of short-lived stores reuse connections instead of exhausting local ports.
     pub(crate) async fn connect_with(
@@ -1451,6 +1480,7 @@ mod tests {
     /// `three` with resources 1..=n.
     async fn three_with(tag: &str, lease_ms: u64, n: u64) -> Vec<Arc<S3Store>> {
         let c = cfg(&fresh_bucket(tag), lease_ms);
+        S3Store::warm_up_live(&c).await;
         let mut v = Vec::new();
         for _ in 0..3 {
             v.push(Arc::new(
