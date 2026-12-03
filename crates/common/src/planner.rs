@@ -99,10 +99,18 @@ fn perform_matching_workload(config: &PlannerConfig, w: &Weights, now: u64) {
     std::hint::black_box(accumulator);
 }
 fn is_free(r: &Resource, s: &Snapshot, now: u64) -> bool {
-    r.available
-        && r.quantity > 0
-        && (r.lease_expiry == 0 || r.lease_expiry <= now)
-        && !s.assignments.iter().any(|a| a.resource_id == r.id)
+    let usable = r.available && r.quantity > 0 && (r.lease_expiry == 0 || r.lease_expiry <= now);
+    if r.owner != 0 {
+        // #98: a client's offer. The cloud only recommends it, so earlier recommendations
+        // don't take it. The owner's lease decides; #97 already removed offers that are leased.
+        return usable;
+    }
+    // A cloud resource (Phase 1): taken if the cloud already assigned it.
+    usable
+        && !s
+            .assignments
+            .iter()
+            .any(|a| a.owner == 0 && a.resource_id == r.id)
 }
 
 #[cfg(test)]
