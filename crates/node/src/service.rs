@@ -297,8 +297,11 @@ async fn handle_submit(
             "unavailable"
         };
         log_step(state, &request_id, "SNAPSHOT", detail, started);
-        let snapshot = snapshot.map_err(unavailable)?;
+        let mut snapshot = snapshot.map_err(unavailable)?;
+        // Design B (#100): plan over the cloud's resources and the free client offers.
+        let offers = crate::planner_offers::add_client_offers(state, &mut snapshot, now);
         let to_plan = incident.clone();
+        let started = std::time::Instant::now();
         // The planner is CPU work: run it off the async threads so it can never
         // delay heartbeats (which would cause false PeerDowns).
         let plan = tokio::task::spawn_blocking(move || {
@@ -306,6 +309,7 @@ async fn handle_submit(
         })
         .await
         .map_err(|e| Status::internal(format!("planner failed: {e}")))?;
+        log_step(state, &request_id, "PLAN", &crate::planner_offers::plan_detail(&plan, offers), started);
         // P1 (#72): while incidents wait in the pending queue, a new request (or a retry) joins
         // the queue instead of taking a resource that has just come free: the dispatcher gives
         // it to the oldest waiting incident within a second, so the queue stays oldest first.
@@ -982,6 +986,10 @@ addr = \"127.0.0.1:50051\"
             .skip(1) // header
             .map(|l| {
                 let c: Vec<&str> = l.split(',').collect();
+                // #100: the PLAN row's cloud count depends on the incident; no client offers here.
+                if c[3] == "PLAN" && c[4].starts_with("cloud=") && c[4].ends_with(" clients=0 offers=0") {
+                    return format!("{} PLAN cloud=_ clients=0 offers=0", c[2]);
+                }
                 format!("{} {} {}", c[2], c[3], c[4])
             })
             .collect();
@@ -990,6 +998,7 @@ addr = \"127.0.0.1:50051\"
             [
                 "q1 START ",
                 "q1 SNAPSHOT ok", // P1, Step D: the shared-state calls, timed
+                "q1 PLAN cloud=_ clients=0 offers=0", // #100: what the plan names, and from whom
                 "q1 COMMIT committed",
                 "q1 END committed",
                 "q1 START ", // found by lookup_request: no snapshot, no commit

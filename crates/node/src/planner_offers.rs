@@ -107,6 +107,24 @@ impl PlannerOffers {
     }
 }
 
+/// Design B (#100): what the planner sees is the cloud's own resources plus the free client
+/// offers this node knows of. Called on the Submit path and by the dispatcher, after the
+/// snapshot. Returns how many offers were added (0 until `PlannerOffers` is ready).
+pub fn add_client_offers(state: &crate::state::NodeState, snapshot: &mut common::domain::Snapshot, now_ms: u64) -> usize {
+    let Some(offers) = state.planner_offers.get() else { return 0 };
+    let free = offers.offers_for_planning(now_ms);
+    let added = free.len();
+    snapshot.resources.extend(free);
+    added
+}
+
+/// The PLAN row's `detail`: resources the plan names from the cloud and from clients, and the
+/// client offers it could choose from. Spaces, not commas: the request log is a CSV.
+pub fn plan_detail(plan: &common::domain::Plan, offers: usize) -> String {
+    let clients = plan.assignments.iter().filter(|a| a.owner != 0).count();
+    format!("cloud={} clients={clients} offers={offers}", plan.assignments.len() - clients)
+}
+
 #[cfg(test)]
 #[path = "planner_offers_tests.rs"]
 mod tests;

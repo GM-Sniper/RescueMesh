@@ -110,7 +110,9 @@ pub async fn run_once_at(state: &Arc<NodeState>, now_ms: u64, now: Instant) -> R
             continue;
         }
 
-        let snapshot = store.snapshot().await?;
+        let mut snapshot = store.snapshot().await?;
+        // Design B (#100): a queued incident is planned over the free client offers too.
+        crate::planner_offers::add_client_offers(state, &mut snapshot, now_ms);
         let (incident, weights, planner_config) =
             (entry.incident.clone(), state.config.weights, state.config.planner);
         // CPU work: off the async threads, like the Submit handler, so heartbeats never wait.
