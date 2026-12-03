@@ -108,7 +108,7 @@ Code and usage: `crates/node/src/store.rs`, `docs/p4-changes.md`. This section h
 | `try_apply` re-checks `request_id` and that every planned resource exists and is free, inside the write lock; nothing is written on error | Hold the lock across snapshot + plan + apply | The planner runs between snapshot and apply. Holding the lock across it serializes every request, which defeats P3's load balancing. Re-checking costs only a rare retry |
 | Gaps are rejected, not buffered (`Gap { expected }`) | Buffer out-of-order entries | A buffer needs a size limit, an expiry, and a rule for an entry that never comes. The caller can just `FetchLog` |
 | A skipped entry (`Superseded`, `Invalid`) is still logged and still advances `applied[src]`, with a warning; state is untouched | Drop it | Otherwise the source looks like a gap forever and `entries_since` serves a log with a hole |
-| No free resource: empty plan, incident logged as `Open`, plan kept in `by_request` | Reject the request; queue and re-plan | The request was processed and a retry gets the same answer. `TODO(P4)` in `try_apply` |
+| No free resource: empty plan, incident logged as `Open`, plan kept in `by_request` | Reject the request; queue and re-plan | The request was processed and a retry gets the same answer. `TODO(P4)` in `try_apply`. **Superseded (Fix 1, #46):** an empty plan is no longer stored; the incident waits in the pending queue (see the row in "What changed and what stayed" below) |
 | Starting resources are constants in `store.rs` (seed 42, 10 resources) | A `[resources]` table in `nodes.toml` | Avoids touching `config.rs` for now. Every node needs the same set. `TODO(P4)`: remove once clients can offer resources as log operations; make configurable only if experiments need a different resource count |
 | `by_request` stores `(origin node, seq, plan)` | Plan only | Lets a later rule compare origins. Nothing depends on it yet |
 | Recovery by log replay (`FetchLog`), decided in Step C | Snapshot transfer | Replay reuses the idempotent `apply_remote`. A snapshot needs a point-in-time cut that matches `applied` and a new RPC. Revisit if the log gets long, and add log trimming then |
@@ -147,7 +147,7 @@ On Oct 21 the design changed: shared state lives in an existing distributed file
 | `request_id` is the dedup key, because a client retry can land on a different node | `SharedState::commit` is create-if-absent on `request_id`; `lookup_request` reads it |
 | Ordering comes from versions or counters, never from clocks | Left to the backend. The interface has no timestamps |
 | The write path re-checks that every planned resource is still free, because `snapshot()` is a copy | `commit` returns `ResourceTaken` and writes nothing |
-| A request with no free resource is recorded as `Open` with an empty plan | Same, and a retry gets the same empty plan |
+| A request with no free resource is recorded as `Open` with an empty plan | Changed by Fix 1 (#46): only an **empty** plan is queued (`pending/` + `queued/<request_id>`, nothing stored as the answer; the dispatcher serves it oldest first when a resource frees, and a retry answers "queued"). A **short** plan (fewer resources free than the severity asks for, P2 Fix 4) is committed as the final answer and never topped up later |
 
 ### Decisions
 
