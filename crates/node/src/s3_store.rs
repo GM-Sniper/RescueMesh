@@ -363,6 +363,21 @@ impl S3Store {
         }
     }
 
+    /// P4 (assignments): GET an object's bytes and ETag, whatever they hold. `Ok(None)` = 404.
+    pub(crate) async fn get_raw(&self, key: &str) -> Result<Option<(Vec<u8>, String)>, StateUnavailable> {
+        let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
+        let resp = self.http.get(self.url(key)).send().await.map_err(transport)?;
+        match resp.status() {
+            StatusCode::NOT_FOUND => Ok(None),
+            s if s.is_success() => {
+                let etag = etag_of(&resp);
+                let bytes = resp.bytes().await.map_err(transport)?;
+                Ok(Some((bytes.to_vec(), etag)))
+            }
+            s => Err(unavailable(format!("GET {key}: HTTP {s}"))),
+        }
+    }
+
     pub(crate) async fn put<T: Serialize>(
         &self,
         key: &str,
