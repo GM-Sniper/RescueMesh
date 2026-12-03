@@ -10,6 +10,14 @@
 //!   must answer well within the contact timeout.
 //! - Candidates: a [`PeerSource`] names the peers a message may go to. The middleware's zone
 //!   Query (P1) is the real one; [`StaticPeers`] is for tests and the simulator.
+//! - Zone subscriptions (P5, Contract "Zone subscriptions and incident updates"), once the node is
+//!   attached with [`Dissemination::attach_node`]: a new message goes to **every** subscriber of
+//!   its zone at this client (P5's table; a subscriber is dropped after 2 failed pushes in a row),
+//!   and a receiver passes it on under the hop limit and fan-out, choosing among **its own**
+//!   subscribers for that zone and the clients registered in it, so the summary also reaches
+//!   subscribers the owner does not know. With no subscriber, a new message falls back to the
+//!   fan-out among the zone's clients. (P5's `PeerNode::push_incident` makes its own message_id,
+//!   which these rules would not know as seen, so the push is done here with the same table.)
 //! - Delivered messages (first copy of each) come out of the receiver returned by
 //!   [`Dissemination::new`], for the application or the simulator to use.
 //!
@@ -18,8 +26,8 @@
 //! let log = Arc::new(DisseminationLog::open("results/run1/logs/dissemination-pc1.csv", "run1")?); // shared by every client in the process
 //! let (diss, delivered) = Dissemination::new(client_id, Config::default(), peers, log);
 //! let handler = Arc::new(WithDissemination::new(owner_handler, diss.clone()));
-//! let node = PeerNode::start(peer_cfg, handler, resolver, peer_log).await?;
-//! diss.attach(node.caller().clone());
+//! let node = PeerNode::start(peer_cfg, handler, resolver.clone(), peer_log).await?;
+//! diss.attach_node(node.clone(), resolver); // or attach(node.caller().clone()) without zone subscriptions
 //! ```
 
 use std::collections::HashMap;
@@ -33,7 +41,7 @@ use common::pb::{self, ForwardKind, ForwardMessage, Zone};
 use tokio::sync::mpsc;
 
 use super::{ClientId, Config, DisseminationRow, Disseminator, Received, Stats};
-use crate::peer::{PeerCaller, PeerHandler};
+use crate::peer::{CallResult, EndpointResolver, PeerCaller, PeerHandler, PeerNode, zone_key};
 
 /// A peer a message can be sent to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +135,8 @@ pub struct Dissemination {
     rules: Mutex<Disseminator>,
     peers: Arc<dyn PeerSource>,
     caller: OnceLock<Arc<PeerCaller>>,
+    /// The client's peer node (its zone subscriptions) and a way to find a subscriber's endpoint.
+    node: OnceLock<(Arc<PeerNode>, Arc<dyn EndpointResolver>)>,
     log: Arc<DisseminationLog>,
     delivered: mpsc::UnboundedSender<ForwardMessage>,
 }
@@ -146,6 +156,7 @@ impl Dissemination {
             rules: Mutex::new(Disseminator::new(me, cfg)),
             peers,
             caller: OnceLock::new(),
+            node: OnceLock::new(),
             log,
             delivered: tx,
         };
@@ -154,8 +165,25 @@ impl Dissemination {
 
     /// Connects the outgoing side to the client's peer node: `node.caller().clone()`, after
     /// `PeerNode::start`. Until then nothing is sent (received messages are still delivered).
+    /// Without the node, zone subscriptions are not used (see `attach_node`).
     pub fn attach(&self, caller: Arc<PeerCaller>) {
         let _ = self.caller.set(caller);
+    }
+
+    /// Like `attach`, and also uses the node's zone subscriptions (P5): a new message goes to every
+    /// subscriber of its zone, and a received one may be passed on to this client's own
+    /// subscribers. `resolver` finds a subscriber's endpoint (the directory; the node's own).
+    pub fn attach_node(&self, node: Arc<PeerNode>, resolver: Arc<dyn EndpointResolver>) {
+        let _ = self.caller.set(node.caller().clone());
+        let _ = self.node.set((node, resolver));
+    }
+
+    /// This client's subscribers for `zone`, without itself.
+    fn subscribers(&self, zone: Option<&Zone>) -> Vec<ClientId> {
+        match (self.node.get(), zone) {
+            (Some((node, _)), Some(z)) => node.zone_subscriptions().subscribers(zone_key(z)).into_iter().filter(|&c| c != self.me).collect(),
+            _ => Vec::new(),
+        }
     }
 
     pub fn client_id(&self) -> ClientId {
@@ -166,9 +194,19 @@ impl Dissemination {
         self.rules.lock().unwrap().stats()
     }
 
-    /// Starts a message (an incident summary or an acknowledgement) and sends it to up to
-    /// fan-out peers. Returns the message, with the ID every hop will keep.
+    /// Starts a message (an incident summary or an acknowledgement). It goes to every subscriber
+    /// of its zone at this client (P5's zone subscriptions); with none, to up to fan-out clients
+    /// of the zone. Returns the message, with the ID every hop will keep.
     pub async fn originate(&self, kind: ForwardKind, zone_scope: Zone, payload: Vec<u8>) -> ForwardMessage {
+        let subscribers = self.subscribers(Some(&zone_scope));
+        if !subscribers.is_empty() {
+            // Remembered as seen like any start (no fan-out pick: every subscriber gets it).
+            let (message, _) = self.rules.lock().unwrap().originate(kind, zone_scope, payload, &[], unix_ms());
+            self.rules.lock().unwrap().record_sent(subscribers.len());
+            self.log.write(DisseminationRow::originated(self.me, &message, &subscribers, unix_us()));
+            self.push_to_subscribers(&message, subscribers);
+            return message;
+        }
         let peers = self.peers.candidates(Some(&zone_scope)).await;
         let ids: Vec<ClientId> = peers.iter().map(|p| p.client_id).collect();
         let (message, targets) = self.rules.lock().unwrap().originate(kind, zone_scope, payload, &ids, unix_ms());
@@ -177,11 +215,42 @@ impl Dissemination {
         message
     }
 
+    /// A new message to every subscriber of its zone, in the background. Afterwards P5's table
+    /// counts the failures and drops a subscriber after 2 failed pushes in a row.
+    fn push_to_subscribers(&self, message: &ForwardMessage, subscribers: Vec<ClientId>) {
+        let (Some(caller), Some((node, resolver)), Some(zone)) = (self.caller.get(), self.node.get(), message.zone_scope.as_ref()) else {
+            return;
+        };
+        let (caller, node, resolver, key, msg) = (caller.clone(), node.clone(), resolver.clone(), zone_key(zone), message.clone());
+        tokio::spawn(async move {
+            let mut sends = tokio::task::JoinSet::new();
+            for client in subscribers {
+                let (caller, resolver, msg) = (caller.clone(), resolver.clone(), msg.clone());
+                sends.spawn(async move {
+                    let ok = match resolver.endpoint_of(client).await {
+                        Some(endpoint) => matches!(caller.forward(&endpoint, client, msg).await, CallResult::Replied(_)),
+                        None => false, // no known endpoint counts as a failed push (P5's rule)
+                    };
+                    (client, ok)
+                });
+            }
+            let (mut delivered, mut failed) = (Vec::new(), Vec::new());
+            while let Some(Ok((client, ok))) = sends.join_next().await {
+                if ok { delivered.push(client) } else { failed.push(client) }
+            }
+            if !node.faults().is_disconnected() {
+                node.zone_subscriptions().record(key, &delivered, &failed); // an offline sender blames nobody
+            }
+        });
+    }
+
     /// A `Forward` arrived (first copy for this message_id, P5's cache dropped repeats).
-    /// Decides, logs, delivers, and passes it on in the background.
+    /// Decides, logs, delivers, and passes it on in the background, to up to fan-out of this
+    /// client's own subscribers for the zone and the zone's clients.
     pub async fn handle_forward(&self, message: ForwardMessage) {
         let peers = self.peers.candidates(message.zone_scope.as_ref()).await;
-        let ids: Vec<ClientId> = peers.iter().map(|p| p.client_id).collect();
+        let mut ids: Vec<ClientId> = peers.iter().map(|p| p.client_id).collect();
+        ids.extend(self.subscribers(message.zone_scope.as_ref()));
         // P5's Forward carries no sender: `None`. At worst a copy goes back to the client it
         // came from, which drops it as a repeat.
         let outcome = self.rules.lock().unwrap().on_receive(&message, None, &ids, unix_ms());
@@ -194,15 +263,31 @@ impl Dissemination {
         }
     }
 
-    /// Sends `message` to each target in the background, through the node's caller.
+    /// Sends `message` to each target in the background, through the node's caller. A target
+    /// that is a subscriber outside `peers` is looked up with the resolver.
     fn send(&self, message: &ForwardMessage, targets: &[ClientId], peers: &[Peer]) {
         let Some(caller) = self.caller.get() else { return };
         let endpoints: HashMap<ClientId, &str> = peers.iter().map(|p| (p.client_id, p.endpoint.as_str())).collect();
+        let resolver = self.node.get().map(|(_, r)| r.clone());
         for &target in targets {
-            let Some(endpoint) = endpoints.get(&target) else { continue };
-            let (caller, endpoint, msg) = (caller.clone(), endpoint.to_string(), message.clone());
+            let known = endpoints.get(&target).map(|e| e.to_string());
+            if known.is_none() && resolver.is_none() {
+                continue;
+            }
+            let (caller, resolver, msg) = (caller.clone(), resolver.clone(), message.clone());
             // Silence or refusal is fine: delivery is best effort, and the peer log records it.
-            tokio::spawn(async move { caller.forward(&endpoint, target, msg).await });
+            tokio::spawn(async move {
+                let endpoint = match known {
+                    Some(e) => Some(e),
+                    None => match resolver {
+                        Some(r) => r.endpoint_of(target).await,
+                        None => None,
+                    },
+                };
+                if let Some(endpoint) = endpoint {
+                    caller.forward(&endpoint, target, msg).await;
+                }
+            });
         }
     }
 }

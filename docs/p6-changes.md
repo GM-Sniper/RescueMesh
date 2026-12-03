@@ -852,6 +852,8 @@ GM-Sniper tested the PR merged with main and asked for four changes. All four ar
 - `backend = "s3"`, lab mode: it prints the `curl -X DELETE` to run on a node PC before starting the nodes.
 
   (P4, Dec 1: SeaweedFS 4.56 answers 409 for a non-empty bucket, so this reset fails; see `docs/lab-bringup.md`, "Between runs".)
+
+  **Fixed Dec 2 (issue #74).** Local mode now resets as the node's `S3Store::drop_bucket` does: it lists and deletes every key, deletes the bucket (retrying 409 for up to 60 s), then creates it again and writes, reads and deletes a test object (retrying for up to 60 s, since 4.56 can answer 403 right after a reset) before any node starts. If the bucket still cannot be deleted it stops and prints the `weed shell` command, so a run never starts on the old bucket. Lab mode prints the `weed shell` command (`s3.bucket.delete`) from `docs/lab-bringup.md` instead of `curl -X DELETE`. Test: a fake 4.56 gateway (409 while not empty, one more 409 while settling, 403 on the first two writes) ends with an empty bucket that takes a write.
 - `backend = "memory"`: it prints a note that each node has its own resources.
 - 2 new tests (the reset's answers, and the message when nothing listens).
 

@@ -45,14 +45,14 @@ struct Args {
 
 /// The three scenarios, in report order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Scenario {
+pub(crate) enum Scenario {
     NoFailure,
     NodeDown,
     NetworkCut,
 }
 
 impl Scenario {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Scenario::NoFailure => "no failure",
             Scenario::NodeDown => "one node down",
@@ -63,36 +63,36 @@ impl Scenario {
 
 /// A time window during which a fault was active (wall clock, µs since 1970).
 #[derive(Debug, Clone, PartialEq)]
-struct Window {
-    kind: Scenario, // NodeDown (mute) or NetworkCut (cut)
-    node: u32,
-    from_us: u128,
-    to_us: u128,
+pub(crate) struct Window {
+    pub(crate) kind: Scenario, // NodeDown (mute) or NetworkCut (cut)
+    pub(crate) node: u32,
+    pub(crate) from_us: u128,
+    pub(crate) to_us: u128,
 }
 
 /// One request: when it ran and how it ended.
-struct Request {
-    id: String,        // request_id, to list the lost ones
-    from_us: u128,
-    to_us: u128,
-    ok: bool,          // got a plan: committed or duplicate
-    duplicate: bool,   // the plan was already stored: a retry found it (P1's outcome column)
-    no_resource: bool, // got a plan, but nothing was free (assigned = false)
-    status: String,    // ok / timeout / error: how the last attempt ended
-    attempts: u32,
-    latency_us: u64,
+pub(crate) struct Request {
+    pub(crate) id: String,        // request_id, to list the lost ones
+    pub(crate) from_us: u128,
+    pub(crate) to_us: u128,
+    pub(crate) ok: bool,          // got a plan: committed or duplicate
+    pub(crate) duplicate: bool,   // the plan was already stored: a retry found it (P1's outcome column)
+    pub(crate) no_resource: bool, // got a plan, but nothing was free (assigned = false)
+    pub(crate) status: String,    // ok / timeout / error: how the last attempt ended
+    pub(crate) attempts: u32,
+    pub(crate) latency_us: u64,
 }
 
 /// Counts for one scenario.
 #[derive(Default)]
-struct Tally {
-    requests: u64,
-    ok: u64,
-    duplicates: u64,  // ok, and the plan was found already stored
-    no_resource: u64, // ok, but nothing was free
-    retried: u64,     // ok, but after more than one attempt
-    lost: u64,        // no plan after all attempts
-    latencies_us: Vec<u64>,
+pub(crate) struct Tally {
+    pub(crate) requests: u64,
+    pub(crate) ok: u64,
+    pub(crate) duplicates: u64,  // ok, and the plan was found already stored
+    pub(crate) no_resource: u64, // ok, but nothing was free
+    pub(crate) retried: u64,     // ok, but after more than one attempt
+    pub(crate) lost: u64,        // no plan after all attempts
+    pub(crate) latencies_us: Vec<u64>,
 }
 
 /// The failure case a lost request is put in (DESIGN_LOG.md, "Which failure case a lost request was").
@@ -105,7 +105,7 @@ enum Case {
 }
 
 impl Case {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Case::NetworkCut => "network cut",
             Case::WinnerDied => "winner died after taking the request",
@@ -131,7 +131,7 @@ fn main() -> anyhow::Result<()> {
 
 /// Reads the request CSV. Columns are found by name; `attempts`, `assigned` and `outcome` are
 /// optional (older CSVs: 1 try each, no resource info, outcome derived from status).
-fn parse_requests(text: &str) -> anyhow::Result<Vec<Request>> {
+pub(crate) fn parse_requests(text: &str) -> anyhow::Result<Vec<Request>> {
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().context("file is empty")?.split(',').collect();
     let column = |name: &str| header.iter().position(|c| *c == name).with_context(|| format!("column `{name}` is missing"));
@@ -190,7 +190,7 @@ fn parse_requests(text: &str) -> anyhow::Result<Vec<Request>> {
 
 /// Turns fault-log rows into time windows. A start without an end (the run stopped first) lasts
 /// for its planned duration; an end closes the matching start (same node and fault_id).
-fn parse_windows(texts: &[String]) -> anyhow::Result<Vec<Window>> {
+pub(crate) fn parse_windows(texts: &[String]) -> anyhow::Result<Vec<Window>> {
     let mut windows = Vec::new();
     for text in texts {
         let mut lines = text.lines();
@@ -234,7 +234,7 @@ fn scenario_of(r: &Request, windows: &[Window]) -> Scenario {
         .unwrap_or(Scenario::NoFailure)
 }
 
-fn tally(requests: &[Request], windows: &[Window]) -> BTreeMap<Scenario, Tally> {
+pub(crate) fn tally(requests: &[Request], windows: &[Window]) -> BTreeMap<Scenario, Tally> {
     let mut by: BTreeMap<Scenario, Tally> = BTreeMap::new();
     for r in requests {
         let t = by.entry(scenario_of(r, windows)).or_default();

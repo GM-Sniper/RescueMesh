@@ -35,40 +35,40 @@ struct Args {
 
 /// One request from the CSV (times in µs since 1970).
 #[derive(Debug, Clone)]
-struct Request {
-    sent_us: u128,           // when the client sent it (first attempt)
-    done_us: u128,           // sent + latency: when it got its answer, or gave up
-    ok: bool,                // got a plan (outcome committed or duplicate)
-    attempts: u32,           // 1 = no retry
-    executor: Option<u32>,   // the node whose plan came back (empty when it failed)
-    latency_us: u64,         // send-to-answer time
+pub(crate) struct Request {
+    pub(crate) sent_us: u128,           // when the client sent it (first attempt)
+    pub(crate) done_us: u128,           // sent + latency: when it got its answer, or gave up
+    pub(crate) ok: bool,                // got a plan (outcome committed or duplicate)
+    pub(crate) attempts: u32,           // 1 = no retry
+    pub(crate) executor: Option<u32>,   // the node whose plan came back (empty when it failed)
+    pub(crate) latency_us: u64,         // send-to-answer time
 }
 
 /// One failure: a mute (P5's injector) or a cut (the runner stops the node's program).
 #[derive(Debug, Clone, PartialEq)]
-struct Failure {
-    kind: &'static str, // "mute" or "cut"
-    node: u32,          // the node that failed
-    start_us: u128,     // MUTE_START / CUT_START
-    end_us: u128,       // MUTE_END / CUT_END, or start + planned duration if the run stopped first
-    ended: bool,        // false = no _END row: the node was not back before the run stopped
+pub(crate) struct Failure {
+    pub(crate) kind: &'static str, // "mute" or "cut"
+    pub(crate) node: u32,          // the node that failed
+    pub(crate) start_us: u128,     // MUTE_START / CUT_START
+    pub(crate) end_us: u128,       // MUTE_END / CUT_END, or start + planned duration if the run stopped first
+    pub(crate) ended: bool,        // false = no _END row: the node was not back before the run stopped
 }
 
 /// What the fault logs say: the failures, every "peer suspected" row and every "ready again" row.
 #[derive(Default)]
-struct FaultLog {
-    failures: Vec<Failure>,
-    peer_down: Vec<(u32, u128)>, // (suspected node, when) from PEER_DOWN rows written by live nodes
-    ready: Vec<(u32, u128)>,     // (node, when) from READY rows: P3's rejoin rule passed on that node
+pub(crate) struct FaultLog {
+    pub(crate) failures: Vec<Failure>,
+    pub(crate) peer_down: Vec<(u32, u128)>, // (suspected node, when) from PEER_DOWN rows written by live nodes
+    pub(crate) ready: Vec<(u32, u128)>,     // (node, when) from READY rows: P3's rejoin rule passed on that node
 }
 
 /// Results for one failure. None = not measured (the reason is printed instead of a number).
 #[derive(Debug, PartialEq)]
-struct Measured {
-    detected_us: Option<u128>, // first PEER_DOWN for the failed node
-    caught_us: Vec<u64>,       // latencies of the requests the failure caught and a retry saved, sorted
-    answer_us: Option<u128>,   // first answer that could only have come without the failed node (reroute)
-    ready_us: Option<u128>,    // first READY row of the failed node after the failure started
+pub(crate) struct Measured {
+    pub(crate) detected_us: Option<u128>, // first PEER_DOWN for the failed node
+    pub(crate) caught_us: Vec<u64>,       // latencies of the requests the failure caught and a retry saved, sorted
+    pub(crate) answer_us: Option<u128>,   // first answer that could only have come without the failed node (reroute)
+    pub(crate) ready_us: Option<u128>,    // first READY row of the failed node after the failure started
 }
 
 /// Latency numbers for one window around a failure.
@@ -94,7 +94,7 @@ fn read_all(paths: &[PathBuf]) -> anyhow::Result<Vec<String>> {
 }
 
 /// Reads the request CSV. Columns are found by name; `attempts` is optional (older CSVs: 1 try each).
-fn parse_requests(text: &str) -> anyhow::Result<Vec<Request>> {
+pub(crate) fn parse_requests(text: &str) -> anyhow::Result<Vec<Request>> {
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().context("file is empty")?.split(',').collect();
     let column = |name: &str| header.iter().position(|c| *c == name).with_context(|| format!("column `{name}` is missing"));
@@ -130,7 +130,7 @@ fn parse_requests(text: &str) -> anyhow::Result<Vec<Request>> {
 
 /// Reads the fault logs (P5's and the runner's, same columns). A start without an end (the run
 /// stopped first) lasts for its planned duration and is marked as not ended.
-fn parse_faults(texts: &[String]) -> anyhow::Result<FaultLog> {
+pub(crate) fn parse_faults(texts: &[String]) -> anyhow::Result<FaultLog> {
     let mut log = FaultLog::default();
     for text in texts {
         let mut lines = text.lines();
@@ -179,7 +179,7 @@ fn parse_faults(texts: &[String]) -> anyhow::Result<FaultLog> {
 }
 
 /// Detection, failover and recovery for one failure (definitions in DESIGN_LOG.md).
-fn measure(f: &Failure, requests: &[Request], faults: &FaultLog) -> Measured {
+pub(crate) fn measure(f: &Failure, requests: &[Request], faults: &FaultLog) -> Measured {
     // Detection: the first time a live node suspected the failed one, while it was down.
     let detected_us = faults.peer_down.iter()
         .filter(|(peer, ts)| *peer == f.node && *ts >= f.start_us && *ts <= f.end_us)
@@ -327,7 +327,7 @@ fn spread(us: &[u128], out_of: usize) -> String {
 }
 
 /// The middle of sorted latencies (the lower middle when the count is even); None when empty.
-fn median(sorted_us: &[u64]) -> Option<u64> {
+pub(crate) fn median(sorted_us: &[u64]) -> Option<u64> {
     sorted_us.get(sorted_us.len().saturating_sub(1) / 2).copied()
 }
 

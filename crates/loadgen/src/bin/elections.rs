@@ -35,26 +35,26 @@ struct Args {
 
 /// One row of an election log: one node's view of one election.
 #[derive(Debug, Clone)]
-struct ElectionRow {
-    node_id: u32,          // the node that wrote the row
-    request_id: String,
-    round: u32,
-    bids: usize,           // how many bids this node held (own included)
-    winner: Option<u32>,   // empty in the file = no bid was ready
-    duration_us: u64,      // election start -> decision, on this node
-    waited_full_t: bool,   // waited the whole bid timeout
-    late_bids: u32,        // bids that came after the decision
-    splits: u32,           // announcements from a different winner
-    bid_calls_sent: u32,   // bid messages this node sent, retries included
-    wall_ts_us: u128,      // when this node decided
+pub(crate) struct ElectionRow {
+    pub(crate) node_id: u32,          // the node that wrote the row
+    pub(crate) request_id: String,
+    pub(crate) round: u32,
+    pub(crate) bids: usize,           // how many bids this node held (own included)
+    pub(crate) winner: Option<u32>,   // empty in the file = no bid was ready
+    pub(crate) duration_us: u64,      // election start -> decision, on this node
+    pub(crate) waited_full_t: bool,   // waited the whole bid timeout
+    pub(crate) late_bids: u32,        // bids that came after the decision
+    pub(crate) splits: u32,           // announcements from a different winner
+    pub(crate) bid_calls_sent: u32,   // bid messages this node sent, retries included
+    pub(crate) wall_ts_us: u128,      // when this node decided
 }
 
 /// One election, merged from every node's row about it.
-struct Election {
-    winner: Option<u32>,   // the winner most nodes reported (ties: lowest node ID)
-    disagreed: bool,       // the nodes reported different winners
-    first_ts_us: u128,     // the earliest decision among the nodes
-    bid_calls_sent: u32,   // all nodes together
+pub(crate) struct Election {
+    pub(crate) winner: Option<u32>,   // the winner most nodes reported (ties: lowest node ID)
+    pub(crate) disagreed: bool,       // the nodes reported different winners
+    pub(crate) first_ts_us: u128,     // the earliest decision among the nodes
+    pub(crate) bid_calls_sent: u32,   // all nodes together
 }
 
 fn main() -> anyhow::Result<()> {
@@ -86,12 +86,12 @@ fn main() -> anyhow::Result<()> {
 
 /// True for a fault-injector election (P5, Phase 1 Fix 3): its request_id is `fault-<round>`.
 /// Real request IDs are Uuids, so they never start with "fault-".
-fn is_fault_round(request_id: &str) -> bool {
+pub(crate) fn is_fault_round(request_id: &str) -> bool {
     request_id.starts_with("fault-")
 }
 
 /// Reads one election log. Columns are found by name, so a column added later doesn't break this.
-fn parse(text: &str) -> anyhow::Result<Vec<ElectionRow>> {
+pub(crate) fn parse(text: &str) -> anyhow::Result<Vec<ElectionRow>> {
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().context("file is empty")?.split(',').collect();
     let column = |name: &str| header.iter().position(|c| *c == name).with_context(|| format!("column `{name}` is missing"));
@@ -131,7 +131,7 @@ fn parse(text: &str) -> anyhow::Result<Vec<ElectionRow>> {
 }
 
 /// Groups the nodes' rows into elections, keyed by (request_id, round).
-fn merge(rows: &[ElectionRow]) -> BTreeMap<(String, u32), Election> {
+pub(crate) fn merge(rows: &[ElectionRow]) -> BTreeMap<(String, u32), Election> {
     let mut by_key: BTreeMap<(String, u32), Vec<&ElectionRow>> = BTreeMap::new();
     for r in rows {
         by_key.entry((r.request_id.clone(), r.round)).or_default().push(r);
@@ -235,12 +235,12 @@ fn pct(part: usize, whole: usize) -> f64 {
     if whole == 0 { 0.0 } else { 100.0 * part as f64 / whole as f64 }
 }
 
-fn mean(values: &[u64]) -> f64 {
+pub(crate) fn mean(values: &[u64]) -> f64 {
     values.iter().sum::<u64>() as f64 / values.len() as f64
 }
 
 /// Nearest-rank percentile, the same method as the stats script. `sorted` must be sorted and not empty.
-fn percentile(sorted: &[u64], p: f64) -> u64 {
+pub(crate) fn percentile(sorted: &[u64], p: f64) -> u64 {
     let rank = (p / 100.0 * sorted.len() as f64).ceil() as usize;
     sorted[rank.clamp(1, sorted.len()) - 1]
 }
