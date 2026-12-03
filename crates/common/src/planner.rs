@@ -53,6 +53,7 @@ pub fn plan_with_workload(
         b.score
             .total_cmp(&a.score)
             .then(a.resource_id.cmp(&b.resource_id))
+            .then(a.owner.cmp(&b.owner)) // #98: same id from two owners: still one fixed order
     });
     let wanted = match incident.severity {
         1..=3 => 1,
