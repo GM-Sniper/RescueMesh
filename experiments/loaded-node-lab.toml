@@ -5,7 +5,8 @@
 # The runner cannot give node 2 its extra work in the lab (that needs start_nodes = true), so
 # start node 2 BY HAND with the knob, and nodes 1 and 3 as usual:
 #   PC2: ./target/release/node --id 2 --config config/nodes.lab.toml --run-id <RUN-ID> --planner-iterations 30000
-# 30000 iterations is about 10 ms per plan (P2's #27).
+# 30000 iterations is 10 times the lab's normal 3000 ([planner] in nodes.lab.toml): about 50 ms
+# per plan against about 2 ms on a laptop (DESIGN_LOG, "P6: Planner load in the lab").
 #   cargo run --release -p loadgen --bin experiment -- experiments/loaded-node-lab.toml
 
 name = "loaded-node-lab"

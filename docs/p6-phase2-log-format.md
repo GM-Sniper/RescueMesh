@@ -76,7 +76,13 @@ Written by the simulator (`crates/loadgen/src/bin/simulator.rs`), together with 
 
 `run_id,client_id,incident_id,resource_type,urgency,outcome,owner,tried,silent,busy,latency_us,wall_ts_us`
 
-`outcome`: `granted`, `none_available`, `offline` (the client was disconnected) or `no_directory`. `tried` / `silent` / `busy`: owners asked, and how many were silent or busy. `latency_us`: from the directory Query to the final answer (P1's `acquire`).
+`outcome`: `granted`, `none_available`, `offline` (the client was disconnected) or `no_directory`; with `--flow incident` (the default since #102) also `cloud` (the plan named cloud resources only), `queued_too_long` and `no_plan`. `owner`: the client owner that granted (0 = none). `tried` / `silent` / `busy`: owners asked, and how many were silent or busy. `latency_us`: `--flow direct`, from the directory Query to the final answer (P1's `acquire`); `--flow incident`, the whole workflow (Submit to the last responder). `sim-meta-<pc>.txt` has `flow:` (a file without it is `direct`).
+
+#### 3b. `incidents-<pc>.csv`: P1's client workflow (#101), written by P1's `peer` program and by the simulator (`--flow incident`, #102)
+
+`run_id,client_id,incident_id,request_id,category,severity,via,plan_us,queued_ms,slot,recommended_owner,recommended_resource,outcome,granted_owner,granted_resource,fallback,plan_to_done_us,wall_ts_us`
+
+One row per responder of the plan (`slot` 1, 2, ...); one row with `slot` 0 and `outcome` `no_plan` when the incident got no responders. `via`: `cloud` (the cloud's plan), `peers_only` (the cloud could not be reached: a search of the directory instead), `queued_too_long` (still queued after 15 s), `offline` (nothing sent). `plan_us`: the first Submit's answer time; `queued_ms`: from the first Submit to the plan (0 = not queued). `recommended_owner` 0 = a cloud resource (`outcome` `cloud`); otherwise `outcome` is how asking that owner ended (`granted`, `none_available`, `offline`, `no_directory`). `fallback`: granted by another owner than the recommended one. `plan_to_done_us`: from the plan to this responder's answer.
 
 #### 4. `node_metrics-node<N>.csv`: **P6, done (Dec 2)**
 
@@ -103,6 +109,11 @@ Each metric is reported as the **mean and standard deviation over at least 3 run
 | Dissemination convergence | per message: last `new` receive minus `originate` (two machines: clock caveat) | `dissemination` | `phase2` |
 | Offline reconciliation delay | per reconnect: from `reconnected` to the client's last `decided` row for that reconnect (one machine) | `offline` | `phase2` |
 | Number and type of conflicts | distinct `lease_id`s with `STALE` or `IN_RECONCILIATION`, by `conflict_type`; plus `decided` rows with verdict `IN_RECONCILIATION`, by P3's reason label (`taken_back`, `lease_ended`, `stale_version`) | `leases`, `offline` | `phase2` |
+| Submit latency (#102) | the first Submit's answer time, per incident (`plan_us`), and the time queued (`queued_ms`, queued incidents only) | `incidents` | `phase2` |
+| Plans naming client-owned resources (#102) | incidents with `via = cloud` and at least one responder with `recommended_owner > 0`, over all `via = cloud` incidents | `incidents` | `phase2` |
+| Granted by the recommended owner (#102) | client-owned responders granted with `fallback = false`, over all client-owned responders | `incidents` | `phase2` |
+| Fallback rate (#102) | client-owned responders granted with `fallback = true`, over all client-owned responders | `incidents` | `phase2` |
+| Plan-to-grant latency (#102) | `plan_to_done_us` of the client-owned responders that were granted | `incidents` | `phase2` |
 | CPU, memory, network, queue use | per node per second: `cpu_pct`, `mem_mb`, `net_rx_kbps` / `net_tx_kbps`, `queue_len`; mean and peak per run | `node_metrics-node<N>` | `phase2` |
 
 **`phase2`** (`crates/loadgen/src/bin/phase2.rs`) computes every row marked `phase2` from one or more run folders, per run and, for 2 runs or more, the mean ± standard deviation:

@@ -40,6 +40,12 @@ $SIM --clients 100 --first-id 11000 --pc pc1 --seed <N> --run-id <RUN-ID> <EXTRA
 $SIM --clients 100 --first-id 12000 --pc pc2 --seed <N> --run-id <RUN-ID> <EXTRA>   # client B
 $SIM --clients 100 --first-id 13000 --pc pc3 --seed <N> --run-id <RUN-ID> <EXTRA>   # client C
 ```
+Each need goes through the client workflow (#102: Submit, the plan's recommended owner, fallback)
+and is written to `logs/incidents-<pc>.csv`; `phase2` prints a "client workflow" block from it. For the
+design B runs (plans over client offers), start the nodes with `--resource-count 0` so the cloud owns
+nothing and every plan names a client owner; this needs #98, #99 and #100 merged (until then those
+incidents only wait in the queue). `--flow direct` gives the old behaviour (no cloud plan).
+The lab config now has `[planner] iterations = 3000` (about 2 ms a plan, DESIGN_LOG).
 `<N>` is the run number (1, 2, 3). The first IDs and `pc1`–`pc3` are the same as the demo panel's, so
 the panel and these commands give the same files. 180 s of load is about 40 seconds of registration and
 exit on top, and gives tens of thousands of peer calls at 300 clients; check after the first run.

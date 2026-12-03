@@ -11,6 +11,7 @@
 //!   sim-*.csv                P6's simulator: one row per need
 //!   leases*.csv              P2: owner-side lease events (when P2 writes it)
 //!   offline*.csv             P3: notes and reconnect decisions (when P3 writes it)
+//!   incidents*.csv           P1's client workflow (#101): incident -> cloud plan -> owner, per responder
 //!   node_metrics-node*.csv   P6: CPU, memory, network, queue per node per second
 //! Columns are found by name. Rows are kept when their `run_id` is the run's (`--run-id`, or the
 //! folder name); node_metrics has no run_id, so its rows are kept inside the run's time window.
@@ -22,6 +23,8 @@
 //! - forwarding overhead (copies per message, per client reached) and dissemination convergence
 //! - the simulator's needs by outcome and the time to get a resource
 //! - number and type of conflicts, and the offline reconciliation delay (when P2's / P3's logs exist)
+//! - the client workflow (#102): Submit latency, time queued, share of plans naming client-owned
+//!   resources, share granted by the recommended owner, fallback rate, plan-to-grant latency
 //! - CPU, memory, network and queue use per node (mean and peak)
 //! Cross-machine times (dissemination convergence) compare wall clocks: only as good as the lab's
 //! clock sync. Every other latency is measured on one machine.
@@ -162,6 +165,9 @@ struct Logs {
     sim: Table,
     leases: Table,
     offline: Table,
+    /// P1's client workflow (#101): one row per responder of each incident, from the simulator
+    /// (`incidents-<pc>.csv`) or the peer program (`incidents-<client>.csv`).
+    incidents: Table,
     /// node_id -> that node's rows.
     nodes: BTreeMap<String, Table>,
     files: usize,
@@ -174,7 +180,7 @@ struct Logs {
 
 /// The simulator settings that make two runs different conditions (issue #104: compare only runs
 /// under the same conditions). `clients` is summed over the PCs; the rest must agree.
-const SIM_SETTINGS: [&str; 5] = ["hop_limit", "fanout", "offline_every_ms", "need_every_ms", "owner_share"];
+const SIM_SETTINGS: [&str; 6] = ["flow", "hop_limit", "fanout", "offline_every_ms", "need_every_ms", "owner_share"];
 
 impl Logs {
     /// The run's simulator settings, e.g. "300 clients on 3 PCs, hop_limit 3, fanout 3, ...";
@@ -187,7 +193,12 @@ impl Logs {
         let clients: u64 = self.sim_meta.values().filter_map(|m| m.get("clients")?.parse::<u64>().ok()).sum();
         let mut parts = vec![format!("{clients} clients on {} PC(s)", self.sim_meta.len())];
         for key in SIM_SETTINGS {
-            let default = matches!(key, "hop_limit" | "fanout").then(|| "3".to_string());
+            // Meta files from before these flags: the values those runs used.
+            let default = match key {
+                "hop_limit" | "fanout" => Some("3".to_string()),
+                "flow" => Some("direct".to_string()),
+                _ => None,
+            };
             let vals: std::collections::BTreeSet<String> =
                 self.sim_meta.values().filter_map(|m| m.get(key).cloned().or_else(|| default.clone())).collect();
             if !vals.is_empty() {
@@ -238,6 +249,8 @@ impl Logs {
                 &mut logs.leases
             } else if name.starts_with("offline") {
                 &mut logs.offline
+            } else if name.starts_with("incidents") {
+                &mut logs.incidents
             } else if name.starts_with("node_metrics-node") && !name.contains(".old-") {
                 let text = fs::read_to_string(&p)?;
                 let t = Table::parse(&text).with_context(|| p.display().to_string())?;
@@ -252,7 +265,7 @@ impl Logs {
             slot.extend(Table::parse(&text).with_context(|| p.display().to_string())?);
             logs.files += 1;
         }
-        for t in [&mut logs.peer, &mut logs.diss, &mut logs.sim, &mut logs.leases, &mut logs.offline] {
+        for t in [&mut logs.peer, &mut logs.diss, &mut logs.sim, &mut logs.leases, &mut logs.offline, &mut logs.incidents] {
             t.keep(|t, r| t.get(r, "run_id") == run_id);
         }
         // node_metrics has no run_id: keep its rows inside the run's time window (first to last
@@ -356,6 +369,82 @@ struct Metrics {
     offline_types: BTreeMap<String, usize>,
     reconciliation: Option<Dist>,
     nodes: BTreeMap<String, NodeUse>,
+    /// The client workflow (#101, #102); see `IncidentMetrics`.
+    incidents: Option<IncidentMetrics>,
+}
+
+/// The client workflow's metrics (#102), from the `incidents` log (one row per responder).
+#[derive(Debug, Default, PartialEq)]
+struct IncidentMetrics {
+    /// Incidents reported (offline ones, which sent nothing, left out).
+    incidents: usize,
+    /// via -> incidents: cloud, peers_only (cloud unreachable), queued_too_long.
+    by_via: BTreeMap<String, usize>,
+    /// Submit latency: the first Submit that brought an answer, one per incident.
+    submit: Option<Dist>,
+    /// Time queued, for the incidents that were queued (resent with the same request_id).
+    queued: Option<Dist>,
+    /// Incidents with a cloud plan, and how many of those plans name a client owner.
+    plans: usize,
+    plans_naming_owners: usize,
+    /// Responders naming a client owner, and how each one ended.
+    owned: usize,
+    granted_by_recommended: usize,
+    fallback: usize,
+    /// From the plan's arrival until a client-owned responder was granted (recommended or fallback).
+    plan_to_grant: Option<Dist>,
+}
+
+/// The `incidents` log (P1's format, #101):
+/// `run_id,client_id,incident_id,request_id,category,severity,via,plan_us,queued_ms,slot,
+///  recommended_owner,recommended_resource,outcome,granted_owner,granted_resource,fallback,
+///  plan_to_done_us,wall_ts_us`, one row per responder (slot 0 = no responders).
+fn incident_metrics(t: &Table) -> Option<IncidentMetrics> {
+    if t.cols.is_empty() {
+        return None;
+    }
+    let mut m = IncidentMetrics::default();
+    let (mut submit, mut queued, mut plan_to_grant) = (Vec::new(), Vec::new(), Vec::new());
+    // incident -> (via, plan_us, queued_ms, names a client owner)
+    let mut seen: BTreeMap<String, (String, Option<f64>, Option<f64>, bool)> = BTreeMap::new();
+    for r in &t.rows {
+        let via = t.get(r, "via");
+        if via == "offline" {
+            continue;
+        }
+        let key = format!("{}/{}", t.get(r, "client_id"), t.get(r, "incident_id"));
+        let owner = t.num(r, "recommended_owner").unwrap_or(0.0);
+        let entry = seen.entry(key).or_insert_with(|| (via.to_string(), t.num(r, "plan_us"), t.num(r, "queued_ms"), false));
+        if owner > 0.0 {
+            entry.3 = true;
+            m.owned += 1;
+            let granted = t.get(r, "outcome") == "granted";
+            let fallback = t.get(r, "fallback") == "true";
+            if granted && !fallback {
+                m.granted_by_recommended += 1;
+            }
+            if granted && fallback {
+                m.fallback += 1;
+            }
+            if granted {
+                plan_to_grant.extend(t.num(r, "plan_to_done_us").map(|v| v / 1000.0));
+            }
+        }
+    }
+    for (via, plan_us, queued_ms, owned) in seen.into_values() {
+        m.incidents += 1;
+        *m.by_via.entry(via.clone()).or_default() += 1;
+        submit.extend(plan_us.filter(|v| *v > 0.0).map(|v| v / 1000.0));
+        queued.extend(queued_ms.filter(|v| *v > 0.0));
+        if via == "cloud" {
+            m.plans += 1;
+            m.plans_naming_owners += usize::from(owned);
+        }
+    }
+    m.submit = Dist::of(submit);
+    m.queued = Dist::of(queued);
+    m.plan_to_grant = Dist::of(plan_to_grant);
+    Some(m)
 }
 
 fn compute(l: &Logs) -> Metrics {
@@ -516,6 +605,7 @@ fn compute(l: &Logs) -> Metrics {
         }
     }
     m.reconciliation = Dist::of(delays);
+    m.incidents = incident_metrics(&l.incidents);
 
     // Node use.
     for (node, t) in &l.nodes {
@@ -600,6 +690,19 @@ fn print_run(m: &Metrics, l: &Logs) {
     } else {
         println!("offline reconciliation delay: n/a (no offline log yet: P3)");
     }
+    match &m.incidents {
+        None => println!("client workflow (incident -> cloud plan -> owner): n/a (no incidents log)"),
+        Some(i) => {
+            let via: Vec<String> = i.by_via.iter().map(|(k, v)| format!("{k} {v}")).collect();
+            println!("client workflow: {} incidents ({})", i.incidents, via.join(", "));
+            println!("  Submit latency (first answer): {}", dist(&i.submit));
+            println!("  time queued (queued incidents): {}", dist(&i.queued));
+            println!("  plans naming client-owned resources: {}", pct(i.plans_naming_owners, i.plans));
+            println!("  client-owned responders granted by the recommended owner: {}", pct(i.granted_by_recommended, i.owned));
+            println!("  fallback rate (granted by another owner): {}", pct(i.fallback, i.owned));
+            println!("  plan-to-grant latency (client-owned responders granted): {}", dist(&i.plan_to_grant));
+        }
+    }
     if m.nodes.is_empty() {
         println!("node use: n/a (no node_metrics files in the run folder)");
     }
@@ -639,6 +742,12 @@ fn headlines(m: &Metrics) -> Vec<(&'static str, Option<f64>)> {
             let v: Vec<f64> = m.nodes.values().map(|u| u.mem_mb.0).collect();
             (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
         }),
+        ("Submit latency p50 ms", m.incidents.as_ref().and_then(|i| i.submit.as_ref().map(|d| d.p50))),
+        ("Submit latency p95 ms", m.incidents.as_ref().and_then(|i| i.submit.as_ref().map(|d| d.p95))),
+        ("plans naming client owners %", m.incidents.as_ref().and_then(|i| ratio(i.plans_naming_owners, i.plans))),
+        ("granted by recommended owner %", m.incidents.as_ref().and_then(|i| ratio(i.granted_by_recommended, i.owned))),
+        ("fallback rate %", m.incidents.as_ref().and_then(|i| ratio(i.fallback, i.owned))),
+        ("plan-to-grant p50 ms", m.incidents.as_ref().and_then(|i| i.plan_to_grant.as_ref().map(|d| d.p50))),
     ]
 }
 
@@ -775,11 +884,43 @@ mod tests {
         fs::write(dir.join("sim-meta-pc2.txt"), meta(100, "hop_limit: 2\n")).unwrap();
         assert_eq!(
             Logs::load(&dir, "r").unwrap().settings().unwrap(),
-            "200 clients on 2 PC(s), hop_limit 2, fanout 3, offline_every_ms 0, need_every_ms 10000, owner_share 0.3"
+            "200 clients on 2 PC(s), flow direct, hop_limit 2, fanout 3, offline_every_ms 0, need_every_ms 10000, owner_share 0.3"
         );
         fs::write(dir.join("sim-meta-pc3.txt"), meta(100, "")).unwrap(); // before --hop-limit: it was 3
         assert!(Logs::load(&dir, "r").unwrap().settings().unwrap().contains("hop_limit 2/3"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// #102: the client workflow's metrics from P1's incidents log (one row per responder).
+    #[test]
+    fn incident_metrics_count_plans_owners_and_fallbacks() {
+        const H: &str = "run_id,client_id,incident_id,request_id,category,severity,via,plan_us,queued_ms,slot,recommended_owner,recommended_resource,outcome,granted_owner,granted_resource,fallback,plan_to_done_us,wall_ts_us
+";
+        let rows = [
+            // incident 1: a plan naming owner 10002; the recommended owner grants (2 ms after the plan)
+            "r,10001,1,a,Medical,5,cloud,4000,0,1,10002,7,granted,10002,7,false,2000,1",
+            // incident 2: queued 1.5 s, then a plan naming 10003 and a cloud resource; 10003 refuses, 10004 grants
+            "r,10001,2,b,Fire,8,cloud,3000,1500,1,10003,9,granted,10004,4,true,6000,2",
+            "r,10001,2,b,Fire,8,cloud,3000,1500,2,0,3,cloud,,,false,0,2",
+            // incident 3: a plan with a cloud resource only
+            "r,10005,3,c,Rescue,2,cloud,5000,0,1,0,1,cloud,,,false,0,3",
+            // incident 4: the cloud could not be reached; incident 5: offline, nothing sent (left out)
+            "r,10005,4,d,Supply,3,peers_only,0,0,1,,,none_available,,,false,900,4",
+            "r,10006,5,e,Supply,3,offline,0,0,0,,,no_plan,,,false,0,5",
+        ];
+        let t = Table::parse(&format!("{H}{}
+", rows.join("
+"))).unwrap();
+        let m = incident_metrics(&t).unwrap();
+        assert_eq!(m.incidents, 4);
+        assert_eq!(m.by_via.get("cloud"), Some(&3));
+        assert_eq!(m.by_via.get("peers_only"), Some(&1));
+        assert_eq!((m.plans, m.plans_naming_owners), (3, 2)); // incidents 1 and 2 name a client owner
+        assert_eq!((m.owned, m.granted_by_recommended, m.fallback), (2, 1, 1));
+        assert_eq!(m.submit.as_ref().unwrap().n, 3); // incident 4 never got an answer
+        assert_eq!(m.queued.as_ref().unwrap().max, 1500.0);
+        assert_eq!(m.plan_to_grant.as_ref().unwrap().max, 6.0);
+        assert!(incident_metrics(&Table::default()).is_none()); // no log: n/a, not zero
     }
 
     #[test]
