@@ -226,6 +226,25 @@ impl AssignmentStore {
         out
     }
 
+    /// The storage copy has been read in full (`load_backup` succeeded).
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.load(Ordering::Acquire)
+    }
+
+    /// #97 (planner offers): units held by ACTIVE leases, per (owner, resource_id), summed over
+    /// every owner in one pass. State only (as the owner last said): the owner's
+    /// `expires_at_ms` is another machine's clock and is never compared here. Units 0 count as 1.
+    pub fn active_units(&self) -> HashMap<(u32, u64), u32> {
+        let mut out: HashMap<(u32, u64), u32> = HashMap::new();
+        for u in self.map.lock().unwrap().values() {
+            if u.state == pb::LeaseState::Active as i32 {
+                let n = out.entry((u.owner, u.resource_id)).or_default();
+                *n = n.saturating_add(units_or_one(u.units));
+            }
+        }
+        out
+    }
+
     /// Every record, whatever its state, sorted by lease_id (the audit).
     pub fn audit(&self) -> Vec<pb::AssignmentUpdate> {
         let mut out: Vec<_> = self.map.lock().unwrap().values().cloned().collect();

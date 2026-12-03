@@ -55,6 +55,8 @@ mod s3_directory;
 mod memory_first;
 mod directory_sync;
 mod assignments;
+#[allow(dead_code)] // P4 (#97): read by the submit path once #100 lands
+mod planner_offers; // P4 (#97): the free client offers for the planner
 mod directory_metrics; // P4: sync-round and digest logs for the experiments
 #[cfg(test)]
 mod directory_d17_tests;

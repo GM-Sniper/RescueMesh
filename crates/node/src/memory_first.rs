@@ -311,6 +311,26 @@ impl MemoryFirstStore {
     }
 
     #[allow(dead_code)] // tests and logs
+    /// #97 (planner offers): the registrations live on THIS node at `now_ms` and not suspected,
+    /// sorted by client_id. Live = this node's own presence view for the stored epoch, until
+    /// after `now_ms` (as `DirectoryRules::expiry`); never the stored `expires_at_ms` (another
+    /// machine's clock). Read under one lock, so the epoch match cannot race. Empty while not ready.
+    pub fn live_unsuspected(&self, now_ms: u64) -> Vec<pb::Registration> {
+        if !self.is_ready() {
+            return Vec::new();
+        }
+        let t = self.t.lock().unwrap();
+        let mut out: Vec<pb::Registration> = t
+            .entries
+            .values()
+            .filter(|e| e.reg.suspect.is_none())
+            .filter(|e| e.live.is_some_and(|l| l.epoch == e.reg.epoch && l.until_ms > now_ms))
+            .map(|e| e.reg.clone())
+            .collect();
+        out.sort_by_key(|r| r.client_id);
+        out
+    }
+
     pub fn has_backup(&self) -> bool {
         self.backup.is_some()
     }
