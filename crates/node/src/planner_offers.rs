@@ -104,3 +104,7 @@ impl PlannerOffers {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "planner_offers_tests.rs"]
+mod tests;
