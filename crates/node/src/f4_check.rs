@@ -75,6 +75,7 @@ fn plan_of(incident_id: u64, resource_ids: &[u64]) -> Plan {
                 incident_id,
                 resource_id,
                 score: 0.5,
+                owner: 0,
             })
             .collect(),
     }

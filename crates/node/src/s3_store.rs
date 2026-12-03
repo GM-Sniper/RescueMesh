@@ -839,6 +839,7 @@ impl SharedState for S3Store {
                 incident_id: 0,
                 resource_id,
                 score: 0.0,
+                owner: 0,  // a claims/<id> object is always a cloud claim
             })
             .collect();
         Ok(Snapshot {
@@ -1358,6 +1359,7 @@ mod tests {
                 incident_id: 1,
                 resource_id: 1,
                 score: 0.5,
+                owner: 0,
             },
             expires_at_ms,
             confirmed,
@@ -1504,6 +1506,7 @@ mod tests {
                     incident_id,
                     resource_id,
                     score: 0.5,
+                    owner: 0,
                 })
                 .collect(),
         }
@@ -1772,6 +1775,7 @@ mod tests {
             incident_id: 9,
             resource_id: 1,
             score: 0.5,
+            owner: 0,
         };
         assert!(matches!(n[0].claim("dead-request", "dead-attempt", &a).await.unwrap(), Claimed::Mine(_)));
 
@@ -1809,6 +1813,7 @@ mod tests {
             incident_id: 1,
             resource_id: 1,
             score: 0.5,
+            owner: 0,
         };
         // Node 0 claimed for r1, then was muted before writing the record.
         assert!(matches!(n[0].claim("r1", "muted-attempt", &a).await.unwrap(), Claimed::Mine(_)));

@@ -160,6 +160,7 @@ pub fn assignment_from_pb(value: pb::Assignment) -> Assignment {
         incident_id: value.incident_id,
         resource_id: value.resource_id,
         score: value.score,
+        owner: 0, // #98: proto Assignment has no owner yet (#100 adds it); 0 = cloud resource
     }
 }
 
@@ -323,6 +324,7 @@ mod tests {
                 incident_id: 12,
                 resource_id: 7,
                 score: 0.75,
+                owner: 0,
             }],
         };
 

@@ -102,6 +102,12 @@ pub struct Assignment {
     pub incident_id: IncidentId,
     pub resource_id: ResourceId,
     pub score: f64,
+    /// Who to contact (#98): the owner of the resource, copied from `Resource.owner`.
+    /// 0 = a cloud resource (Phase 1), claimed by the cloud. Any other value = a client's
+    /// offer: the plan only recommends it, and that client's lease decides.
+    /// serde(default): assignments stored as JSON before this field load as cloud ones.
+    #[serde(default)]
+    pub owner: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

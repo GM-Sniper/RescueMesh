@@ -284,6 +284,7 @@ mod tests {
                     incident_id,
                     resource_id,
                     score: 0.5,
+                    owner: 0,
                 })
                 .collect(),
         }

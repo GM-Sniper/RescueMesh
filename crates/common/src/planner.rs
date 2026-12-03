@@ -44,6 +44,7 @@ pub fn plan_with_workload(
                 incident_id: incident.id,
                 resource_id: r.id,
                 score: w.capability * m - w.distance * d,
+                owner: r.owner, // #98: the plan names who to contact (0 = cloud)
             }
         })
         .collect();
@@ -301,6 +302,7 @@ mod tests {
                 incident_id: 9,
                 resource_id: 2,
                 score: 0.0,
+                owner: 0,
             }],
             ..Default::default()
         };

@@ -53,6 +53,7 @@ pub(crate) fn plan(incident_id: u64, resource_ids: &[u64]) -> Plan {
                 incident_id,
                 resource_id,
                 score: 0.5,
+                owner: 0,
             })
             .collect(),
     }
@@ -407,7 +408,7 @@ async fn takeover_swap_on_a_claim_deleted_meanwhile_looks_again_and_commits() {
     let ghost = Claim {
         request_id: "ghost".into(),
         attempt_id: "x".into(),
-        assignment: Assignment { incident_id: 9, resource_id: 1, score: 0.5 },
+        assignment: Assignment { incident_id: 9, resource_id: 1, score: 0.5, owner: 0 },
         expires_at_ms: 1, // long expired, and its attempt never decided
         confirmed: false,
     };
