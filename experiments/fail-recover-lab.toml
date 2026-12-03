@@ -1,0 +1,33 @@
+# Server failure and recovery on the 3 lab machines (Phase 1 scenarios 3 and 4), under the load ramp.
+# The runner mutes the nodes on the timer below (P5's injector); failover.txt gives detection,
+# failover, reroute and recovery (READY - MUTE_END on the same node) per failure, and latency
+# before / during / after.
+#
+#   0-15 s   1 client
+#   15-30 s  2 clients   node 2 muted at 17 s for 8.4 s
+#   30-45 s  4 clients
+#   45-60 s  8 clients   node 3 muted at 47 s for 8 s, under the heaviest load
+# The local version cuts node 3 instead (the runner stops its program); a cut needs
+# start_nodes = true, so the lab uses a second mute.
+#   cargo run --release -p loadgen --bin experiment -- experiments/fail-recover-lab.toml
+
+name = "fail-recover-lab"
+cluster = "config/nodes.lab.toml"  # the 3 machines' real addresses
+start_nodes = false                # the nodes are started by hand on each machine
+seed = 1
+stages = [1, 2, 4, 8]              # the load ramp: clients per stage
+stage_secs = 15
+attempts = 3
+attempt_timeout_ms = 2000
+
+[[faults]]
+kind = "mute"         # node down: hangs and answers nothing
+node = 2
+at_secs = 17
+duration_secs = 8.4   # at most 20 (the spec's limit)
+
+[[faults]]
+kind = "mute"
+node = 3
+at_secs = 47
+duration_secs = 8

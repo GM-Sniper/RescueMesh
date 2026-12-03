@@ -1,0 +1,18 @@
+# Load imbalance on the 3 lab machines (Phase 1 scenario 2): "the artificially loaded node stops
+# winning". Node 2 does extra planner work, so its load score rises and the election should move
+# its wins to nodes 1 and 3. Compare elections-summary.txt with a ramp-lab run (same stages).
+#
+# The runner cannot give node 2 its extra work in the lab (that needs start_nodes = true), so
+# start node 2 BY HAND with the knob, and nodes 1 and 3 as usual:
+#   PC2: ./target/release/node --id 2 --config config/nodes.lab.toml --run-id <RUN-ID> --planner-iterations 30000
+# 30000 iterations is about 10 ms per plan (P2's #27).
+#   cargo run --release -p loadgen --bin experiment -- experiments/loaded-node-lab.toml
+
+name = "loaded-node-lab"
+cluster = "config/nodes.lab.toml"  # the 3 machines' real addresses
+start_nodes = false                # the nodes are started by hand on each machine (node 2 with the knob)
+seed = 1
+stages = [2, 4, 8, 16]             # clients per stage
+stage_secs = 30                    # 2 minutes in total
+attempts = 3
+attempt_timeout_ms = 2000

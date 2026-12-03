@@ -1,5 +1,8 @@
 # P6 lab checklist: Thu Dec 3, 8 PM
 
+> **For the runs after the code freeze, use [`p6-run-sheet.md`](p6-run-sheet.md)** (issue #104: all 11 tests,
+> the demo panel's client IDs, and `scripts/lab/p6-node-stop.sh` instead of stopping node 2 by hand in block 3).
+
 What we measure tonight, in order, with every command. Everything needed is on `main` (PR #88 merged:
 the #74 bucket reset, the #81 version labels, `phase1`, `phase2`, the simulator).
 
