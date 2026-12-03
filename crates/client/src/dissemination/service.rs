@@ -280,6 +280,7 @@ impl Dissemination {
                 continue;
             }
             let (caller, resolver, msg) = (caller.clone(), resolver.clone(), message.clone());
+            let forget = resolver.clone();
             // Silence or refusal is fine: delivery is best effort, and the peer log records it.
             tokio::spawn(async move {
                 let endpoint = match known {
@@ -290,7 +291,11 @@ impl Dissemination {
                     },
                 };
                 if let Some(endpoint) = endpoint {
-                    caller.forward(&endpoint, target, msg).await;
+                    if !matches!(caller.forward(&endpoint, target, msg).await, CallResult::Replied(_))
+                        && let Some(r) = &forget
+                    {
+                        r.forget(target);
+                    }
                 }
             });
         }

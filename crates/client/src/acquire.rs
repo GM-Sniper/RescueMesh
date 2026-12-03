@@ -244,7 +244,7 @@ fn now_ms() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::net::SocketAddr;
     use std::time::Duration;
 
@@ -257,7 +257,7 @@ mod tests {
 
     /// How a test owner answers RequestResource.
     #[derive(Clone, Copy)]
-    enum Reply {
+    pub(crate) enum Reply {
         Grant,
         Busy,
         Unknown,
@@ -293,7 +293,7 @@ mod tests {
     }
 
     /// A peer on localhost with a short contact timeout.
-    async fn peer(id: ClientId, reply: Reply) -> Arc<PeerNode> {
+    pub(crate) async fn peer(id: ClientId, reply: Reply) -> Arc<PeerNode> {
         let listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let mut cfg = PeerConfig::new(id, listen);
         cfg.contact_timeout = Duration::from_millis(200);
@@ -302,7 +302,7 @@ mod tests {
             .unwrap()
     }
 
-    fn offer(owner: ClientId, resource_id: u64, t: pb::ResourceType, available: bool, x: u32, y: u32) -> pb::Offer {
+    pub(crate) fn offer(owner: ClientId, resource_id: u64, t: pb::ResourceType, available: bool, x: u32, y: u32) -> pb::Offer {
         pb::Offer {
             resource_id,
             owner,
@@ -314,7 +314,7 @@ mod tests {
         }
     }
 
-    fn registration(owner: ClientId, endpoint: &str, offers: Vec<pb::Offer>, suspect: bool) -> pb::Registration {
+    pub(crate) fn registration(owner: ClientId, endpoint: &str, offers: Vec<pb::Offer>, suspect: bool) -> pb::Registration {
         pb::Registration {
             client_id: owner,
             endpoint: endpoint.into(),
@@ -339,7 +339,7 @@ mod tests {
 
     /// A fake directory listing `regs`, a Presence over it, and the requester's peer side,
     /// sharing one fault switch (a disconnect cuts both, as in a real client).
-    async fn requester(regs: Vec<pb::Registration>) -> (Arc<Presence>, Arc<PeerNode>, Arc<FakeState>) {
+    pub(crate) async fn requester(regs: Vec<pb::Registration>) -> (Arc<Presence>, Arc<PeerNode>, Arc<FakeState>) {
         let me = peer(ME, Reply::Unknown).await;
         let dir = Arc::new(FakeState::new(Mode::Ok).registrations(regs));
         let presence = start_with(&[dir.clone()], Arc::new(StandInNoteHandler), me.faults().clone()).await;
