@@ -55,6 +55,8 @@ mod s3_directory;
 mod memory_first;
 mod directory_sync;
 mod assignments;
+#[allow(dead_code)] // P4 (#97): read by the submit path once #100 lands
+mod planner_offers; // P4 (#97): the free client offers for the planner
 mod directory_metrics; // P4: sync-round and digest logs for the experiments
 #[cfg(test)]
 mod directory_d17_tests;
@@ -299,6 +301,30 @@ async fn main() -> anyhow::Result<()> {
     let directory = DirectoryService::new(state.clone(), Arc::new(directory_rules))
         .with_log(directory_log.clone())
         .with_assignments(assignment_store.clone()); // P4 (D-29): UpdateAssignment records here
+    // P4 (#97): the free client offers for the planner, from both stores above (memory only).
+    // The cloud ids are what this node's store holds (loaded or seeded at start, none with no
+    // cloud resources), read once here and retried until the store answers; until then the
+    // list is empty. Never on the submit path.
+    let offers = Arc::new(planner_offers::PlannerOffers::new(memory_first.clone(), assignment_store.clone()));
+    let _ = state.planner_offers.set(offers.clone());
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut pause = assignments::LOAD_RETRY_FIRST;
+            loop {
+                match state.store.snapshot().await {
+                    Ok(s) => {
+                        tracing::info!(cloud_resources = s.resources.len(), "planner offers: cloud resource ids known");
+                        offers.set_cloud_ids(s.resources.iter().map(|r| r.id));
+                        break;
+                    }
+                    Err(e) => tracing::warn!(%e, "planner offers: store not answering; cloud ids unknown, no offers yet"),
+                }
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(assignments::LOAD_RETRY_CAP);
+            }
+        });
+    }
 
     // 7. Open the doors: serve the Node and Directory services on the same port until Ctrl+C.
     let planner_iterations = state.config.planner.iterations; // in the log, so every run says which node was loaded
