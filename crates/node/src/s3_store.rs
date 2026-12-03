@@ -303,6 +303,25 @@ impl S3Store {
             .is_some())
     }
 
+    async fn incident_is_expired(
+        &self,
+        incident_id: IncidentId,
+    ) -> Result<bool, StateUnavailable> {
+        Ok(self.get::<ResolutionRecord>(&expired_incident_key(incident_id)).await?.is_some())
+    }
+
+    /// Resolved or TTL-expired. Checked in the same places as resolve, including after claims
+    /// are held, so an expiry during the commit does not keep the resources.
+    async fn incident_is_closed(
+        &self,
+        incident_id: IncidentId,
+    ) -> Result<bool, StateUnavailable> {
+        if self.incident_is_resolved(incident_id).await? {
+            return Ok(true);
+        }
+        self.incident_is_expired(incident_id).await
+    }
+
     // ---- HTTP helpers ---------------------------------------------------------------------
 
     fn url(&self, key: &str) -> String {
@@ -463,7 +482,7 @@ impl S3Store {
                 return Ok::<_, StateUnavailable>(false);
             };
             let incident = claim.assignment.incident_id;
-            if self.incident_is_resolved(incident).await? {
+            if self.incident_is_resolved(incident).await? || self.incident_is_expired(incident).await? {
                 self.release_claim_of(id, incident).await?;
                 tracing::debug!(resource = id, incident, "sweeper: released a claim of a resolved incident");
                 return Ok(true);
@@ -811,7 +830,7 @@ impl SharedState for S3Store {
             Ok(None) => {}
         }
 
-        match self.incident_is_resolved(incident.id).await {
+        match self.incident_is_closed(incident.id).await {
             Ok(true) => return CommitOutcome::IncidentResolved,
             Ok(false) => {}
             Err(e) => return CommitOutcome::StateUnavailable(e),
@@ -895,7 +914,7 @@ impl SharedState for S3Store {
 
         // Check again because the incident may have been resolved
         // while we were acquiring resource claims.
-        match self.incident_is_resolved(incident.id).await {
+        match self.incident_is_closed(incident.id).await {
             Ok(true) => {
                 self.release(&held).await;
                 return CommitOutcome::IncidentResolved;
@@ -910,6 +929,7 @@ impl SharedState for S3Store {
         // Step 3: the commit point (D-13). An empty plan never gets here: it was queued above.
         incident.status = IncidentStatus::Assigned;
         let incident_id = incident.id;
+        let ttl_secs = incident.ttl_secs;
         let decision = Decision::Committed {
             incident: incident.clone(),
             plan: plan.clone(),
@@ -966,10 +986,15 @@ impl SharedState for S3Store {
         // The client may already have resolved this incident (it can get the plan from
         // another node during a failover, and resolves ~1 s later). Confirming after that
         // would hold the resources for good, so give them back instead.
-        if matches!(self.incident_is_resolved(incident_id).await, Ok(true)) {
+        if matches!(self.incident_is_closed(incident_id).await, Ok(true)) {
             self.release(&held).await;
         } else {
             self.confirm(request_id, &attempt_id, &plan, &held).await;
+            // After the commit point. A missed write does not undo the commit; the next
+            // sweep has nothing to arm, and a later expire still works from the claims.
+            if self.arm_incident_ttl(incident_id, request_id, ttl_secs).await.is_err() {
+                tracing::debug!(incident = incident_id, "incident TTL deadline was not stored");
+            }
         }
         CommitOutcome::Committed
     }
@@ -1048,7 +1073,55 @@ impl SharedState for S3Store {
             r?;
         }
 
+        self.mark_request_resolved(request_id, incident_id).await?;
         Ok(())
+    }
+
+    async fn expire_incident(&self, incident_id: IncidentId) -> Result<(), StateUnavailable> {
+        if self.incident_is_resolved(incident_id).await? {
+            let _ = self.delete_key(&ttl_key(incident_id)).await;
+            return Ok(());
+        }
+        let mut request_ids = Vec::new();
+        for id in self.claimed_resource_ids().await? {
+            if let Some((claim, _)) = self.get::<Claim>(&claim_key(id)).await? {
+                if claim.assignment.incident_id == incident_id {
+                    request_ids.push(claim.request_id);
+                }
+            }
+        }
+        if let Some((mark, _)) = self.get::<IncidentDeadline>(&ttl_key(incident_id)).await? {
+            request_ids.push(mark.request_id);
+        }
+        let marker = ResolutionRecord { request_id: format!("ttl-{incident_id}"), incident_id };
+        self.put(&expired_incident_key(incident_id), &marker, Cond::IfAbsent).await?;
+        let resolved_won = self.incident_is_resolved(incident_id).await?;
+        for id in self.claimed_resource_ids().await? {
+            self.release_claim_of(id, incident_id).await?;
+        }
+        if !resolved_won {
+            request_ids.sort();
+            request_ids.dedup();
+            for request_id in request_ids {
+                self.mark_request_expired(&request_id, incident_id).await?;
+            }
+        }
+        let _ = self.delete_key(&ttl_key(incident_id)).await;
+        Ok(())
+    }
+
+    async fn sweep_expired_incidents(&self) -> Result<usize, StateUnavailable> {
+        let now = now_ms();
+        let keys = self.list_keys("incident-ttl/").await?;
+        let mut n = 0;
+        for key in keys {
+            let Some((mark, _)) = self.get::<IncidentDeadline>(&key).await? else { continue };
+            if mark.deadline_ms <= now {
+                self.expire_incident(mark.incident_id).await?;
+                n += 1;
+            }
+        }
+        Ok(n)
     }
 
     /// One listing of `pending/` (keys sort by time, so oldest first), then the entries read
@@ -1108,6 +1181,60 @@ impl SharedState for S3Store {
 }
 
 impl S3Store {
+    /// This node's clock. `IfAbsent` so a retry of the same incident does not push the deadline out.
+    async fn arm_incident_ttl(&self, incident_id: IncidentId, request_id: &str, ttl_secs: u64) -> Result<(), StateUnavailable> {
+        if ttl_secs == 0 {
+            return Ok(());
+        }
+        let mark = IncidentDeadline {
+            incident_id,
+            request_id: request_id.to_string(),
+            deadline_ms: now_ms().saturating_add(ttl_secs.saturating_mul(1000)),
+        };
+        self.put(&ttl_key(incident_id), &mark, Cond::IfAbsent).await?;
+        Ok(())
+    }
+
+    /// Set the stored incident's status to EXPIRED. A resolved record is left alone.
+    async fn mark_request_expired(&self, request_id: &str, incident_id: IncidentId) -> Result<(), StateUnavailable> {
+        let key = request_key(request_id);
+        for _ in 0..3 {
+            let Some((mut record, etag)) = self.get::<RequestRecord>(&key).await? else { return Ok(()) };
+            if record.incident.id != incident_id || record.incident.status == IncidentStatus::Resolved {
+                return Ok(());
+            }
+            if record.incident.status == IncidentStatus::Expired {
+                return Ok(());
+            }
+            record.incident.status = IncidentStatus::Expired;
+            match self.put(&key, &record, Cond::IfMatch(&etag)).await? {
+                Put::Done(_) => return Ok(()),
+                Put::Lost => continue,
+            }
+        }
+        Err(unavailable(format!("{key} kept changing while marking it expired")))
+    }
+
+    /// Set the stored incident to RESOLVED unless TTL already won the race.
+    async fn mark_request_resolved(&self, request_id: &str, incident_id: IncidentId) -> Result<(), StateUnavailable> {
+        let key = request_key(request_id);
+        for _ in 0..3 {
+            let Some((mut record, etag)) = self.get::<RequestRecord>(&key).await? else { return Ok(()) };
+            if record.incident.id != incident_id || record.incident.status == IncidentStatus::Expired {
+                return Ok(());
+            }
+            if record.incident.status == IncidentStatus::Resolved {
+                return Ok(());
+            }
+            record.incident.status = IncidentStatus::Resolved;
+            match self.put(&key, &record, Cond::IfMatch(&etag)).await? {
+                Put::Done(_) => return Ok(()),
+                Put::Lost => continue,
+            }
+        }
+        Err(unavailable(format!("{key} kept changing while marking it resolved")))
+    }
+
     /// DELETE one key; a key that is already gone is fine.
     async fn delete_key(&self, key: &str) -> Result<(), StateUnavailable> {
         let _slot = self.inflight.acquire().await.expect("the semaphore is never closed");
@@ -1223,6 +1350,22 @@ fn percent_decode(s: &str) -> String {
 
 fn resolved_incident_key(incident_id: IncidentId) -> String {
     format!("resolved/{incident_id}")
+}
+
+fn expired_incident_key(incident_id: IncidentId) -> String {
+    format!("expired/{incident_id}")
+}
+
+fn ttl_key(incident_id: IncidentId) -> String {
+    format!("incident-ttl/{incident_id}")
+}
+
+/// When this node must expire an assigned incident. The deadline is this node's clock.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct IncidentDeadline {
+    incident_id: IncidentId,
+    request_id: String,
+    deadline_ms: u64,
 }
 
 /// Every `<tag>value</tag>` in an S3 XML reply, in order. Enough for ListObjectsV2: our keys

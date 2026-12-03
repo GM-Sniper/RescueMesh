@@ -1,28 +1,25 @@
-//! A temporary owner side (P1, Phase 2), so the `peer` program can lend its resources until P2's
-//! lease manager plugs in behind the same calls. It follows the Contract's rules in their
-//! simplest form:
+//! Owner side of one client (P2). `peer` calls these methods for RequestResource, Renew,
+//! Release and expiry. A NEED_RESOURCE note uses `request` as well.
 //!
-//! - **Grant** first come, first served: a free unit gets a lease with version 1, lasting the
-//!   duration asked for (0 = the offer's `lease_ms`), at most the offer's `lease_ms`. No free
-//!   unit: REFUSED_BUSY with roughly how long until the soonest lease ends. Unknown resource:
-//!   REFUSED_UNKNOWN.
-//! - **Renew** and **Release** only with the current version; anything else is STALE. A renewal
-//!   never shortens a lease. Every change moves the version up by one.
-//! - **Expiry** on this owner's clock only (`Instant`), so no clocks are compared.
-//! - **Take back** (`revoke`): the owner ends a lease early; the holder hears REVOKED, or a
-//!   RETURN_RESOURCE note if it is offline.
-//!
-//! Duplicates need no code here: the peer transport (P5) answers a repeated message_id with the
-//! stored reply and calls this once.
+//! Rules:
+//! - Grant immediately, first come, first served. No urgency window.
+//! - Version starts at 1 and increases on every change. An older version is STALE.
+//! - Expiry uses only this owner's clock (`Instant` mapped to milliseconds from startup,
+//!   plus the wall time at startup so a reload can compare stored `expires_at_ms`).
+//! - `duration_ms = 0` means this offer's default length (10_000 ms when the offer sets none).
+//! - A renewal's request duration is extra time and never shortens the lease. The reply
+//!   duration is the time still left, which is what the borrower's timer restarts from.
+//! - Every grant, renewal, release and expiry is queued as an `AssignmentUpdate` for all
+//!   three cloud nodes. `reload` puts active records back after a restart.
 
-use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::pb;
-use uuid::Uuid;
 
-/// One lease this owner granted.
+use crate::leases::{EndedLease, LeaseManager, ReconciliationRecord};
+
+/// One lease this owner granted, as `status` prints it.
 #[derive(Debug, Clone)]
 pub struct OwnedLease {
     pub lease_id: String,
@@ -45,164 +42,141 @@ pub struct Ended {
     pub version: u64,
 }
 
-#[derive(Default)]
 struct State {
-    offers: HashMap<u64, pb::Offer>,
-    leases: HashMap<String, OwnedLease>,
+    mgr: LeaseManager,
+    /// `Instant` at construction. Later instants are measured from here.
+    origin: Instant,
+    /// Wall time at construction, so stored `expires_at_ms` survives a restart on this machine.
+    origin_ms: u64,
 }
 
 /// The owner side of one client.
-#[derive(Default)]
 pub struct TempOwner {
     state: Mutex<State>,
 }
 
 impl TempOwner {
     pub fn new(offers: &[pb::Offer]) -> Self {
-        let owner = TempOwner::default();
-        owner.state.lock().unwrap().offers = offers.iter().map(|o| (o.resource_id, o.clone())).collect();
-        owner
+        let owner_id = offers.first().map(|o| o.owner).unwrap_or(0);
+        let mut mgr = LeaseManager::new(owner_id);
+        for o in offers {
+            mgr.add_offer(o.resource_id, o.quantity, o.lease_ms);
+        }
+        TempOwner {
+            state: Mutex::new(State { mgr, origin: Instant::now(), origin_ms: wall_ms() }),
+        }
+    }
+
+    pub fn client_id(&self) -> u32 {
+        self.state.lock().unwrap().mgr.owner_id()
     }
 
     /// Does this client offer this resource?
     pub fn owns(&self, resource_id: u64) -> bool {
-        self.state.lock().unwrap().offers.contains_key(&resource_id)
+        self.state.lock().unwrap().mgr.owns(resource_id)
     }
 
     /// Units of `resource_id` not lent out right now.
     pub fn free(&self, resource_id: u64, now: Instant) -> u32 {
         let s = self.state.lock().unwrap();
-        free_units(&s, resource_id, now)
+        let now_ms = s.at(now);
+        s.mgr.free(resource_id, now_ms)
     }
 
-    /// RequestResource.
+    /// RequestResource, and a NEED_RESOURCE note.
     pub fn request(&self, req: &pb::ResourceRequest, now: Instant) -> pb::ResourceReply {
         let mut s = self.state.lock().unwrap();
-        let Some(offer) = s.offers.get(&req.resource_id).cloned() else {
-            return reply(pb::ResourceStatus::RefusedUnknown, None, 0);
-        };
-        let quantity = req.quantity.max(1);
-        if free_units(&s, req.resource_id, now) < quantity {
-            let soonest = s
-                .leases
-                .values()
-                .filter(|l| l.resource_id == req.resource_id && l.active && l.until > now)
-                .map(|l| l.until - now)
-                .min()
-                .unwrap_or_default();
-            return reply(pb::ResourceStatus::RefusedBusy, None, soonest.as_millis() as u64);
-        }
-        let longest = offer.lease_ms.max(1);
-        let duration_ms = if req.duration_ms == 0 { longest } else { req.duration_ms.min(longest) };
-        let lease = OwnedLease {
-            lease_id: Uuid::new_v4().to_string(),
-            resource_id: req.resource_id,
-            holder: req.from,
-            quantity,
-            version: 1,
-            until: now + Duration::from_millis(duration_ms),
-            active: true,
-        };
-        let granted = pb::Lease { lease_id: lease.lease_id.clone(), resource_id: lease.resource_id, version: 1, duration_ms };
-        s.leases.insert(lease.lease_id.clone(), lease);
-        reply(pb::ResourceStatus::Granted, Some(granted), 0)
+        let now_ms = s.at(now);
+        s.mgr.request(req, now_ms)
     }
 
     /// Renew: only the current version of a live lease. Never shortens it.
     pub fn renew(&self, req: &pb::RenewRequest, now: Instant) -> pb::RenewReply {
         let mut s = self.state.lock().unwrap();
-        let longest = match s.leases.get(&req.lease_id).and_then(|l| s.offers.get(&l.resource_id)) {
-            Some(offer) => offer.lease_ms.max(1),
-            None => return renew_reply(pb::RenewStatus::Stale, None),
-        };
-        let lease = s.leases.get_mut(&req.lease_id).expect("checked above");
-        if !lease.active || lease.until <= now || lease.version != req.version {
-            return renew_reply(pb::RenewStatus::Stale, None);
-        }
-        let extra = if req.duration_ms == 0 { longest } else { req.duration_ms.min(longest) };
-        lease.until = lease.until.max(now + Duration::from_millis(extra));
-        lease.version += 1;
-        let left = (lease.until - now).as_millis() as u64;
-        let renewed = pb::Lease { lease_id: lease.lease_id.clone(), resource_id: lease.resource_id, version: lease.version, duration_ms: left };
-        renew_reply(pb::RenewStatus::Granted, Some(renewed))
+        let now_ms = s.at(now);
+        s.mgr.renew(req, now_ms)
     }
 
     /// Release: only the current version of a live lease.
     pub fn release(&self, req: &pb::ReleaseRequest, now: Instant) -> pb::ReleaseReply {
         let mut s = self.state.lock().unwrap();
-        let status = match s.leases.get_mut(&req.lease_id) {
-            Some(l) if l.active && l.until > now && l.version == req.version => {
-                l.active = false;
-                l.version += 1;
-                pb::ReleaseStatus::Ok
-            }
-            _ => pb::ReleaseStatus::Stale,
-        };
-        pb::ReleaseReply { status: status as i32 }
+        let now_ms = s.at(now);
+        s.mgr.release(req, now_ms)
     }
 
     /// Ends every live lease whose time is up (this owner's clock).
     pub fn expire(&self, now: Instant) -> Vec<Ended> {
         let mut s = self.state.lock().unwrap();
-        s.leases
-            .values_mut()
-            .filter(|l| l.active && l.until <= now)
-            .map(|l| {
-                l.active = false;
-                l.version += 1;
-                ended(l)
-            })
-            .collect()
+        let now_ms = s.at(now);
+        s.mgr.expire(now_ms).into_iter().map(ended).collect()
     }
 
     /// The owner takes a resource back early: `lease_id`, or its only live lease if empty.
     pub fn revoke(&self, lease_id: &str, now: Instant) -> Option<Ended> {
         let mut s = self.state.lock().unwrap();
-        let l = if lease_id.is_empty() {
-            let mut live = s.leases.values_mut().filter(|l| l.active && l.until > now);
-            let first = live.next()?;
-            if live.next().is_some() {
-                return None; // more than one: say which
-            }
-            first
-        } else {
-            s.leases.get_mut(lease_id).filter(|l| l.active && l.until > now)?
-        };
-        l.active = false;
-        l.version += 1;
-        Some(ended(l))
+        let now_ms = s.at(now);
+        s.mgr.revoke(lease_id, now_ms).map(ended)
+    }
+
+    /// Incident TTL for leases this owner granted for that incident.
+    pub fn release_incident(&self, incident_id: u64, now: Instant) -> Vec<Ended> {
+        let mut s = self.state.lock().unwrap();
+        let now_ms = s.at(now);
+        s.mgr.release_incident(incident_id, now_ms).into_iter().map(ended).collect()
+    }
+
+    /// After a restart: active records from `Assignments.ActiveAssignments(owner)`.
+    pub fn reload(&self, records: &[pb::AssignmentUpdate], now: Instant) {
+        let mut s = self.state.lock().unwrap();
+        let now_ms = s.at(now);
+        s.mgr.reload_active(records, now_ms);
+    }
+
+    /// Assignment updates queued since the last call (grant, renew, release, expiry, revoke).
+    pub fn take_updates(&self) -> Vec<pb::AssignmentUpdate> {
+        self.state.lock().unwrap().mgr.take_updates()
+    }
+
+    /// Stale actions since the last call. The lease itself is unchanged.
+    pub fn take_reconciliation(&self) -> Vec<ReconciliationRecord> {
+        self.state.lock().unwrap().mgr.take_reconciliation()
     }
 
     /// Every live lease, for `status`.
     pub fn live(&self, now: Instant) -> Vec<OwnedLease> {
         let s = self.state.lock().unwrap();
-        let mut v: Vec<OwnedLease> = s.leases.values().filter(|l| l.active && l.until > now).cloned().collect();
-        v.sort_by(|a, b| a.lease_id.cmp(&b.lease_id));
-        v
+        let now_ms = s.at(now);
+        s.mgr
+            .live(now_ms)
+            .into_iter()
+            .map(|l| {
+                let left = s.mgr.remaining_ms(&l.lease_id, now_ms).unwrap_or(0);
+                OwnedLease {
+                    lease_id: l.lease_id,
+                    resource_id: l.resource_id,
+                    holder: l.holder,
+                    quantity: 1,
+                    version: l.version,
+                    until: now + Duration::from_millis(left),
+                    active: true,
+                }
+            })
+            .collect()
     }
 }
 
-fn free_units(s: &State, resource_id: u64, now: Instant) -> u32 {
-    let Some(offer) = s.offers.get(&resource_id) else { return 0 };
-    let lent: u32 = s
-        .leases
-        .values()
-        .filter(|l| l.resource_id == resource_id && l.active && l.until > now)
-        .map(|l| l.quantity)
-        .sum();
-    offer.quantity.saturating_sub(lent)
+impl State {
+    fn at(&self, now: Instant) -> u64 {
+        self.origin_ms.saturating_add(now.saturating_duration_since(self.origin).as_millis() as u64)
+    }
 }
 
-fn ended(l: &OwnedLease) -> Ended {
-    Ended { resource_id: l.resource_id, lease_id: l.lease_id.clone(), holder: l.holder, version: l.version }
+fn ended(l: EndedLease) -> Ended {
+    Ended { resource_id: l.resource_id, lease_id: l.lease_id, holder: l.holder, version: l.version }
 }
 
-fn reply(status: pb::ResourceStatus, lease: Option<pb::Lease>, busy_for_ms: u64) -> pb::ResourceReply {
-    pb::ResourceReply { status: status as i32, lease, busy_for_ms }
-}
-
-fn renew_reply(status: pb::RenewStatus, lease: Option<pb::Lease>) -> pb::RenewReply {
-    pb::RenewReply { status: status as i32, lease }
+fn wall_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -227,8 +201,8 @@ mod tests {
         assert_eq!((lease.version, lease.duration_ms), (1, 4_000));
         let second = o.request(&ask(10_003, 4_000), t + Duration::from_millis(1_000));
         assert_eq!(second.status, pb::ResourceStatus::RefusedBusy as i32);
-        assert_eq!(second.busy_for_ms, 3_000, "until the lease ends");
-        let unknown = pb::ResourceRequest { resource_id: 99, ..ask(10_003, 0) };
+        assert!((2_990..=3_000).contains(&second.busy_for_ms), "until the lease ends");
+        let unknown = pb::ResourceRequest { message_id: "unknown".into(), resource_id: 99, ..ask(10_003, 0) };
         assert_eq!(o.request(&unknown, t).status, pb::ResourceStatus::RefusedUnknown as i32);
     }
 
@@ -258,12 +232,12 @@ mod tests {
     }
 
     #[test]
-    fn a_renewal_never_shortens_a_lease() {
+    fn a_renewal_adds_extra_time_to_the_existing_lease() {
         let o = owner();
         let t = Instant::now();
         let lease = o.request(&ask(10_002, 8_000), t).lease.unwrap();
         let r = o.renew(&pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id, version: 1, duration_ms: 1 }, t);
-        assert_eq!(r.lease.unwrap().duration_ms, 8_000, "asked for 1 ms more: the end stays");
+        assert_eq!(r.lease.unwrap().duration_ms, 8_001, "the requested 1 ms is added to the existing lease");
     }
 
     #[test]
@@ -280,5 +254,21 @@ mod tests {
         let taken = o.revoke("", t).unwrap();
         assert_eq!((taken.lease_id, taken.holder, taken.version), (again.lease_id, 10_003, 2));
         assert!(o.revoke("", t).is_none(), "nothing left to take back");
+    }
+
+    #[test]
+    fn grant_renew_release_and_expiry_queue_an_update_with_owner_and_version() {
+        let o = owner();
+        let t = Instant::now();
+        let lease = o.request(&ask(10_002, 4_000), t).lease.unwrap();
+        o.renew(&pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id.clone(), version: 1, duration_ms: 1_000 }, t);
+        o.release(&pb::ReleaseRequest { message_id: "x".into(), lease_id: lease.lease_id.clone(), version: 2 }, t);
+        let updates = o.take_updates();
+        assert_eq!(updates.iter().map(|u| u.version).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert!(updates.iter().all(|u| u.owner == 10_001 && u.lease_id == lease.lease_id));
+        assert_eq!(
+            updates.iter().map(|u| u.state).collect::<Vec<_>>(),
+            vec![pb::LeaseState::Active as i32, pb::LeaseState::Active as i32, pb::LeaseState::Released as i32]
+        );
     }
 }

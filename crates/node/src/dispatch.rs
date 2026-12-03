@@ -81,6 +81,8 @@ pub async fn run_once(state: &Arc<NodeState>, now_ms: u64) -> Result<Round, Stat
 pub async fn run_once_at(state: &Arc<NodeState>, now_ms: u64, now: Instant) -> Result<Round, StateUnavailable> {
     let store = &state.store;
     let mut round = Round::default();
+    // Assigned incidents are not in the queue. Their TTL uses this node's clock.
+    store.sweep_expired_incidents().await?;
     let entries = store.pending(BATCH).await?;
     let read = entries.len();
     // #84: when this node first saw each entry. Entries no longer at the head of the queue are
@@ -100,6 +102,7 @@ pub async fn run_once_at(state: &Arc<NodeState>, now_ms: u64, now: Instant) -> R
         if ttl > 0 && waited >= Duration::from_secs(ttl) {
             tracing::info!(request_id = %entry.request_id, incident = entry.incident.id,
                 waited_ms = waited.as_millis() as u64, "queued incident dropped: its time-to-live ran out");
+            store.expire_incident(entry.incident.id).await?;
             store.drop_pending(&entry).await?;
             round.expired += 1;
             continue;

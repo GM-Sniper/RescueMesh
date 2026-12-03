@@ -4,11 +4,10 @@
 //!   cargo run -p client --bin peer -- --me config/clients/hospital.toml
 //!   cargo run -p client --bin peer -- --me config/clients/hospital.toml --cluster config/nodes.lab.toml
 //!
-//! At start: open the peer listener (P5), register on the three nodes with the client's zone,
-//! endpoint and offers (notes first, handled by P3's `Offline`), start the 10 s heartbeats, and
-//! watch for reconnects (register again with a new epoch, then P3's check of what was done
-//! offline). Requests from other clients are answered by `owner::TempOwner` until P2's lease
-//! manager replaces it behind the same calls.
+//! At start: recover leases from a quorum of the three cloud nodes before opening the peer
+//! listener (P5), then register with the client's zone, endpoint and offers (notes first, handled
+//! by P3's `Offline`), start the 10 s heartbeats, and watch for reconnects. Requests from other
+//! clients are answered by `owner::TempOwner`.
 //!
 //! Then it reads one command per line (typed, or piped in by a script) and prints one result
 //! line per command. Lines starting with `EVENT` happen on their own (a note, a lease that
@@ -34,6 +33,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use client::acquire::{Acquired, Answer, Attempt, Need, acquire};
+use client::cloud_assign;
 use client::offline::{
     LeaseChecker, NotUsable, Offline, OfflineCsv, OfflineSettings, OwnerInbox, OwnerView, ReconnectReport,
     return_note,
@@ -61,9 +61,50 @@ async fn main() -> Result<(), Error> {
     // The call log: one row per peer call and per directory call (direction `cloud`).
     let log = Arc::new(PeerLog::open(format!("{log_dir}/peer-{me}.csv"), &run_id)?);
 
-    // Owner side (temporary), and the peer handler that answers other clients.
-    let offers: Vec<pb::Offer> = offer_cfgs.iter().map(|o| offer(me, identity.zone, o)).collect();
+    // Recover before opening the peer listener: an owner with no recovered state must not grant.
+    let offers: Vec<pb::Offer> = offer_cfgs
+        .iter()
+        .map(|o| offer(me, identity.zone, o))
+        .collect();
     let owner = Arc::new(TempOwner::new(&offers));
+    let cloud: Vec<String> = cluster.nodes.iter().map(|n| n.addr.clone()).collect();
+    let recovery = loop {
+        match cloud_assign::load_for_recovery(&cloud, me).await {
+            Ok(recovery) => {
+                for failure in &recovery.failed_nodes {
+                    eprintln!(
+                        "WARN assignment recovery using quorum; node={} failed: {}",
+                        failure.address, failure.reason
+                    );
+                }
+                break recovery;
+            }
+            Err(error) => {
+                for failure in &error.failed_nodes {
+                    eprintln!(
+                        "WARN assignment recovery node={} failed: {}",
+                        failure.address, failure.reason
+                    );
+                }
+                eprintln!(
+                    "WARN assignment recovery has {}/{} successful nodes; retrying in 1s",
+                    error.answered_nodes, error.required_nodes
+                );
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    };
+    if !recovery.conflicting_leases.is_empty() {
+        return Err(std::io::Error::other(format!(
+            "assignment recovery found conflicting records at one version for leases: {}",
+            recovery.conflicting_leases.join(", ")
+        ))
+        .into());
+    }
+    owner.reload(&recovery.active_assignments, Instant::now());
+    println!("EVENT RELOADED leases={}", owner.live(Instant::now()).len());
+
+    // Owner side and the peer handler that answers other clients.
     let handler = Arc::new(Handler { owner: owner.clone(), offline: OnceLock::new() });
     let resolver = DirectoryResolver::new();
     let listen = identity.listen_addr.parse()?;
@@ -124,7 +165,7 @@ async fn main() -> Result<(), Error> {
             });
         });
     }
-    spawn_expiry(owner.clone(), node.clone());
+    spawn_expiry(owner.clone(), node.clone(), cloud);
 
     // Commands, one per line.
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -336,17 +377,14 @@ struct Handler {
 impl PeerHandler for Handler {
     async fn request_resource(&self, req: pb::ResourceRequest) -> pb::ResourceReply {
         let reply = self.owner.request(&req, Instant::now());
-        match (pb::ResourceStatus::try_from(reply.status), &reply.lease) {
-            (Ok(pb::ResourceStatus::Granted), Some(l)) => {
-                println!("EVENT LENT lease={} resource={} to={} ms={}", l.lease_id, l.resource_id, req.from, l.duration_ms)
-            }
-            _ => println!("EVENT REFUSED resource={} to={} busy_for_ms={}", req.resource_id, req.from, reply.busy_for_ms),
-        }
+        show_grant(&self.owner, req.from, req.resource_id, &reply);
         reply
     }
 
     async fn renew(&self, req: pb::RenewRequest) -> pb::RenewReply {
-        self.owner.renew(&req, Instant::now())
+        let reply = self.owner.renew(&req, Instant::now());
+        show_reconciliation(&self.owner);
+        reply
     }
 
     async fn release(&self, req: pb::ReleaseRequest) -> pb::ReleaseReply {
@@ -354,6 +392,7 @@ impl PeerHandler for Handler {
         if reply.status == pb::ReleaseStatus::Ok as i32 {
             println!("EVENT RETURNED lease={}", req.lease_id);
         }
+        show_reconciliation(&self.owner);
         reply
     }
 
@@ -370,8 +409,8 @@ impl PeerHandler for Handler {
     }
 }
 
-/// P3's `OwnerInbox`: a NEED_RESOURCE note is shown; the requester left it and moved on, so the
-/// owner grants it when that client asks again (no call is waiting for this answer).
+/// P3's `OwnerInbox`: a NEED_RESOURCE note is the same grant path as RequestResource.
+/// Nothing is waiting on this call, so the result is only logged and recorded.
 struct Inbox(Arc<TempOwner>);
 
 #[tonic::async_trait]
@@ -381,13 +420,11 @@ impl OwnerInbox for Inbox {
     }
 
     async fn incoming_request(&self, req: pb::ResourceRequest) {
-        println!(
-            "EVENT NEED_NOTE from={} resource={} urgency={} free={}",
-            req.from,
-            req.resource_id,
-            req.urgency,
-            self.0.free(req.resource_id, Instant::now())
-        );
+        let from = req.from;
+        let resource_id = req.resource_id;
+        let reply = self.0.request(&req, Instant::now());
+        println!("EVENT NEED_NOTE from={from} resource={resource_id}");
+        show_grant(&self.0, from, resource_id, &reply);
     }
 }
 
@@ -477,8 +514,9 @@ async fn send_releases(
     }
 }
 
-/// Every 200 ms: end the leases whose time is up (this owner's clock) and push EXPIRED.
-fn spawn_expiry(owner: Arc<TempOwner>, node: Arc<PeerNode>) {
+/// Every 200 ms: end the leases whose time is up (this owner's clock), tell holders, and send
+/// every grant, renewal, release and expiry to all three cloud nodes.
+fn spawn_expiry(owner: Arc<TempOwner>, node: Arc<PeerNode>, cloud: Vec<String>) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -486,8 +524,53 @@ fn spawn_expiry(owner: Arc<TempOwner>, node: Arc<PeerNode>) {
                 println!("EVENT EXPIRED lease={} holder={}", e.lease_id, e.holder);
                 node.push_update(e.resource_id, &e.lease_id, e.version, pb::UpdateState::Expired).await;
             }
+            show_reconciliation(&owner);
+            for update in owner.take_updates() {
+                let failures = cloud_assign::push_assignment(&cloud, update.clone()).await;
+                if !failures.is_empty() {
+                    for failure in &failures {
+                        eprintln!(
+                            "WARN assignment update lease={} v{} node={} failed: {}",
+                            update.lease_id, update.version, failure.address, failure.reason
+                        );
+                    }
+                    tokio::spawn(async move {
+                        let mut pending = failures;
+                        while !pending.is_empty() {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            pending =
+                                cloud_assign::retry_assignment(&pending, update.clone()).await;
+                            for failure in &pending {
+                                eprintln!(
+                                    "WARN assignment update retry lease={} v{} node={} failed: {}",
+                                    update.lease_id, update.version, failure.address, failure.reason
+                                );
+                            }
+                        }
+                    });
+                }
+            }
         }
     });
+}
+
+fn show_grant(owner: &TempOwner, from: u32, resource_id: u64, reply: &pb::ResourceReply) {
+    match (pb::ResourceStatus::try_from(reply.status), &reply.lease) {
+        (Ok(pb::ResourceStatus::Granted), Some(l)) => {
+            println!("EVENT LENT lease={} resource={} to={} ms={}", l.lease_id, l.resource_id, from, l.duration_ms)
+        }
+        _ => println!("EVENT REFUSED resource={} to={} busy_for_ms={}", resource_id, from, reply.busy_for_ms),
+    }
+    show_reconciliation(owner);
+}
+
+fn show_reconciliation(owner: &TempOwner) {
+    for r in owner.take_reconciliation() {
+        println!(
+            "EVENT IN_RECONCILIATION lease={} action={} attempted_v={} current_v={}",
+            r.lease_id, r.action, r.attempted_version, r.current_version
+        );
+    }
 }
 
 fn print_report(report: &ReconnectReport) {

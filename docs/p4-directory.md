@@ -169,7 +169,7 @@ from `Phase2/P1-Heartbeat` are used as P1 wrote them):
 | Service | RPCs | New messages |
 |---|---|---|
 | `DirectorySync` (node to node) | `SyncDigest`, `SyncBuckets`, `SyncFetch`, `SyncPush`, `Digest` | `SyncDigestRequest/Reply`, `SyncBucketsRequest/Reply`, `EntrySummary`, `SyncFetchRequest/Reply`, `SyncItem`, `SyncPushRequest/Reply`, `DigestRequest/Reply` |
-| `Assignments` (cloud reads) | `ActiveAssignments`, `AuditAssignments` | `ActiveAssignmentsRequest` (`uint32 owner = 1`), `AuditAssignmentsRequest`, `AssignmentRecords` |
+| `Assignments` (cloud reads) | `ActiveAssignments`, `AuditAssignments` | `ActiveAssignmentsRequest` and `AuditAssignmentsRequest` (`uint32 owner = 1`), `AssignmentRecords` |
 
 **D-29 (Dec 1): P1's AssignmentUpdate is the one.** #62 added `Directory.UpdateAssignment`,
 `AssignmentUpdate` (with `owner`), `AssignmentUpdateReply` and `LeaseState`. This branch had its
@@ -277,9 +277,13 @@ The sync code (`directory_sync.rs`) points here and to "Presence rules".
 `owner` = your own client_id (an update without it is refused: `InvalidArgument`) and a `version`
 that rises per lease_id, starting at 1 (the highest version wins; a lower or equal one changes
 nothing). The reply is empty and OK, also for a late or repeated version. After a restart, reload
-your active leases with `Assignments.ActiveAssignments(owner = your client_id)`;
-`Assignments.AuditAssignments` returns every record (for the audit). As of Dec 1 the lease manager
-(#58) does neither yet: nothing sends UpdateAssignment and nothing calls ActiveAssignments.
+your lease state with `Assignments.AuditAssignments(owner = your client_id)`. It returns the
+highest-version record per lease_id, including ACTIVE records and RELEASED/EXPIRED tombstones.
+`ActiveAssignments` remains an active-only view and must not be used to merge recovery state across
+nodes. Audit calls answer UNAVAILABLE until the node has successfully loaded its assignment
+backup; without a durable backup configured, assignment reads remain unavailable. The owner queries
+all three nodes and needs at least two complete successful audits before serving requests; it
+merges by lease_id and highest version.
 
 What the node does: `Directory.UpdateAssignment` (P1's handler in `directory_service.rs`, behind
 the same mute gate as every Directory call) stores the update in `assignments.rs`: per lease_id

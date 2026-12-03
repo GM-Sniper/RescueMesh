@@ -1444,6 +1444,14 @@ impl SharedState for PeerSyncStore {
         Ok(())
     }
 
+    async fn expire_incident(&self, incident_id: IncidentId) -> Result<(), StateUnavailable> {
+        self.inner.expire_incident(incident_id).await
+    }
+
+    async fn sweep_expired_incidents(&self) -> Result<usize, StateUnavailable> {
+        self.inner.sweep_expired_incidents().await
+    }
+
     async fn pending(&self, limit: usize) -> Result<Vec<PendingIncident>, StateUnavailable> {
         self.inner.pending(limit).await
     }

@@ -292,17 +292,28 @@ async fn main() -> anyhow::Result<()> {
     }
     let directory_store: Arc<dyn DirectoryStore> = memory_first.clone();
     // P4 (D-20): lease records from the owners; the storage copy is loaded before answering.
+    let has_assignment_backup = assignment_backup.is_some();
     let assignment_store = Arc::new(assignments::AssignmentStore::new(assignment_backup));
     assignment_store.spawn_backup();
-    {
+    if has_assignment_backup {
         let store = assignment_store.clone();
         tokio::spawn(async move {
-            match store.load_backup().await {
-                Ok(n) => tracing::info!(records = n, "assignments: loaded the storage copy"),
-                Err(e) => tracing::warn!(%e, "assignments: storage not reachable at start; owners' next updates refill it"),
+            loop {
+                match store.load_backup().await {
+                    Ok(n) => {
+                        tracing::info!(records = n, "assignments: loaded the storage copy");
+                        store.set_ready();
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::warn!(%e, "assignments: storage not reachable at start; retrying before serving audits");
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                }
             }
-            store.set_ready();
         });
+    } else {
+        tracing::warn!("assignments: no durable backup configured; assignment reads remain unavailable");
     }
     let directory_rules = DirectoryRules::new(directory_store, state.config.directory);
     let directory = DirectoryService::new(state.clone(), Arc::new(directory_rules))

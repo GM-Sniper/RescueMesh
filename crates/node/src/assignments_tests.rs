@@ -149,6 +149,50 @@ async fn a_backup_written_before_the_owner_field_still_loads() {
     assert!(f.active(10_001).is_empty());
 }
 
+#[tokio::test]
+async fn audit_is_unavailable_until_ready_and_returns_owner_tombstones() {
+    use pb::LeaseState::*;
+    let fake = FakeS3::start().await;
+    let store = Arc::new(AssignmentStore::new(Some(s3(&fake, "audit-ready").await)));
+    let service = AssignmentService::new(store.clone());
+    let request = || tonic::Request::new(pb::AuditAssignmentsRequest { owner: 10_001 });
+
+    fake.set_down(true);
+    assert!(store.load_backup().await.is_err());
+    let unavailable =
+        <AssignmentService as pb::assignments_server::Assignments>::audit_assignments(
+            &service,
+            request(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(unavailable.code(), tonic::Code::Unavailable);
+
+    fake.set_down(false);
+    store.load_backup().await.unwrap();
+    store.record(update("L1", 501, 1, Active));
+    store.record(update("L2", 501, 2, Released));
+    store.record(update("L3", 502, 1, Active));
+    store.set_ready();
+
+    let records = <AssignmentService as pb::assignments_server::Assignments>::audit_assignments(
+        &service,
+        request(),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .records;
+    assert_eq!(
+        records
+            .iter()
+            .map(|record| record.lease_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["L1", "L2"]
+    );
+    assert_eq!(records[1].state, Released as i32);
+}
+
 #[test]
 fn an_update_needs_its_owner() {
     let mut u = update("L1", 501, 1, pb::LeaseState::Active);

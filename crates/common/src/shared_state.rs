@@ -164,6 +164,22 @@ pub trait SharedState: Send + Sync {
         incident_id: IncidentId,
     ) -> Result<(), StateUnavailable>;
 
+    /// The incident's TTL ran out. Set its status to EXPIRED and release its resources
+    /// the same way [`resolve`](SharedState::resolve) does.
+    ///
+    /// Already resolved: leave that status and return. Already expired: release again
+    /// and return. A resolve that arrives as well still succeeds and does not put the
+    /// resources back.
+    async fn expire_incident(&self, _incident_id: IncidentId) -> Result<(), StateUnavailable> {
+        Ok(())
+    }
+
+    /// Expire assigned incidents whose TTL deadline, counted on this node's clock, has
+    /// passed. Queued incidents are expired by the dispatcher on the same clock.
+    async fn sweep_expired_incidents(&self) -> Result<usize, StateUnavailable> {
+        Ok(0)
+    }
+
     /// The incidents waiting for a resource, oldest first, at most `limit` of them.
     ///
     /// A request can appear more than once (a client retry while it was still waiting). That

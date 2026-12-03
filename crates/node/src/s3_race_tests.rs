@@ -326,6 +326,35 @@ async fn retry_and_lookup_return_the_stored_plan_as_before() {
     assert!(fake.objects("retry", "claims/3").is_empty(), "nor claims anything");
 }
 
+#[tokio::test]
+async fn incident_ttl_marks_expired_releases_resources_and_wins_over_later_resolve() {
+    let fake = FakeS3::start().await;
+    let s = store(&fake, "ttl-expired", 10_000, 1).await;
+    assert_eq!(s.commit("r1", incident(1), plan(1, &[1])).await, CommitOutcome::Committed);
+
+    s.expire_incident(1).await.unwrap();
+    s.resolve("resolve-after-ttl", 1).await.unwrap();
+    let (_, body) = fake.objects("ttl-expired", "requests/r1").remove(0);
+    let record: RequestRecord = serde_json::from_slice(&body).unwrap();
+    assert_eq!(record.incident.status, IncidentStatus::Expired);
+    assert!(fake.objects("ttl-expired", "claims/").is_empty());
+    assert_eq!(s.commit("r2", incident(2), plan(2, &[1])).await, CommitOutcome::Committed);
+}
+
+#[tokio::test]
+async fn resolve_before_incident_ttl_keeps_the_resolved_status() {
+    let fake = FakeS3::start().await;
+    let s = store(&fake, "ttl-resolved", 10_000, 1).await;
+    assert_eq!(s.commit("r1", incident(1), plan(1, &[1])).await, CommitOutcome::Committed);
+
+    s.resolve("resolve-first", 1).await.unwrap();
+    s.expire_incident(1).await.unwrap();
+    let (_, body) = fake.objects("ttl-resolved", "requests/r1").remove(0);
+    let record: RequestRecord = serde_json::from_slice(&body).unwrap();
+    assert_eq!(record.incident.status, IncidentStatus::Resolved);
+    assert!(fake.objects("ttl-resolved", "claims/").is_empty());
+}
+
 /// Many requests on three nodes, every claim expired at once (1 ms lease): takeovers and
 /// commits interleave as much as they can. Nothing may be booked twice or half-committed, and
 /// every request told `Committed` finds its own plan stored.

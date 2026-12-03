@@ -57,6 +57,10 @@ struct Contents {
     resolutions_by_request: HashMap<String, IncidentId>,
     /// Incident IDs that have been resolved, including IDs unknown when resolved.
     resolved_incidents: HashSet<IncidentId>,
+    /// Incident IDs whose TTL ran out. A later resolve leaves this status as EXPIRED.
+    expired_incidents: HashSet<IncidentId>,
+    /// This node's clock (unix ms) when an assigned incident's TTL ends.
+    ttl_deadline: HashMap<IncidentId, u64>,
     /// Incidents waiting for a resource, oldest first (P1, Phase 1 fix: an empty plan is
     /// queued, not stored as the answer).
     pending: Vec<PendingIncident>,
@@ -96,6 +100,40 @@ impl InMemoryStore {
     fn write(&self) -> RwLockWriteGuard<'_, Contents> {
         self.contents.write().unwrap_or_else(|e| e.into_inner())
     }
+
+    fn expire_at(&self, incident_id: IncidentId) {
+        let mut contents = self.write();
+        contents.ttl_deadline.remove(&incident_id);
+        if contents.resolved_incidents.contains(&incident_id) {
+            return;
+        }
+        contents.expired_incidents.insert(incident_id);
+        if let Some(incident) = contents.incidents.get_mut(&incident_id) {
+            incident.status = IncidentStatus::Expired;
+        } else if let Some(waiting) = contents.pending.iter().find(|p| p.incident.id == incident_id) {
+            let mut incident = waiting.incident.clone();
+            incident.status = IncidentStatus::Expired;
+            contents.incidents.insert(incident_id, incident);
+        }
+        contents.assignments.retain(|_, assignment| assignment.incident_id != incident_id);
+        contents.pending.retain(|p| p.incident.id != incident_id);
+    }
+
+    /// `now_ms` is this node's clock. Tests pass it; [`sweep_expired_incidents`](Self::sweep_expired_incidents) uses the wall clock.
+    pub async fn sweep_expired_at(&self, now_ms: u64) -> Result<usize, StateUnavailable> {
+        let due: Vec<IncidentId> = self
+            .read()
+            .ttl_deadline
+            .iter()
+            .filter(|(_, deadline)| **deadline <= now_ms)
+            .map(|(id, _)| *id)
+            .collect();
+        let n = due.len();
+        for id in due {
+            self.expire_at(id);
+        }
+        Ok(n)
+    }
 }
 
 #[async_trait]
@@ -118,8 +156,8 @@ impl SharedState for InMemoryStore {
             return CommitOutcome::AlreadyCommitted(existing.clone());
         }
 
-        // A resolved incident must never receive new resource assignments.
-        if contents.resolved_incidents.contains(&incident.id) {
+        // A resolved or expired incident must never receive new resource assignments.
+        if contents.resolved_incidents.contains(&incident.id) || contents.expired_incidents.contains(&incident.id) {
             return CommitOutcome::IncidentResolved;
         }
 
@@ -152,6 +190,11 @@ impl SharedState for InMemoryStore {
             return CommitOutcome::Pending;
         }
         incident.status = IncidentStatus::Assigned;
+        if incident.ttl_secs > 0 {
+            contents.ttl_deadline.entry(incident.id).or_insert_with(|| {
+                now_ms().saturating_add(incident.ttl_secs.saturating_mul(1000))
+            });
+        }
 
         for assignment in &plan.assignments {
             contents
@@ -188,6 +231,14 @@ impl SharedState for InMemoryStore {
         // Mark the incident as resolved if it exists.
         // An unknown incident is a successful no-op.
         contents.resolved_incidents.insert(incident_id);
+        contents.ttl_deadline.remove(&incident_id);
+
+        // TTL already closed it. Keep EXPIRED, and make sure nothing is still held.
+        if contents.expired_incidents.contains(&incident_id) {
+            contents.assignments.retain(|_, assignment| assignment.incident_id != incident_id);
+            contents.resolutions_by_request.insert(request_id.to_string(), incident_id);
+            return Ok(());
+        }
 
         if let Some(incident) = contents.incidents.get_mut(&incident_id) {
             incident.status = IncidentStatus::Resolved;
@@ -204,6 +255,15 @@ impl SharedState for InMemoryStore {
             .insert(request_id.to_string(), incident_id);
 
         Ok(())
+    }
+
+    async fn expire_incident(&self, incident_id: IncidentId) -> Result<(), StateUnavailable> {
+        self.expire_at(incident_id);
+        Ok(())
+    }
+
+    async fn sweep_expired_incidents(&self) -> Result<usize, StateUnavailable> {
+        self.sweep_expired_at(now_ms()).await
     }
 
     async fn lookup_request(&self, request_id: &str) -> Result<Option<Plan>, StateUnavailable> {
@@ -603,6 +663,45 @@ mod tests {
         assert_eq!(snapshot.assignments.len(), 1);
         assert_eq!(snapshot.assignments[0].incident_id, 20);
         assert_eq!(snapshot.assignments[0].resource_id, 1);
+    }
+
+    #[tokio::test]
+    async fn ttl_sets_expired_and_releases_like_resolve() {
+        let store = store_with_resources(2);
+        commit(&store, "r1", 10, &[1]).await;
+        store.expire_incident(10).await.unwrap();
+
+        let snapshot = store.snapshot().await.unwrap();
+        assert_eq!(snapshot.incidents[0].status, IncidentStatus::Expired);
+        assert!(snapshot.assignments.is_empty(), "the TTL releases the resource");
+        assert_eq!(commit(&store, "r2", 10, &[2]).await, CommitOutcome::IncidentResolved);
+
+        // A resolve racing in after the TTL still succeeds and does not undo EXPIRED.
+        store.resolve("resolve-1", 10).await.unwrap();
+        assert_eq!(store.snapshot().await.unwrap().incidents[0].status, IncidentStatus::Expired);
+        assert!(store.snapshot().await.unwrap().assignments.is_empty());
+    }
+
+    #[tokio::test]
+    async fn expire_after_resolve_leaves_the_resolved_status() {
+        let store = store_with_resources(1);
+        commit(&store, "r1", 10, &[1]).await;
+        store.resolve("resolve-1", 10).await.unwrap();
+        store.expire_incident(10).await.unwrap();
+        let snapshot = store.snapshot().await.unwrap();
+        assert_eq!(snapshot.incidents[0].status, IncidentStatus::Resolved);
+        assert!(snapshot.assignments.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sweep_expires_an_assigned_incident_on_this_nodes_clock() {
+        let store = store_with_resources(1);
+        commit(&store, "r1", 10, &[1]).await;
+        assert_eq!(store.sweep_expired_at(0).await.unwrap(), 0, "the deadline is still ahead");
+        assert_eq!(store.sweep_expired_at(u64::MAX).await.unwrap(), 1);
+        assert_eq!(store.snapshot().await.unwrap().incidents[0].status, IncidentStatus::Expired);
+        assert!(store.snapshot().await.unwrap().assignments.is_empty());
+        assert_eq!(store.sweep_expired_at(u64::MAX).await.unwrap(), 0);
     }
 
     #[tokio::test]

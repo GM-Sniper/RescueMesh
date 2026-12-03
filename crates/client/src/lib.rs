@@ -15,7 +15,8 @@ pub mod peer; // P5, Phase 2: direct client-to-client calls, subscriptions, clie
 pub mod presence; // P1, Phase 2: registering with the directory on all three nodes
 pub mod acquire; // P1, Phase 2: getting a resource from another client (candidate order)
 pub mod offline; // P3, Phase 2: what notes mean, held leases, offline log and reconnect check
-pub mod owner; // P1, Phase 2: a temporary owner side for the peer program, until P2's lease manager
+pub mod owner; // P2: owner-side leases. The peer program calls this.
+pub mod cloud_assign; // P2: AssignmentUpdate to all three nodes, and ActiveAssignments on restart
 pub mod dissemination; // P6, Phase 2: forwarding with a hop limit and duplicate suppression
 
 use std::sync::Arc; // shared ownership: the late-plan counter is shared with background tasks

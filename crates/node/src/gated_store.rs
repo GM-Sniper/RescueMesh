@@ -77,6 +77,16 @@ impl SharedState for MuteGatedStore {
         self.check()?;
         self.inner.resolve(request_id, incident_id).await
     }
+
+    async fn expire_incident(&self, incident_id: IncidentId) -> Result<(), StateUnavailable> {
+        self.check()?;
+        self.inner.expire_incident(incident_id).await
+    }
+
+    async fn sweep_expired_incidents(&self) -> Result<usize, StateUnavailable> {
+        self.check()?;
+        self.inner.sweep_expired_incidents().await
+    }
     async fn reload(&self) -> Result<Snapshot, StateUnavailable> {
         self.check()?;
         self.inner.reload().await

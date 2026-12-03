@@ -144,8 +144,7 @@ impl Inbox {
 /// A NEED_RESOURCE note as the request the owner logic already understands.
 fn request_from(note: &pb::Note) -> pb::ResourceRequest {
     pb::ResourceRequest {
-        // The note's ID: if the same note reaches the owner twice, the owner's
-        // one-reply-per-message_id rule treats it as one request.
+        // Keep the note ID for tracing; Inbox deduplicates notes before they reach the owner.
         message_id: note.note_id.clone(),
         from: note.from,
         resource_id: note.resource_id,
