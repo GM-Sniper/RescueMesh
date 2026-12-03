@@ -168,6 +168,7 @@ pub fn assignment_to_pb(value: &Assignment) -> pb::Assignment {
         score: value.score,
         created_at_ms: 0, // proto v4: not in the domain type yet (0 = not set)
         expires_at_ms: 0, // proto v4: not in the domain type yet (0 = not set)
+        owner: 0, // the domain Assignment has no owner yet (#98 fills it)
     }
 }
 
