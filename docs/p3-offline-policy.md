@@ -11,6 +11,7 @@ A client can lose its connection at any time (cable pulled, PC asleep, process k
 | Rule | Value | Why |
 |---|---|---|
 | Kinds | `NEED_RESOURCE` ("I need your resource", with an urgency 1 to 10) and `RETURN_RESOURCE` ("give it back", with the lease_id) | The only two things a peer may need from someone it cannot reach |
+| Pending updates | `PENDING_UPDATE`: an incident update (summary or acknowledgement) kept for an offline peer. On return it is passed on to dissemination as if it had arrived by Forward. One not newer than an update already passed on from the same sender about the same incident is obsolete and dropped; times are compared only within one sender, since each sender uses its own clock | The returning client catches up with the current state of each incident, not its history |
 | Where | `notes/<to>/<note_id>` in the cloud, left on **all three nodes** with one request_id; done at the first OK, and a silent node is sent it again until it answers (P1) | Any node the recipient registers with can deliver it, and a muted node never holds the sender up |
 | Duplicates | The sender makes the note_id; the cloud stores with create-if-absent; P1's delivery filters the copies from the three nodes, and the handler also remembers note_ids for 120 s | A retry, or the same note on three nodes, is one note. A rare second delivery (a node that missed the ack) is harmless |
 | Lifetime | 120 s on the cloud node's clock; an expired note is dropped, never delivered | A note is about the current state, not history. A two-minute-old "I need it" is no longer true |
@@ -25,6 +26,7 @@ The order is fixed (Contract, borrower rule):
 2. **Handle the notes before anything else.**
    - `RETURN_RESOURCE` from the lease's owner: drop the lease copy and stop using the resource. If the lease is already gone, there is nothing to do. If the note comes from anyone other than the owner, it is ignored.
    - `NEED_RESOURCE`: if the client still owns the resource, the note becomes an incoming request for the owner logic, with the same urgency rules as a direct request. Otherwise it is dropped.
+   - `PENDING_UPDATE`: passed on to dissemination, unless an update at least as new from the same sender about the same incident was passed on already (then it is obsolete and dropped).
    - P1 acks each note after it is handled.
 3. **Check the leases with their owners** and decide every action in the offline log (section 4).
 

@@ -120,6 +120,14 @@ trait DirectoryCall: Clone + Send + Sync + 'static {
         self,
         client: DirectoryClient<Channel>,
     ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send;
+    // FLAG(P1 Ramy): P3's part of #77, in your file. The node now says when a call changed
+    // nothing, and the call log writes it instead of `OK`: `OK_DUPLICATE` for LeaveNote and
+    // AckNotes (the node had this call already), `OK_UNCHANGED` for ReportSuspect (nothing
+    // changed, often because another client reported the same peer: not a repeat).
+    /// The log's `result` for an OK reply (#77).
+    fn ok_result(_reply: &Self::Reply) -> &'static str {
+        "OK"
+    }
 }
 
 impl DirectoryCall for pb::LeaveNoteRequest {
@@ -134,6 +142,9 @@ impl DirectoryCall for pb::LeaveNoteRequest {
     ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
         async move { client.leave_note(self).await }
     }
+    fn ok_result(reply: &Self::Reply) -> &'static str {
+        if reply.duplicate { "OK_DUPLICATE" } else { "OK" }
+    }
 }
 
 impl DirectoryCall for pb::ReportSuspectRequest {
@@ -147,6 +158,11 @@ impl DirectoryCall for pb::ReportSuspectRequest {
         mut client: DirectoryClient<Channel>,
     ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
         async move { client.report_suspect(self).await }
+    }
+    fn ok_result(reply: &Self::Reply) -> &'static str {
+        // `duplicate` here means "nothing changed" (already suspect, unknown or expired target,
+        // or an old epoch), usually a report another client made first: not a repeat.
+        if reply.duplicate { "OK_UNCHANGED" } else { "OK" }
     }
 }
 
@@ -203,6 +219,9 @@ impl DirectoryCall for pb::AckNotesRequest {
         mut client: DirectoryClient<Channel>,
     ) -> impl Future<Output = Result<tonic::Response<Self::Reply>, tonic::Status>> + Send {
         async move { client.ack_notes(self).await }
+    }
+    fn ok_result(reply: &Self::Reply) -> &'static str {
+        if reply.duplicate { "OK_DUPLICATE" } else { "OK" }
     }
 }
 
@@ -881,7 +900,11 @@ async fn call<C: DirectoryCall>(
     let started = Instant::now();
     let (answer, result) = match tokio::time::timeout(cfg.call_timeout(), request.send(target.client)).await {
         Err(_) => (Answer::Retry("no reply in time".into()), "SILENT".to_string()),
-        Ok(Ok(reply)) => (Answer::Ok(reply.into_inner()), "OK".to_string()),
+        Ok(Ok(reply)) => {
+            let reply = reply.into_inner();
+            let result = C::ok_result(&reply);
+            (Answer::Ok(reply), result.to_string())
+        }
         Ok(Err(status)) if status.code() == tonic::Code::InvalidArgument => {
             (Answer::Invalid(status.message().to_string()), "FAILED:InvalidArgument".to_string())
         }
@@ -1056,7 +1079,11 @@ pub(crate) mod tests {
             if !self.0.keep_acked {
                 self.0.notes.lock().unwrap().retain(|note| !ack.note_ids.contains(&note.note_id));
             }
-            Ok(Response::new(pb::AckNotesReply::default()))
+            // Like the node (#77): a repeat if every listed note was acked before.
+            let acks = self.0.acks.lock().unwrap();
+            let earlier = &acks[..acks.len() - 1];
+            let duplicate = ack.note_ids.iter().all(|id| earlier.iter().any(|a| a.note_ids.contains(id)));
+            Ok(Response::new(pb::AckNotesReply { duplicate }))
         }
         async fn query(&self, r: Request<pb::QueryRequest>) -> Result<Response<pb::QueryReply>, Status> {
             let q = r.into_inner();
@@ -1086,12 +1113,21 @@ pub(crate) mod tests {
             &self,
             r: Request<pb::ReportSuspectRequest>,
         ) -> Result<Response<pb::ReportSuspectReply>, Status> {
-            self.0.suspects.lock().unwrap().push(r.into_inner());
-            Ok(Response::new(pb::ReportSuspectReply::default()))
+            let report = r.into_inner();
+            let mut seen = self.0.suspects.lock().unwrap();
+            // Like the node (#77): nothing changes for a target already reported at that epoch.
+            let duplicate = seen.iter().any(|s| (s.target, s.epoch) == (report.target, report.epoch));
+            seen.push(report);
+            Ok(Response::new(pb::ReportSuspectReply { duplicate }))
         }
         async fn leave_note(&self, r: Request<pb::LeaveNoteRequest>) -> Result<Response<pb::LeaveNoteReply>, Status> {
-            self.0.left_notes.lock().unwrap().push(r.into_inner());
-            Ok(Response::new(pb::LeaveNoteReply::default()))
+            let req = r.into_inner();
+            let mut left = self.0.left_notes.lock().unwrap();
+            // Like the node (#77): create-if-absent on note_id, so a repeat stores nothing.
+            let id = |r: &pb::LeaveNoteRequest| r.note.as_ref().map(|n| n.note_id.clone());
+            let duplicate = left.iter().any(|l| id(l) == id(&req));
+            left.push(req);
+            Ok(Response::new(pb::LeaveNoteReply { duplicate }))
         }
         async fn heartbeat(&self, r: Request<pb::PresenceHeartbeat>) -> Result<Response<pb::PresenceReply>, Status> {
             self.0.heartbeats.lock().unwrap().push(r.into_inner());
@@ -1579,6 +1615,42 @@ pub(crate) mod tests {
         assert_eq!(q.len(), 1);
         assert_eq!((q[0].peer_client, q[0].result.as_str()), (1, "OK"));
         assert!(!q[0].message_id.is_empty(), "a query gets its own ID in the log");
+    }
+
+    /// #77: a LeaveNote or AckNotes the node already had (a resend, or a second LeaveNote with
+    /// the same note) is logged `OK_DUPLICATE`, so the report can count repeats that changed
+    /// nothing. A ReportSuspect that changed nothing is `OK_UNCHANGED`: not counted as a repeat.
+    #[tokio::test]
+    async fn a_repeat_the_node_already_had_is_logged_ok_duplicate() {
+        let (p, _, _) = presence(&[Mode::Ok, Mode::Ok, Mode::Ok]).await;
+        let log = Arc::new(PeerLog::in_memory());
+        p.set_log(log.clone());
+        let note = pb::Note { note_id: "need-1".into(), to: 10_077, from: 10_001, ..Default::default() };
+        p.leave_note(note.clone());
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        p.leave_note(note); // a retry of the same note (same note_id)
+        p.report_suspect(10_077, 3);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        p.report_suspect(10_077, 3);
+        p.clone().ack(vec!["n1".into()]).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        p.clone().ack(vec!["n1".into()]).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let rows = log.rows();
+        let results = |call: &str| {
+            let mut r: Vec<String> = rows.iter().filter(|r| r.call == call).map(|r| r.result.clone()).collect();
+            r.sort();
+            r
+        };
+        for call in ["LeaveNote", "AckNotes"] {
+            assert_eq!(results(call), ["OK", "OK", "OK", "OK_DUPLICATE", "OK_DUPLICATE", "OK_DUPLICATE"], "{call}");
+        }
+        assert_eq!(results("ReportSuspect"), ["OK", "OK", "OK", "OK_UNCHANGED", "OK_UNCHANGED", "OK_UNCHANGED"]);
+        // Other calls never say duplicate.
+        p.register().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(log.rows().iter().filter(|r| r.call == "Register").all(|r| r.result == "OK"));
     }
 
     // ---- Presence: heartbeat and Deregister ----

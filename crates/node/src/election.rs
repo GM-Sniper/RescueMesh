@@ -87,6 +87,12 @@ struct Entry {
     splits: u32,
     /// We believed we won, but a lower node ID announced too: we do not plan.
     stepped_aside: bool,
+    /// The lowest node ID we stepped aside for: it keeps the request.
+    kept_by: Option<NodeId>,
+    /// We had reached the save (`may_save` said yes) at least once this round.
+    saving: bool,
+    /// `may_save` stopped us because we had stepped aside: we did not save.
+    stood_down: bool,
 }
 
 impl Entry {
@@ -99,6 +105,9 @@ impl Entry {
             late_bids: 0,
             splits: 0,
             stepped_aside: false,
+            kept_by: None,
+            saving: false,
+            stood_down: false,
         }
     }
 }
@@ -251,6 +260,7 @@ impl ElectionTable {
                 let step_aside = winner == me && from < me;
                 if step_aside {
                     entry.stepped_aside = true;
+                    entry.kept_by = Some(entry.kept_by.map_or(from, |k| k.min(from)));
                 }
                 Announced::Split { step_aside }
             }
@@ -279,13 +289,51 @@ impl ElectionTable {
             .get(request_id)
             .is_some_and(|e| e.stepped_aside)
     }
+
+    /// Who handles the request now: the node we stepped aside for, or else the decided winner.
+    pub fn handled_by(&self, request_id: &str) -> Option<NodeId> {
+        let entry = self.entries.get(request_id)?;
+        if entry.stepped_aside { entry.kept_by } else { entry.winner }
+    }
+
+    /// Asked right before this node saves its plan (#79). `Err(keeper)` if we stepped aside:
+    /// a lower node ID also won and keeps the request, so we do not save. Otherwise `Ok`; a
+    /// step-aside that arrives after this is too late for the save in progress (the store
+    /// keeps one plan per request either way).
+    pub fn may_save(&mut self, request_id: &str) -> Result<(), NodeId> {
+        let Some(entry) = self.entries.get_mut(request_id) else {
+            return Ok(());
+        };
+        match entry.kept_by {
+            Some(keeper) if entry.stepped_aside => {
+                entry.stood_down = true;
+                Err(keeper)
+            }
+            _ => {
+                entry.saving = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// For the election log's `step_aside` column: `in_time` (we stepped aside before saving,
+    /// so we did not save), `too_late` (we stepped aside after we had started saving), or empty.
+    pub fn step_aside_outcome(&self, request_id: &str) -> &'static str {
+        match self.entries.get(request_id) {
+            Some(e) if e.stood_down => "in_time",
+            Some(e) if e.stepped_aside && e.saving => "too_late",
+            _ => "",
+        }
+    }
 }
 
 // ---- Network part ----
 
-/// How long to wait for the peers' bids (design doc Section 3).
-/// TODO(P3): move to config as `[election] bid_timeout_ms`.
-const BID_TIMEOUT: Duration = Duration::from_millis(300);
+/// How long to wait for the peers' bids (design doc Section 3): `[timing] bid_timeout_ms`,
+/// 300 ms by default.
+fn bid_timeout(state: &NodeState) -> Duration {
+    state.config.timing.bid_timeout()
+}
 
 /// The election entry point for a client request, first copy or retry (design
 /// doc step 2 and Section 4, "Winner fails"):
@@ -297,7 +345,9 @@ const BID_TIMEOUT: Duration = Duration::from_millis(300);
 /// handler's job, before it calls this.
 pub async fn elect(state: &Arc<NodeState>, request: &SubmitRequest) -> Option<NodeId> {
     let request_id = &request.request_id;
-    let decided = state.election.lock().unwrap().winner(request_id);
+    // After a step-aside the request is the keeper's (#79): if it is down, re-elect as for a
+    // failed winner, so a retry never finds every node out of the way.
+    let decided = state.election.lock().unwrap().handled_by(request_id);
     if let Some(winner) = decided {
         if winner == state.id || state.alive_peers().contains(&winner) {
             return Some(winner);
@@ -342,7 +392,7 @@ pub async fn run_election(state: &Arc<NodeState>, request: &SubmitRequest) -> Op
     let sent = Arc::new(AtomicU32::new(0));
     let counter = sent.clone();
     let alive = state.alive_peers();
-    let results = broadcast_until(state, BID_TIMEOUT, &alive, move |mut client| {
+    let results = broadcast_until(state, bid_timeout(state), &alive, move |mut client| {
         counter.fetch_add(1, AtomicOrdering::Relaxed);
         let call = call.clone();
         async move { client.exchange_bid(call).await }
@@ -371,10 +421,11 @@ pub async fn run_election(state: &Arc<NodeState>, request: &SubmitRequest) -> Op
             bids,
             winner,
             duration,
-            waited_full_t: duration >= BID_TIMEOUT,
+            waited_full_t: duration >= bid_timeout(state),
             late_bids: 0,
             splits: 0,
             bid_calls_sent: sent.load(AtomicOrdering::Relaxed),
+            step_aside: "",
             wall_ts_us: now_unix_us(),
         };
         write_row_later(state.clone(), row);
@@ -386,13 +437,14 @@ pub async fn run_election(state: &Arc<NodeState>, request: &SubmitRequest) -> Op
 /// bids and split announcements that arrive after it are counted too.
 fn write_row_later(state: Arc<NodeState>, mut row: ElectionRow) {
     tokio::spawn(async move {
-        tokio::time::sleep(BID_TIMEOUT).await;
+        tokio::time::sleep(bid_timeout(&state)).await;
         {
             let table = state.election.lock().unwrap();
             // A newer round started meanwhile: its counts are not this election's.
             if table.round(&row.request_id) == Some(row.round) {
                 row.late_bids = table.late_bids(&row.request_id);
                 row.splits = table.splits(&row.request_id);
+                row.step_aside = table.step_aside_outcome(&row.request_id);
             }
         }
         if let Some(log) = &state.election_log {
@@ -459,7 +511,7 @@ pub async fn announce_winner(state: &NodeState, request_id: &str, round: u32) {
         node_id: state.id,
     };
     let alive = state.alive_peers();
-    let results = broadcast_until(state, BID_TIMEOUT, &alive, move |mut client| {
+    let results = broadcast_until(state, bid_timeout(state), &alive, move |mut client| {
         let announcement = announcement.clone();
         async move { client.announce_winner(announcement).await }
     })
@@ -766,6 +818,46 @@ mod tests {
     }
 
     #[test]
+    fn stepped_aside_before_the_save_we_do_not_save() {
+        let mut table = decided(2); // we believe we won
+        table.note_announcement("r7", 0, 1);
+        assert_eq!(table.handled_by("r7"), Some(1), "node 1 keeps it");
+        assert_eq!(table.may_save("r7"), Err(1));
+        assert_eq!(table.step_aside_outcome("r7"), "in_time");
+    }
+
+    #[test]
+    fn stepped_aside_after_the_save_started_is_too_late() {
+        let mut table = decided(2);
+        assert_eq!(table.may_save("r7"), Ok(()));
+        table.note_announcement("r7", 0, 1);
+        assert_eq!(table.step_aside_outcome("r7"), "too_late");
+    }
+
+    #[test]
+    fn no_split_saves_as_before() {
+        let mut table = decided(2);
+        assert_eq!(table.may_save("r7"), Ok(()));
+        assert_eq!((table.handled_by("r7"), table.step_aside_outcome("r7")), (Some(2), ""));
+        // A higher announcer does not make us step aside either.
+        table.note_announcement("r7", 0, 3);
+        assert_eq!((table.may_save("r7"), table.step_aside_outcome("r7")), (Ok(()), ""));
+        // Nor does a request we never saw.
+        assert_eq!(table.may_save("r8"), Ok(()));
+    }
+
+    #[test]
+    fn the_lowest_announcer_keeps_it() {
+        let mut table = ElectionTable::new();
+        table.my_bid("r7", || bid(3, 0.10));
+        assert_eq!(table.decide("r7"), Some(3));
+        table.note_announcement("r7", 0, 2);
+        table.note_announcement("r7", 0, 1);
+        table.note_announcement("r7", 0, 2);
+        assert_eq!(table.may_save("r7"), Err(1));
+    }
+
+    #[test]
     fn split_with_a_higher_id_announcer_we_keep_going() {
         let mut table = decided(2);
         assert_eq!(
@@ -830,6 +922,11 @@ mod tests {
 
     use crate::peers::Peers;
     use crate::service::NodeService;
+
+    /// The test configs below leave `bid_timeout_ms` out, so the default applies.
+    fn default_bid_timeout() -> Duration {
+        common::config::Timing::default().bid_timeout()
+    }
 
     fn free_port() -> u16 {
         std::net::TcpListener::bind("127.0.0.1:0")
@@ -1051,7 +1148,7 @@ mod tests {
         let start = std::time::Instant::now();
         assert_eq!(run_election(&n1, &request("r7")).await, Some(1));
         let took = start.elapsed();
-        assert!(took < BID_TIMEOUT / 2, "took {took:?}");
+        assert!(took < default_bid_timeout() / 2, "took {took:?}");
     }
 
     #[tokio::test]
@@ -1066,7 +1163,8 @@ mod tests {
         assert_eq!(run_election(&n1, &request("r7")).await, Some(1));
         let took = start.elapsed();
         assert!(
-            took >= BID_TIMEOUT && took < BID_TIMEOUT + Duration::from_millis(150),
+            took >= default_bid_timeout()
+                && took < default_bid_timeout() + Duration::from_millis(150),
             "took {took:?}"
         );
     }
@@ -1237,6 +1335,33 @@ mod tests {
         assert_eq!(n3.election.lock().unwrap().round("r7"), Some(1));
     }
 
+    #[tokio::test]
+    async fn after_stepping_aside_a_retry_names_the_keeper_or_re_elects_if_it_is_down() {
+        let cfg = three_node_config(); // no peers running: a new round elects node 2 alone
+        let n2 = state_for(2, &cfg);
+        {
+            let mut table = n2.election.lock().unwrap();
+            table.my_bid("r7", || bid(2, 0.10));
+            assert_eq!(table.decide("r7"), Some(2));
+            table.note_announcement("r7", 0, 1); // node 1 also won: it keeps the request
+        }
+        // Node 1 alive: the retry names it, in the same round, and node 2 does not plan.
+        assert!(n2.alive_peers().contains(&1));
+        assert_eq!(elect(&n2, &request("r7")).await, Some(1));
+        assert_eq!(n2.election.lock().unwrap().round("r7"), Some(0));
+
+        // Node 1 is marked down (node 3 is still heard): the retry starts round 1, so some
+        // node plans the request instead of every node waiting for node 1.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        n2.heard_from(3);
+        n2.check_peers();
+        assert_eq!(n2.alive_peers(), vec![3]);
+        assert_eq!(elect(&n2, &request("r7")).await, Some(2));
+        let table = n2.election.lock().unwrap();
+        assert_eq!(table.round("r7"), Some(1));
+        assert!(!table.stepped_aside("r7"), "a new round starts clean");
+    }
+
     // ---- Election CSV ----
 
     #[tokio::test]
@@ -1267,7 +1392,7 @@ mod tests {
         };
         handle_announce_winner(&n1, rival).unwrap();
 
-        tokio::time::sleep(BID_TIMEOUT + Duration::from_millis(200)).await;
+        tokio::time::sleep(default_bid_timeout() + Duration::from_millis(200)).await;
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text}");
@@ -1281,7 +1406,10 @@ mod tests {
     #[tokio::test]
     async fn csv_row_with_a_node_down_has_two_bids_and_two_calls() {
         let mut path = std::env::temp_dir();
-        path.push(format!("rescuemesh-test-{}-election-down", std::process::id()));
+        path.push(format!(
+            "rescuemesh-test-{}-election-down",
+            std::process::id()
+        ));
         path.push("elections.csv");
         let _ = std::fs::remove_file(&path);
 
@@ -1299,7 +1427,7 @@ mod tests {
 
         assert_eq!(run_election(&n1, &request("r7")).await, Some(1));
 
-        tokio::time::sleep(BID_TIMEOUT + Duration::from_millis(200)).await;
+        tokio::time::sleep(default_bid_timeout() + Duration::from_millis(200)).await;
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text}");

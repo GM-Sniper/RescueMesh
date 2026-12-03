@@ -67,6 +67,8 @@ pub struct Timing {
     pub rpc_deadline_ms: u64,
     /// Longest we wait to open a connection to a peer.
     pub connect_timeout_ms: u64,
+    /// How long an election waits for the peers' bids (P3, election design doc Section 3).
+    pub bid_timeout_ms: u64,
 }
 
 impl Default for Timing {
@@ -76,6 +78,7 @@ impl Default for Timing {
             suspect_after_ms: 1500,
             rpc_deadline_ms: 1000,
             connect_timeout_ms: 500,
+            bid_timeout_ms: 300,
         }
     }
 }
@@ -92,6 +95,9 @@ impl Timing {
     }
     pub fn connect_timeout(&self) -> Duration {
         Duration::from_millis(self.connect_timeout_ms)
+    }
+    pub fn bid_timeout(&self) -> Duration {
+        Duration::from_millis(self.bid_timeout_ms)
     }
 }
 
@@ -375,6 +381,9 @@ impl ClusterConfig {
 
         if self.timing.suspect_after_ms <= self.timing.heartbeat_interval_ms {
             bail!("timing.suspect_after_ms must be longer than heartbeat_interval_ms");
+        }
+        if self.timing.bid_timeout_ms == 0 {
+            bail!("timing.bid_timeout_ms must be greater than 0 (0 would end every election before a peer's bid arrives)");
         }
         self.load.check()?;
 
@@ -738,6 +747,7 @@ quantity = 1
         let cfg = ClusterConfig::parse(&text).unwrap();
         assert_eq!(cfg.timing.rpc_deadline_ms, 300);
         assert_eq!(cfg.timing.heartbeat_interval_ms, 500);
+        assert_eq!(cfg.timing.bid_timeout(), Duration::from_millis(300), "missing = the default");
         assert_eq!(cfg.weights.age, 0.9);
         assert_eq!(cfg.weights.severity, 0.6);
     }
@@ -759,6 +769,8 @@ quantity = 1
         assert!(ClusterConfig::parse(&bad_addr).is_err());
         let bad_timing = format!("{THREE_NODES}\n[timing]\nsuspect_after_ms = 400\n");
         assert!(ClusterConfig::parse(&bad_timing).is_err());
+        let no_bid_wait = format!("{THREE_NODES}\n[timing]\nbid_timeout_ms = 0\n");
+        assert!(ClusterConfig::parse(&no_bid_wait).is_err());
         let bad_load = format!("{THREE_NODES}\n[load]\nqueue_max = 0\n");
         assert!(ClusterConfig::parse(&bad_load).is_err());
     }

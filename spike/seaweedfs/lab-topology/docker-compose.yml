@@ -12,7 +12,7 @@
 name: rescuemesh-p4
 
 x-pc: &pc
-  image: chrislusf/seaweedfs:${SEAWEEDFS_VERSION:-4.48}
+  image: chrislusf/seaweedfs:${SEAWEEDFS_VERSION:-4.56}
   entrypoint: ["/bin/sh", "/pc.sh"]
   volumes:
     - ./pc.sh:/pc.sh:ro

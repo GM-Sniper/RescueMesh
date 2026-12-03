@@ -75,6 +75,13 @@ fn live_bucket(tag: &str) -> String {
     format!("rm-dir-test-{tag}-{}", &uuid::Uuid::new_v4().to_string()[..8])
 }
 
+/// A live store on a new bucket that already takes writes (see `S3Store::warm_up_live`).
+async fn live_at(tag: &str) -> Arc<S3DirectoryStore> {
+    let (ep, bucket) = (live_endpoint(), live_bucket(tag));
+    S3Store::warm_up_live(&cfg(&ep, &bucket)).await;
+    s3_at(&ep, &bucket).await
+}
+
 fn rules(store: Arc<dyn DirectoryStore>) -> DirectoryRules {
     DirectoryRules::new(store, DirectoryConfig::default())
 }
@@ -519,7 +526,7 @@ async fn memory_register_racing_report_suspect_loses_no_update() {
 #[tokio::test]
 #[ignore]
 async fn live_register_create_retry_newer_older() {
-    let st = s3_at(&live_endpoint(), &live_bucket("epochs")).await;
+    let st = live_at("epochs").await;
     check_register_epochs(st.clone()).await;
     drop_live(&st).await;
 }
@@ -527,7 +534,7 @@ async fn live_register_create_retry_newer_older() {
 #[tokio::test]
 #[ignore]
 async fn live_stale_report_is_ignored() {
-    let st = s3_at(&live_endpoint(), &live_bucket("stale")).await;
+    let st = live_at("stale").await;
     check_stale_report_ignored(st.clone()).await;
     drop_live(&st).await;
 }
@@ -535,7 +542,7 @@ async fn live_stale_report_is_ignored() {
 #[tokio::test]
 #[ignore]
 async fn live_query_skips_expired_marks_suspects_last_limits_after_sort() {
-    let st = s3_at(&live_endpoint(), &live_bucket("query")).await;
+    let st = live_at("query").await;
     check_query_rules(st.clone()).await;
     drop_live(&st).await;
 }
@@ -543,7 +550,7 @@ async fn live_query_skips_expired_marks_suspects_last_limits_after_sort() {
 #[tokio::test]
 #[ignore]
 async fn live_zone_move_and_offer_change() {
-    let st = s3_at(&live_endpoint(), &live_bucket("move")).await;
+    let st = live_at("move").await;
     check_zone_move_and_offer_change(st.clone()).await;
     drop_live(&st).await;
 }
@@ -551,7 +558,7 @@ async fn live_zone_move_and_offer_change() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore]
 async fn live_register_racing_report_suspect_loses_no_update() {
-    let st = s3_at(&live_endpoint(), &live_bucket("race")).await;
+    let st = live_at("race").await;
     check_register_races_report(st.clone(), 50).await;
     drop_live(&st).await;
 }
@@ -560,6 +567,7 @@ async fn live_register_racing_report_suspect_loses_no_update() {
 #[ignore]
 async fn live_restart_reads_the_same_directory() {
     let (ep, bucket) = (live_endpoint(), live_bucket("restart"));
+    S3Store::warm_up_live(&cfg(&ep, &bucket)).await;
     check_restart(&ep, &bucket).await;
     drop_live(&*s3_at(&ep, &bucket).await).await;
 }
@@ -567,7 +575,7 @@ async fn live_restart_reads_the_same_directory() {
 #[tokio::test]
 #[ignore]
 async fn live_old_etag_never_matches_after_a_b_a() {
-    let st = s3_at(&live_endpoint(), &live_bucket("aba")).await;
+    let st = live_at("aba").await;
     check_aba(st.clone()).await;
     drop_live(&st).await;
 }
@@ -575,7 +583,7 @@ async fn live_old_etag_never_matches_after_a_b_a() {
 #[tokio::test]
 #[ignore]
 async fn live_put_on_a_deleted_record_is_a_lost_swap() {
-    let st = s3_at(&live_endpoint(), &live_bucket("gone")).await;
+    let st = live_at("gone").await;
     check_put_on_a_deleted_record_is_a_lost_swap(st.clone()).await;
     drop_live(&st).await;
 }

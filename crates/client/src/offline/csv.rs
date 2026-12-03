@@ -68,6 +68,12 @@ impl CsvRow {
             NoteOutcome::NotFromOwner { owner, .. } => format!("not_from_owner; owner {owner}"),
             NoteOutcome::PassedToOwner { .. } => "passed_to_owner".to_string(),
             NoteOutcome::NotMine { .. } => "not_mine".to_string(),
+            NoteOutcome::UpdatePassedOn { incident_id, origin } => {
+                format!("update_passed_on; incident {incident_id} origin {origin}")
+            }
+            NoteOutcome::UpdateSuperseded { incident_id, origin } => {
+                format!("update_superseded; incident {incident_id} origin {origin}")
+            }
             NoteOutcome::AlreadyHandled => "already_handled".to_string(),
             NoteOutcome::Ignored(why) => format!("ignored; {why}"),
         };

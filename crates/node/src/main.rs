@@ -291,19 +291,11 @@ async fn main() -> anyhow::Result<()> {
         });
     }
     let directory_store: Arc<dyn DirectoryStore> = memory_first.clone();
-    // P4 (D-20): lease records from the owners; the storage copy is loaded before answering.
+    // P4 (D-20): lease records from the owners. The Assignments reads answer UNAVAILABLE until the
+    // storage copy is loaded (retried until it is); the directory does not wait for it.
     let assignment_store = Arc::new(assignments::AssignmentStore::new(assignment_backup));
     assignment_store.spawn_backup();
-    {
-        let store = assignment_store.clone();
-        tokio::spawn(async move {
-            match store.load_backup().await {
-                Ok(n) => tracing::info!(records = n, "assignments: loaded the storage copy"),
-                Err(e) => tracing::warn!(%e, "assignments: storage not reachable at start; owners' next updates refill it"),
-            }
-            store.set_ready();
-        });
-    }
+    assignment_store.spawn_load(assignments::LOAD_RETRY_FIRST, assignments::LOAD_RETRY_CAP);
     let directory_rules = DirectoryRules::new(directory_store, state.config.directory);
     let directory = DirectoryService::new(state.clone(), Arc::new(directory_rules))
         .with_log(directory_log.clone())

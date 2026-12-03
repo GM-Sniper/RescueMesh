@@ -8,6 +8,13 @@
 //! | `kill()` | Listener closed, all in-memory peer state lost (as if the process died) | Silence (connection refused, fast) |
 //! | `rejoin()` | Listener reopened on the same endpoint, empty state; the caller re-registers (P1) | Answers again |
 //! | `set_delay(d)` | Every message this client sends or handles waits `d` first | Slow answers; used to create a conflicting claim |
+//! | `kill_for(d)` | `kill`, then `rejoin` after `d` | Silence, then answers again |
+//!
+//! For repeatable runs, `disconnect_seeded`, `kill_seeded` and `delay_seeded` take the duration
+//! from a `SeededFaults` draw (seed, client, n) and write a `fault` row to the peer-call log:
+//! `direction` = `fault`, `call` = `DISCONNECT` / `KILL` / `DELAY`, `message_id` =
+//! `seed<seed>-<kind>-<n>`, `result` = `APPLIED`, `latency_us` = the fault's duration,
+//! `attempt` = n.
 //!
 //! A process may host many `PeerNode`s, one per logical client, each on its own port.
 //! The timings come from the cluster file's `[peer]` table (`PeerConfig::from_settings`).
@@ -28,7 +35,8 @@ use super::caller::PeerCaller;
 use super::dedup::ReplyCache;
 use super::faults::FaultSwitch;
 use super::handler::PeerHandler;
-use super::log::{ATTEMPT_MEMORY, AttemptCounter, PeerLog};
+use super::log::{ATTEMPT_MEMORY, AttemptCounter, PeerLog, PeerLogRow};
+use super::seeded::{FaultKind, SeededFaults};
 use super::server::PeerService;
 use super::caller::{CallResult, new_message_id};
 use super::subscriptions::{EndpointResolver, PushReport, Subscriptions};
@@ -297,6 +305,59 @@ impl PeerNode {
 
     pub fn set_delay(&self, d: Duration) {
         self.faults.set_delay(d);
+    }
+
+    /// Kill now, rejoin by itself after `d` (on the same endpoint).
+    pub async fn kill_for(self: &Arc<Self>, d: Duration) {
+        self.kill().await;
+        let me = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(d).await;
+            if let Err(e) = me.rejoin().await {
+                eprintln!("client {}: rejoin after kill_for failed: {e}", me.cfg.client_id);
+            }
+        });
+    }
+
+    // ---- Seeded faults (a run can be repeated) ---------------------------------------
+
+    /// Disconnect for this client's `n`-th seeded disconnect duration; returns the duration.
+    pub fn disconnect_seeded(&self, plan: &SeededFaults, n: u64) -> Duration {
+        let d = plan.duration(FaultKind::Disconnect, self.cfg.client_id, n);
+        self.disconnect_for(d);
+        self.log_fault(FaultKind::Disconnect, plan, n, d);
+        d
+    }
+
+    /// Kill, then rejoin after this client's `n`-th seeded kill duration; returns the duration.
+    pub async fn kill_seeded(self: &Arc<Self>, plan: &SeededFaults, n: u64) -> Duration {
+        let d = plan.duration(FaultKind::Kill, self.cfg.client_id, n);
+        self.log_fault(FaultKind::Kill, plan, n, d);
+        self.kill_for(d).await;
+        d
+    }
+
+    /// Delay every message by this client's `n`-th seeded delay; returns it. `set_delay(0)` ends it.
+    pub fn delay_seeded(&self, plan: &SeededFaults, n: u64) -> Duration {
+        let d = plan.duration(FaultKind::Delay, self.cfg.client_id, n);
+        self.set_delay(d);
+        self.log_fault(FaultKind::Delay, plan, n, d);
+        d
+    }
+
+    fn log_fault(&self, kind: FaultKind, plan: &SeededFaults, n: u64, d: Duration) {
+        self.log.record(PeerLogRow {
+            client_id: self.cfg.client_id,
+            direction: "fault",
+            call: kind.name(),
+            peer_client: 0,
+            peer_addr: String::new(),
+            message_id: format!("seed{}-{}-{n}", plan.seed, kind.name().to_lowercase()),
+            result: "APPLIED".to_string(),
+            repeat: false,
+            latency_us: d.as_micros() as u64,
+            attempt: n as u32,
+        });
     }
 
     pub async fn is_running(&self) -> bool {

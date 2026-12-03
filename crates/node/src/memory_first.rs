@@ -232,8 +232,24 @@ enum Op {
 #[derive(Debug, Clone)]
 enum NoteOp {
     Add(pb::Note),
+    /// Left and acked before the Add reached the storage: write the note already acked, so the
+    /// storage keeps a "handled" record (a late LeaveNote retry after a restart is a duplicate).
+    AddAcked(pb::Note),
     Ack,
     Delete,
+}
+
+impl NoteOp {
+    /// `newer` arriving while `older` is still queued (or failed and goes back in the queue).
+    /// Moving forward only: absent -> note -> acked -> deleted. An Add never replaces an Ack or a
+    /// Delete, and an Ack on a queued Add keeps the note (as acked) instead of dropping it.
+    fn merge(older: Option<NoteOp>, newer: NoteOp) -> NoteOp {
+        match (older, newer) {
+            (Some(old @ (NoteOp::Ack | NoteOp::AddAcked(_) | NoteOp::Delete)), NoteOp::Add(_)) => old,
+            (Some(NoteOp::Add(n) | NoteOp::AddAcked(n)), NoteOp::Ack) => NoteOp::AddAcked(n),
+            (_, newer) => newer,
+        }
+    }
 }
 
 /// Counters for the logs and tests.
@@ -318,12 +334,8 @@ impl MemoryFirstStore {
         if self.backup.is_some() {
             let mut q = self.note_queue.lock().unwrap();
             let key = (to, note_id.to_string());
-            // Moving forward only: absent -> note -> acked -> deleted. An Add never replaces a
-            // queued Ack or Delete of the same note.
-            let keep_old = matches!((q.get(&key), &op), (Some(NoteOp::Ack | NoteOp::Delete), NoteOp::Add(_)));
-            if !keep_old {
-                q.insert(key, op);
-            }
+            let merged = NoteOp::merge(q.remove(&key), op);
+            q.insert(key, merged);
             self.wake.notify_one();
         }
     }
@@ -458,6 +470,7 @@ impl MemoryFirstStore {
                     async move {
                         let r = match &op {
                             NoteOp::Add(n) => b.add_note(n.clone()).await.map(|_| ()),
+                            NoteOp::AddAcked(n) => b.add_note_acked(n.clone()).await,
                             NoteOp::Ack => b.ack_note(key.0, &key.1).await,
                             NoteOp::Delete => b.delete_note(key.0, &key.1).await,
                         };
@@ -476,7 +489,12 @@ impl MemoryFirstStore {
                     q.entry(id).or_insert(op); // a newer op queued meanwhile wins
                 }
                 for (key, op) in failed_notes {
-                    nq.entry(key).or_insert(op);
+                    // The failed op is older than anything queued for the note meanwhile.
+                    let merged = match nq.remove(&key) {
+                        Some(newer) => NoteOp::merge(Some(op), newer),
+                        None => op,
+                    };
+                    nq.insert(key, merged);
                 }
                 self.in_flight.store(0, Ordering::SeqCst);
             }
