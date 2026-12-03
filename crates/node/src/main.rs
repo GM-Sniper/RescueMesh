@@ -302,6 +302,12 @@ async fn main() -> anyhow::Result<()> {
     let directory = DirectoryService::new(state.clone(), Arc::new(directory_rules))
         .with_log(directory_log.clone())
         .with_assignments(assignment_store.clone()); // P4 (D-29): UpdateAssignment records here
+    // P4 (#97): the free client offers for the planner, from both stores above (memory only).
+    let _ = state.planner_offers.set(Arc::new(planner_offers::PlannerOffers::new(
+        memory_first.clone(),
+        assignment_store.clone(),
+        store::default_resources().iter().map(|r| r.id),
+    )));
 
     // 7. Open the doors: serve the Node and Directory services on the same port until Ctrl+C.
     let planner_iterations = state.config.planner.iterations; // in the log, so every run says which node was loaded
