@@ -145,3 +145,24 @@ impl Default for Weights {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #98: resources and assignments stored as JSON before `owner` existed (the Phase 1
+    /// runs) still load, as cloud ones.
+    #[test]
+    fn json_stored_before_owner_existed_loads_as_cloud() {
+        let a: Assignment =
+            serde_json::from_str(r#"{"incident_id":9,"resource_id":1,"score":0.5}"#).unwrap();
+        assert_eq!(a.owner, 0);
+
+        let r: Resource = serde_json::from_str(
+            r#"{"id":1,"rtype":"Ambulance","quantity":1,"available":true,
+                "location":{"x":0,"y":0},"lease_expiry":0}"#,
+        )
+        .unwrap();
+        assert_eq!(r.owner, 0);
+    }
+}

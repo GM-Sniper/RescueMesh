@@ -354,4 +354,129 @@ mod tests {
 
         assert_eq!(first, second);
     }
+
+    // #98: plans over cloud resources (owner 0, Phase 1) and client offers (owner = client id).
+
+    /// Like `res`, but a client's offer.
+    fn owned(id: u64, owner: u32, t: ResourceType, x: u8, y: u8) -> Resource {
+        Resource {
+            owner,
+            ..res(id, t, x, y)
+        }
+    }
+
+    /// (resource_id, owner) of each assignment, in plan order.
+    fn picks(p: &Plan) -> Vec<(u64, u32)> {
+        p.assignments
+            .iter()
+            .map(|a| (a.resource_id, a.owner))
+            .collect()
+    }
+
+    fn recommended(incident_id: u64, resource_id: u64, owner: u32) -> Assignment {
+        Assignment {
+            incident_id,
+            resource_id,
+            score: 0.0,
+            owner,
+        }
+    }
+
+    #[test]
+    fn mixed_plan_names_each_owner_best_first() {
+        // inc() is Medical at (0,0) with severity 8, so it wants 3. Score = 0.7*match - 0.3*distance.
+        let s = Snapshot {
+            resources: vec![
+                res(1, ResourceType::Ambulance, 1, 1), // cloud, distance 2: 0.1
+                res(2, ResourceType::FireTruck, 0, 0), // cloud, no match: 0.0
+                owned(401, 4, ResourceType::Ambulance, 0, 0), // client 4, distance 0: 0.7
+                owned(501, 5, ResourceType::Ambulance, 1, 0), // client 5, distance 1: 0.4
+            ],
+            ..Default::default()
+        };
+        let p = plan(&inc(), &s, &Weights::default(), 0);
+        assert_eq!(picks(&p), [(401, 4), (501, 5), (1, 0)]);
+    }
+
+    #[test]
+    fn recommending_an_owned_resource_takes_nothing() {
+        let s = Snapshot {
+            resources: vec![
+                res(1, ResourceType::Ambulance, 0, 0),
+                res(3, ResourceType::Ambulance, 1, 1),
+                owned(401, 4, ResourceType::Ambulance, 0, 0),
+            ],
+            assignments: vec![
+                recommended(9, 1, 0),   // the cloud gave its resource 1 to incident 9: taken
+                recommended(9, 401, 4), // client 4's 401 was only recommended to incident 9
+                recommended(9, 3, 4),   // an offer of client 4's with id 3: not the cloud's 3
+            ],
+            ..Default::default()
+        };
+        let p = plan(&inc(), &s, &Weights::default(), 0);
+        assert_eq!(
+            picks(&p),
+            [(401, 4), (3, 0)],
+            "cloud 1 is taken, 401 and cloud 3 are not"
+        );
+    }
+
+    #[test]
+    fn mixed_plan_is_the_same_in_any_input_order() {
+        let a = vec![
+            owned(7, 3, ResourceType::Ambulance, 0, 0), // same score and id as the cloud's 7
+            res(7, ResourceType::Ambulance, 0, 0),
+            owned(401, 4, ResourceType::Ambulance, 0, 1), // same score as the cloud's 2
+            res(2, ResourceType::Ambulance, 1, 0),
+        ];
+        let mut b = a.clone();
+        b.reverse();
+        let pa = plan(
+            &inc(),
+            &Snapshot {
+                resources: a,
+                ..Default::default()
+            },
+            &Weights::default(),
+            0,
+        );
+        let pb = plan(
+            &inc(),
+            &Snapshot {
+                resources: b,
+                ..Default::default()
+            },
+            &Weights::default(),
+            0,
+        );
+        assert_eq!(pa, pb);
+        assert_eq!(
+            picks(&pa),
+            [(7, 0), (7, 3), (2, 0)],
+            "ties: lower id, then lower owner"
+        );
+    }
+
+    #[test]
+    fn only_client_offers_severity_still_decides_how_many() {
+        // The final setup: the cloud starts with no resources, every one is a client's offer.
+        let s = Snapshot {
+            resources: (1..=4)
+                .map(|k| owned(100 * k, k as u32, ResourceType::Ambulance, 0, 0))
+                .collect(),
+            ..Default::default()
+        };
+        for (severity, wanted) in [(2, 1), (5, 2), (9, 3)] {
+            let incident = Incident { severity, ..inc() };
+            let p = plan(&incident, &s, &Weights::default(), 0);
+            assert_eq!(p.assignments.len(), wanted, "severity {severity}");
+            for a in &p.assignments {
+                assert_eq!(
+                    u64::from(a.owner) * 100,
+                    a.resource_id,
+                    "each names its own owner"
+                );
+            }
+        }
+    }
 }
