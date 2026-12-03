@@ -97,6 +97,12 @@ impl Disseminator {
         self.seen.len()
     }
 
+    /// Counts copies sent outside `originate` / `on_receive`'s own target choice (the push of a
+    /// new message to every subscriber of its zone, see `service.rs`).
+    pub fn record_sent(&mut self, copies: usize) {
+        self.stats.copies_sent += copies as u64;
+    }
+
     /// Starts a new message from this client. Returns it, ready to send, and the peers to send it
     /// to. The origin remembers its own message, so a copy that comes back is a duplicate.
     pub fn originate(

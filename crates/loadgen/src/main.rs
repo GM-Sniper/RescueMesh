@@ -613,7 +613,7 @@ async fn main() -> anyhow::Result<()> {
         "run_id: {run_id}\n\
          started_at_ms: {started_at_ms}\n\
          command: {}\n\
-         mode: {}\nsend: {}\nnode: {}\nattempts: {}\nattempt_timeout_ms: {}\n\
+         mode: {}\nsend: {}\nnode: {}\nattempts: {}\nattempt_timeout_ms: {}\ndeadline_ms: {}\n\
          stages: {}\nstage_secs: {}\nclients: {}\nrequests: {}\nseed: {}\nrate: {}\nresolve_after_ms: {}\n\
 git_commit: {}\n\
 duration_s: {secs:.3}\n\
@@ -634,6 +634,8 @@ throughput_ok_per_s: {throughput:.1}\n",
         } else {
             args.attempt_timeout_ms
         },
+        // #62: retries go on until this deadline; with `attempts: 0` there is no limit on tries (#81).
+        if single { "-".to_string() } else { args.deadline_ms.to_string() },
         stages
             .iter()
             .map(|c| c.to_string())
@@ -864,9 +866,13 @@ fn unix_ms() -> u64 {
 }
 
 /// The current git commit (e.g. "b41acd2", or "b41acd2-dirty" if there are uncommitted changes).
+/// Asked in the folder of the loadgen program itself (inside the repo's `target/`), not the folder
+/// the run was started from, so a run started anywhere is still labelled with its version (#81).
 fn git_commit() -> String {
+    let here = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
     std::process::Command::new("git")
         .args(["describe", "--always", "--dirty"])
+        .current_dir(here)
         .output()
         .ok()
         .filter(|out| out.status.success())

@@ -28,26 +28,26 @@ struct Args {
 
 /// Everything we count while reading one CSV (or one stage of it).
 #[derive(Default)]
-struct Summary {
-    total: u64,                      // every row
-    ok: u64,                         // status = ok
-    timeout: u64,                    // status = timeout
-    error: u64,                      // status = error
-    has_assigned: bool,              // does this CSV have the `assigned` column? (older ones don't)
-    unassigned: u64,                 // ok rows whose first plan was empty (nothing was free)
-    has_final: bool,                 // does this CSV have the `final` column? (Phase 1 Fix 1 onwards)
-    met: u64,                        // got a resource in the end: the requests really served
-    assigned_later: u64,             // first "no resource yet", got a plan later from the queue
-    gave_up: u64,                    // first "no resource yet", cancelled after waiting
-    still_queued: u64,               // first "no resource yet", never asked about again (end unknown)
-    queue_waits_ms: Vec<u64>,        // how long assigned_later requests waited in the queue, sorted
-    by_node: BTreeMap<String, u64>,  // ok rows per executor_node
-    latencies_us: Vec<u64>,          // time to a resource of met rows only, sorted fastest first
-    duration_s: f64,                 // first request sent -> last reply received
-    first_send_us: Option<u64>,      // earliest send time seen so far (unix µs)
-    last_reply_us: u64,              // latest reply time seen so far (send time + latency)
-    clients: BTreeSet<String>,       // client_ids seen, so a stage can say how many clients it had
-    stages: BTreeMap<u32, Summary>,  // ramp runs: the same numbers per stage (empty for CSVs without a `stage` column)
+pub(crate) struct Summary {
+    pub(crate) total: u64,                      // every row
+    pub(crate) ok: u64,                         // status = ok
+    pub(crate) timeout: u64,                    // status = timeout
+    pub(crate) error: u64,                      // status = error
+    pub(crate) has_assigned: bool,              // does this CSV have the `assigned` column? (older ones don't)
+    pub(crate) unassigned: u64,                 // ok rows whose first plan was empty (nothing was free)
+    pub(crate) has_final: bool,                 // does this CSV have the `final` column? (Phase 1 Fix 1 onwards)
+    pub(crate) met: u64,                        // got a resource in the end: the requests really served
+    pub(crate) assigned_later: u64,             // first "no resource yet", got a plan later from the queue
+    pub(crate) gave_up: u64,                    // first "no resource yet", cancelled after waiting
+    pub(crate) still_queued: u64,               // first "no resource yet", never asked about again (end unknown)
+    pub(crate) queue_waits_ms: Vec<u64>,        // how long assigned_later requests waited in the queue, sorted
+    pub(crate) by_node: BTreeMap<String, u64>,  // ok rows per executor_node
+    pub(crate) latencies_us: Vec<u64>,          // time to a resource of met rows only, sorted fastest first
+    pub(crate) duration_s: f64,                 // first request sent -> last reply received
+    pub(crate) first_send_us: Option<u64>,      // earliest send time seen so far (unix µs)
+    pub(crate) last_reply_us: u64,              // latest reply time seen so far (send time + latency)
+    pub(crate) clients: BTreeSet<String>,       // client_ids seen, so a stage can say how many clients it had
+    pub(crate) stages: BTreeMap<u32, Summary>,  // ramp runs: the same numbers per stage (empty for CSVs without a `stage` column)
 }
 
 /// The fields of one CSV row that the stats use.
@@ -137,13 +137,36 @@ fn main() -> anyhow::Result<()> {
         let text = fs::read_to_string(path).with_context(|| format!("can't read {}", path.display()))?; // whole file into memory
         let summary = summarize(&text).with_context(|| format!("bad CSV {}", path.display()))?;
         println!("== {}", path.display());
+        let meta = fs::read_to_string(path.with_extension("meta.txt")).unwrap_or_default(); // <run>.csv -> <run>.meta.txt
+        println!("{}", version_line(&meta, summary.has_final));
         print_summary(&summary);
     }
     Ok(())
 }
 
+/// Which loadgen produced the numbers (issue #81): #57 changed what counts as met and #62 the
+/// retries, so numbers from different loadgen versions measure different things. Printed above
+/// every summary, so a number copied into the report can carry its version.
+pub(crate) fn version_line(meta: &str, has_final: bool) -> String {
+    let field = |name: &str| meta.lines().find_map(|l| l.strip_prefix(&format!("{name}: "))).map(str::trim);
+    let commit = field("git_commit").unwrap_or("unknown (no .meta.txt next to the CSV)");
+    let counting = if has_final {
+        "met = got a resource, at once or from the queue (#57, main from 5da0e0e)"
+    } else {
+        "Phase 1 rule, before 5da0e0e: an answer with an empty plan counted as ok"
+    };
+    // Since #62 the client retries until a deadline; `attempts: 0` = no limit on tries.
+    let retries = match (field("attempts"), field("attempt_timeout_ms"), field("deadline_ms").filter(|d| *d != "-")) {
+        (Some("0"), Some(t), Some(d)) => format!("; retries: attempts of {t} ms until {d} ms, no limit on tries (#62)"),
+        (Some(a), Some(t), Some(d)) => format!("; retries: at most {a} attempts of {t} ms, until {d} ms (#62)"),
+        (Some(a), Some(t), None) => format!("; retries: {a} attempts of {t} ms (before #62)"),
+        _ => String::new(),
+    };
+    format!("loadgen version: {commit}; counting: {counting}{retries}")
+}
+
 /// Reads the CSV text and counts everything. Columns are found by name, so adding a column later doesn't break this.
-fn summarize(text: &str) -> anyhow::Result<Summary> {
+pub(crate) fn summarize(text: &str) -> anyhow::Result<Summary> {
     let mut lines = text.lines(); // one item per row
     let header: Vec<&str> = lines.next().context("file is empty")?.split(',').collect(); // first row = column names
     let column = |name: &str| header.iter().position(|c| *c == name).with_context(|| format!("column `{name}` is missing"));
@@ -280,13 +303,13 @@ fn print_stages(stages: &BTreeMap<u32, Summary>) {
 }
 
 /// Average of the values.
-fn mean(values: &[u64]) -> f64 {
+pub(crate) fn mean(values: &[u64]) -> f64 {
     values.iter().sum::<u64>() as f64 / values.len() as f64
 }
 
 /// Nearest-rank percentile, the method in the Step A plan: the value at position ceil(p% × n), counting from 1.
 /// `sorted` must be sorted and not empty.
-fn percentile(sorted: &[u64], p: f64) -> u64 {
+pub(crate) fn percentile(sorted: &[u64], p: f64) -> u64 {
     let rank = (p / 100.0 * sorted.len() as f64).ceil() as usize; // e.g. p95 of 10 values -> rank 10
     sorted[rank.clamp(1, sorted.len()) - 1] // -1 because Rust counts from 0
 }
@@ -343,6 +366,23 @@ mod tests {
         assert_eq!((s.assigned_later, s.gave_up, s.still_queued), (1, 1, 1));
         assert_eq!(s.queue_waits_ms, vec![4000]); // only requests that got a resource later
         assert_eq!(s.latencies_us, vec![2000, 4_003_000]); // b: 3 ms answer + 4 s in the queue
+    }
+
+    /// Issue #81: every summary says which loadgen produced it, how it counted, and its retries.
+    #[test]
+    fn the_version_line_names_the_commit_the_counting_and_the_retries() {
+        let meta = "run_id: r\ngit_commit: 54f5e51\nattempts: 3\nattempt_timeout_ms: 2000\n";
+        let new = version_line(meta, true);
+        assert!(new.starts_with("loadgen version: 54f5e51;"), "{new}");
+        assert!(new.contains("#57") && new.contains("3 attempts of 2000 ms"), "{new}");
+        let old = version_line("git_commit: 1e2a3b4\n", false);
+        assert!(old.contains("before 5da0e0e") && old.contains("empty plan counted as ok"), "{old}");
+        assert!(version_line("", true).contains("unknown"));
+        // #62: retries until a deadline; attempts 0 = no limit on tries.
+        let until = version_line("git_commit: c1\nattempts: 0\nattempt_timeout_ms: 3000\ndeadline_ms: 35000\n", true);
+        assert!(until.contains("attempts of 3000 ms until 35000 ms, no limit on tries"), "{until}");
+        let capped = version_line("git_commit: c1\nattempts: 5\nattempt_timeout_ms: 3000\ndeadline_ms: 35000\n", true);
+        assert!(capped.contains("at most 5 attempts of 3000 ms, until 35000 ms"), "{capped}");
     }
 
     #[test]

@@ -43,7 +43,7 @@ impl Net {
             cfg.contact_timeout = Duration::from_millis(500);
             let node = PeerNode::start(cfg, handler, resolver.clone(), peer_log.clone()).await.unwrap();
             resolver.set(id, node.endpoint());
-            diss.attach(node.caller().clone());
+            diss.attach_node(node.clone(), resolver.clone());
             clients.push(Client { diss, delivered, node, peers });
         }
         Net { peer_log, diss_log, clients }
@@ -128,6 +128,47 @@ async fn a_disconnected_peer_is_skipped_and_the_rest_still_get_it() {
     assert!(next(&mut net.clients[2]).await.is_none(), "a disconnected client got it");
     let silent = net.peer_log.rows().into_iter().any(|r| r.call == "Forward" && r.result == "SILENT");
     assert!(silent, "the send to the disconnected client should be logged as SILENT");
+}
+
+/// Contract, "Zone subscriptions and incident updates": the owner pushes a summary to its zone's
+/// subscribers, and each receiver forwards it, so it also reaches subscribers the owner does not
+/// know. Here nobody knows any peer from a zone Query: only subscriptions carry the message.
+#[tokio::test]
+async fn a_summary_reaches_zone_subscribers_and_the_subscribers_of_a_subscriber() {
+    let mut net = Net::start(5).await;
+    let zone = Zone { x: 1, y: 2 };
+    let at = |i: usize| vec![(net.peer(i).client_id, net.peer(i).endpoint)];
+    for i in 1..=3 {
+        assert_eq!(net.clients[i].node.subscribe_to_zones(&[zone], &at(0)).await.len(), 1); // at the owner
+    }
+    assert_eq!(net.clients[4].node.subscribe_to_zones(&[zone], &at(1)).await.len(), 1); // only at client 1
+
+    let m = net.summary_from(0).await;
+    for i in 1..=3 {
+        let got = next(&mut net.clients[i]).await.unwrap_or_else(|| panic!("subscriber {i} got nothing"));
+        assert_eq!((got.message_id.as_str(), got.hops_left), (m.message_id.as_str(), 2)); // pushed: first hop
+    }
+    let via = next(&mut net.clients[4]).await.expect("the subscriber of a subscriber got nothing");
+    assert_eq!((via.message_id, via.hops_left), (m.message_id.clone(), 1)); // forwarded by client 1
+    let origin_row = net.diss_log.rows().into_iter().find(|r| r.event == "originate").unwrap();
+    assert_eq!(origin_row.forwarded_to, 3); // every subscriber of the zone, not a fan-out pick
+}
+
+#[tokio::test]
+async fn a_silent_subscriber_is_dropped_after_two_failed_pushes() {
+    let net = Net::start(3).await;
+    let zone = Zone { x: 1, y: 2 };
+    let owner = vec![(net.peer(0).client_id, net.peer(0).endpoint)];
+    for i in 1..=2 {
+        net.clients[i].node.subscribe_to_zones(&[zone], &owner).await;
+    }
+    net.clients[2].node.disconnect(); // silent from now on
+    let subs = || net.clients[0].node.zone_subscriptions().subscribers((1, 2));
+    for _ in 0..2 {
+        net.summary_from(0).await;
+        tokio::time::sleep(Duration::from_millis(900)).await; // the push waits out the 500 ms contact timeout
+    }
+    assert_eq!(subs(), vec![10_001], "the silent subscriber should be dropped, the live one kept");
 }
 
 #[tokio::test]

@@ -476,23 +476,167 @@ fn wait_until_listening(child: &mut Child, addr: SocketAddr, limit: Duration) ->
     }
 }
 
-/// Deletes the SeaweedFS bucket, so the nodes started next fill a fresh one with the starting
-/// resources. Same as P5's `curl -X DELETE <endpoint>/<bucket>`, sent by hand: one HTTP request
-/// does not need an HTTP library.
+/// How long the reset retries a step that SeaweedFS is still settling (issue #74).
+const RESET_PATIENCE: Duration = Duration::from_secs(60);
+
+/// Empties and deletes the SeaweedFS bucket, then waits until a fresh bucket takes a write, so the
+/// nodes started next fill an empty one with the starting resources (issue #74).
+///
+/// A single `DELETE /<bucket>` is not enough: SeaweedFS 4.56 refuses to delete a bucket that is not
+/// empty (409 Conflict), and then nothing is reset. So, as `S3Store::drop_bucket` does in the node:
+/// 1. list every key and delete it;
+/// 2. delete the bucket, retrying a 409 for up to 60 s (SeaweedFS can take a moment to notice the
+///    bucket is empty);
+/// 3. create the bucket again and write, read and delete one test object, retrying for up to 60 s:
+///    right after a reset 4.56 can answer 403 for a few seconds, and a node that started then would
+///    fail its first writes.
+///
+/// Plain HTTP/1.0 over a TCP socket (no HTTP library in this crate): with HTTP/1.0 the gateway sends
+/// each answer whole and closes, so there is no chunked body to decode.
 fn reset_bucket(endpoint: &str, bucket: &str) -> anyhow::Result<()> {
-    let host = endpoint.trim_start_matches("http://").trim_end_matches('/'); // e.g. 127.0.0.1:8333 (the config check requires http://)
-    let not_running = || format!("SeaweedFS is not answering at {endpoint}: start it first (see docs/lab-bringup.md), or set backend = \"memory\"");
-    let addr = std::net::ToSocketAddrs::to_socket_addrs(host)?.next().with_context(not_running)?;
-    let mut conn = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).with_context(not_running)?;
-    conn.set_read_timeout(Some(Duration::from_secs(10)))?; // deleting a full bucket takes a moment
-    write!(conn, "DELETE /{bucket} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
-    let mut status_line = String::new();
-    std::io::BufReader::new(conn).read_line(&mut status_line)?; // e.g. "HTTP/1.1 204 No Content"
-    let status: u16 = status_line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-    if !bucket_is_gone(status) {
-        bail!("could not reset the shared state: DELETE {endpoint}/{bucket} answered {:?}", status_line.trim());
+    let s3 = Gateway::new(endpoint)?;
+
+    // 1. Every key, page by page (S3 ListObjectsV2, 1000 keys a page).
+    let mut token: Option<String> = None;
+    let mut deleted = 0usize;
+    loop {
+        let mut path = format!("/{bucket}?list-type=2&max-keys=1000");
+        if let Some(t) = &token {
+            path.push_str(&format!("&continuation-token={}", encode(t, false)));
+        }
+        let (status, body) = s3.call("GET", &path, b"")?;
+        if status == 404 {
+            break; // no bucket yet (the first run): nothing to empty
+        }
+        if !(200..300).contains(&status) {
+            bail!("could not reset the shared state: listing {endpoint}/{bucket} answered HTTP {status}");
+        }
+        let text = String::from_utf8_lossy(&body);
+        for key in xml_values(&text, "Key") {
+            let (status, _) = s3.call("DELETE", &format!("/{bucket}/{}", encode(&key, true)), b"")?;
+            if !bucket_is_gone(status) {
+                bail!("could not reset the shared state: DELETE {bucket}/{key} answered HTTP {status}");
+            }
+            deleted += 1;
+        }
+        token = xml_values(&text, "NextContinuationToken").into_iter().next();
+        if xml_values(&text, "IsTruncated").first().map(String::as_str) != Some("true") || token.is_none() {
+            break;
+        }
     }
-    Ok(())
+
+    // 2. The bucket itself; 409 = SeaweedFS does not see it empty yet.
+    let started = Instant::now();
+    loop {
+        let (status, _) = s3.call("DELETE", &format!("/{bucket}"), b"")?;
+        if bucket_is_gone(status) {
+            break;
+        }
+        if status != 409 || started.elapsed() > RESET_PATIENCE {
+            bail!(
+                "could not reset the shared state: DELETE {endpoint}/{bucket} answered HTTP {status} after deleting {deleted} keys. \
+                 Reset it by hand as in docs/lab-bringup.md (\"Between runs\"): echo \"s3.bucket.delete -name {bucket}\" | ./weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // 3. A fresh bucket that takes a write and a read. The nodes accept a bucket that exists already.
+    let started = Instant::now();
+    let probe = format!("/{bucket}/reset-check-{}", unix_secs());
+    let mut last = String::new();
+    loop {
+        let ok = (|| -> anyhow::Result<bool> {
+            let (create, _) = s3.call("PUT", &format!("/{bucket}"), b"")?;
+            if !((200..300).contains(&create) || create == 409) {
+                last = format!("creating the bucket answered HTTP {create}");
+                return Ok(false); // 409 = it exists (BucketAlreadyOwnedByYou): fine
+            }
+            let (put, _) = s3.call("PUT", &probe, b"ok")?;
+            let (get, body) = s3.call("GET", &probe, b"")?;
+            if !(200..300).contains(&put) || get != 200 || body != b"ok" {
+                last = format!("test write answered HTTP {put}, read HTTP {get}");
+                return Ok(false);
+            }
+            s3.call("DELETE", &probe, b"")?;
+            Ok(true)
+        })()?;
+        if ok {
+            return Ok(());
+        }
+        if started.elapsed() > RESET_PATIENCE {
+            bail!("could not reset the shared state: the new bucket {endpoint}/{bucket} does not take a write after 60 s ({last})");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// One SeaweedFS S3 gateway, spoken to with plain HTTP/1.0.
+struct Gateway {
+    addr: SocketAddr,
+    host: String,
+    endpoint: String,
+}
+
+impl Gateway {
+    fn new(endpoint: &str) -> anyhow::Result<Gateway> {
+        let host = endpoint.trim_start_matches("http://").trim_end_matches('/').to_string(); // e.g. 127.0.0.1:8333 (the config check requires http://)
+        let addr = std::net::ToSocketAddrs::to_socket_addrs(&host)
+            .ok()
+            .and_then(|mut a| a.next())
+            .with_context(|| Gateway::not_running(endpoint))?;
+        Ok(Gateway { addr, host, endpoint: endpoint.to_string() })
+    }
+
+    fn not_running(endpoint: &str) -> String {
+        format!("SeaweedFS is not answering at {endpoint}: start it first (see docs/lab-bringup.md), or set backend = \"memory\"")
+    }
+
+    /// Sends one request and returns the status and the body.
+    fn call(&self, method: &str, path: &str, body: &[u8]) -> anyhow::Result<(u16, Vec<u8>)> {
+        let mut conn = TcpStream::connect_timeout(&self.addr, Duration::from_secs(2)).with_context(|| Gateway::not_running(&self.endpoint))?;
+        conn.set_read_timeout(Some(Duration::from_secs(30)))?; // deleting a big bucket takes a moment
+        write!(conn, "{method} {path} HTTP/1.0\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", self.host, body.len())?;
+        conn.write_all(body)?;
+        let mut raw = Vec::new();
+        std::io::Read::read_to_end(&mut conn, &mut raw).with_context(|| format!("{method} {path}: no answer"))?;
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").map_or(raw.len(), |i| i + 4);
+        let status_line = String::from_utf8_lossy(&raw[..split.min(raw.len())]).lines().next().unwrap_or("").to_string();
+        let status = status_line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0); // e.g. "HTTP/1.1 204 No Content"
+        Ok((status, raw[split..].to_vec()))
+    }
+}
+
+/// The text of every `<tag>...</tag>` in an S3 XML answer, with the five XML escapes undone.
+fn xml_values(xml: &str, tag: &str) -> Vec<String> {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find(&open) {
+        let after = &rest[i + open.len()..];
+        let Some(j) = after.find(&close) else { break };
+        out.push(
+            after[..j]
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&"),
+        );
+        rest = &after[j + close.len()..];
+    }
+    out
+}
+
+/// Percent-encodes for a URL: letters, digits and `-._~` stay; `/` stays when `keep_slash` (a key's path).
+fn encode(s: &str, keep_slash: bool) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            b'/' if keep_slash => "/".to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// After a DELETE: 2xx = deleted, 404 = there was no bucket yet. Both mean "empty now".
@@ -505,9 +649,11 @@ fn wait_for_lab_nodes(cluster: &ClusterConfig, cluster_path: &Path, run_id: &str
     let state = &cluster.shared_state;
     if state.backend == StateBackend::S3 {
         // The bucket must be empty BEFORE the nodes start (they fill it with the starting resources).
-        // From a node PC: its endpoint is 127.0.0.1, which is that PC's own gateway (docs/lab-bringup.md).
-        println!("lab mode: first reset the shared state, from any one node PC:");
-        println!("  curl -X DELETE {}/{}", state.endpoint.trim_end_matches('/'), state.bucket);
+        // Not `curl -X DELETE`: SeaweedFS 4.56 answers 409 for a bucket that is not empty and resets
+        // nothing (issue #74). The lab way, from docs/lab-bringup.md ("Between runs"):
+        println!("lab mode: first reset the shared state, from any one node PC (in the repo folder, where ./weed is):");
+        println!("  echo \"s3.bucket.delete -name {}\" | ./weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888", state.bucket);
+        println!("  then wait until a test write works before starting the nodes (4.56 can answer 403 for a few seconds after a reset)");
     }
     println!("lab mode: start each node on its own machine with");
     for node in &cluster.nodes {
@@ -641,5 +787,103 @@ mod tests {
     fn reset_says_seaweedfs_is_not_running_when_nothing_listens() {
         let err = reset_bucket("http://127.0.0.1:1", "rescuemesh").unwrap_err(); // port 1: nothing listens there
         assert!(format!("{err:#}").contains("SeaweedFS is not answering"), "{err:#}");
+    }
+
+    #[test]
+    fn xml_values_and_url_encoding() {
+        let xml = "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>notes/10001/a&amp;b</Key></Contents><Contents><Key>requests/x</Key></Contents></ListBucketResult>";
+        assert_eq!(xml_values(xml, "Key"), vec!["notes/10001/a&b", "requests/x"]);
+        assert_eq!(xml_values(xml, "IsTruncated"), vec!["false"]);
+        assert_eq!(encode("notes/10001/a b&c", true), "notes/10001/a%20b%26c");
+        assert_eq!(encode("tok/en=", false), "tok%2Fen%3D");
+    }
+
+    /// A fake SeaweedFS 4.56 gateway (issue #74): it refuses to delete a bucket that still holds
+    /// keys, says 409 once more right after it is emptied, and answers 403 to the first two test
+    /// writes after the bucket is created again. The reset must get through all of it and leave an
+    /// empty bucket that takes a write.
+    #[test]
+    fn reset_empties_the_bucket_waits_out_409_and_403_and_checks_a_write() {
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::io::Read;
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct Fake {
+            exists: bool,
+            keys: BTreeSet<String>,
+            objects: BTreeMap<String, Vec<u8>>,
+            settling_409: u32, // 409s still to give after the bucket is empty
+            forbidden_puts: u32, // 403s still to give to object writes after a re-create
+            log: Vec<String>,
+        }
+        let fake = Arc::new(Mutex::new(Fake {
+            exists: true,
+            keys: ["requests/r1", "claims/7", "notes/10001/n 1"].iter().map(|s| s.to_string()).collect(),
+            settling_409: 1,
+            ..Default::default()
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = fake.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let mut conn = conn.unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = conn.read(&mut buf).unwrap();
+                    if n == 0 { break; }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let head = String::from_utf8_lossy(&raw).to_string();
+                let line = head.lines().next().unwrap_or("").to_string();
+                let mut parts = line.split_whitespace();
+                let (method, path) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
+                let len: usize = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                let start = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                let mut body = raw[start..].to_vec();
+                while body.len() < len {
+                    let n = conn.read(&mut buf).unwrap();
+                    body.extend_from_slice(&buf[..n]);
+                }
+                let mut f = state.lock().unwrap();
+                f.log.push(format!("{method} {path}"));
+                let key = path.strip_prefix("/rescuemesh/").map(|k| k.replace("%20", " "));
+                let (code, out): (u16, Vec<u8>) = match (method.as_str(), key) {
+                    ("GET", None) if path.starts_with("/rescuemesh?") => {
+                        if !f.exists { (404, vec![]) } else {
+                            let keys: String = f.keys.iter().map(|k| format!("<Contents><Key>{k}</Key></Contents>")).collect();
+                            (200, format!("<ListBucketResult><IsTruncated>false</IsTruncated>{keys}</ListBucketResult>").into_bytes())
+                        }
+                    }
+                    ("DELETE", Some(k)) => { f.keys.remove(&k); f.objects.remove(&k); (204, vec![]) }
+                    ("DELETE", None) => {
+                        if !f.keys.is_empty() { (409, vec![]) }
+                        else if f.settling_409 > 0 { f.settling_409 -= 1; (409, vec![]) }
+                        else { f.exists = false; f.forbidden_puts = 2; (204, vec![]) }
+                    }
+                    ("PUT", None) => { let code = if f.exists { 409 } else { 200 }; f.exists = true; (code, vec![]) }
+                    ("PUT", Some(k)) => {
+                        if f.forbidden_puts > 0 { f.forbidden_puts -= 1; (403, vec![]) }
+                        else { f.objects.insert(k, body); (200, vec![]) }
+                    }
+                    ("GET", Some(k)) => match f.objects.get(&k) { Some(v) => (200, v.clone()), None => (404, vec![]) },
+                    _ => (400, vec![]),
+                };
+                let _ = write!(conn, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", out.len());
+                let _ = conn.write_all(&out);
+            }
+        });
+
+        reset_bucket(&format!("http://127.0.0.1:{port}"), "rescuemesh").unwrap();
+
+        let f = fake.lock().unwrap();
+        assert!(f.exists, "a fresh bucket is there for the nodes");
+        assert!(f.keys.is_empty() && f.objects.is_empty(), "nothing from the old run is left, and the test object is gone");
+        assert!(f.log.iter().any(|l| l == "DELETE /rescuemesh/notes/10001/n%201"), "a key with a space was deleted: {:?}", f.log);
+        assert_eq!(f.log.iter().filter(|l| *l == "DELETE /rescuemesh").count(), 2, "one 409 while settling, then deleted");
+        assert!(f.log.iter().filter(|l| l.starts_with("PUT /rescuemesh/reset-check-")).count() >= 3, "two 403s, then the test write");
     }
 }
