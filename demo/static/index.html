@@ -15,11 +15,14 @@
     </svg>
     <div>
       <div class="brand-name">RescueMesh <span>Mission Control</span></div>
-      <div class="brand-sub">CSCE 4411 &middot; Phase 1</div>
+      <div class="brand-sub">CSCE 4411 &middot; Phase 1 + Phase 2</div>
     </div>
   </div>
   <nav class="tabs" id="tabs">
-    <button data-view="live" class="active">Mission Control</button>
+    <button data-view="live" class="active">Cloud (P1)</button>
+    <button data-view="p2">Peers (P2)</button>
+    <button data-view="exp">Experiments <span class="tab-badge" id="exp-badge"></span></button>
+    <button data-view="results">Results</button>
     <button data-view="run">Demo Run <span class="tab-badge" id="run-badge"></span></button>
     <button data-view="script">Demo Script</button>
     <button data-view="setup">Setup</button>
@@ -160,6 +163,126 @@
   </div>
 </section>
 
+
+<!-- ===================================================== PHASE 2 LIVE -->
+<section class="view" id="v-p2">
+  <div class="kpis" id="p2-kpis"></div>
+  <div class="grid-p2">
+    <div class="card zone-card">
+      <div class="card-head"><h2>Campus zones</h2><div class="legend">
+        <span><i class="lg" style="background:var(--ok)"></i>grant</span><span><i class="lg" style="background:var(--bad)"></i>busy</span>
+        <span><i class="lg" style="background:#c084fc"></i>incident summary</span><span><i class="lg" style="background:var(--info)"></i>cloud call</span><span><i class="lg" style="background:var(--warn)"></i>note</span></div></div>
+      <svg id="zone-map" viewBox="0 0 760 560"></svg>
+      <div class="lease-table" id="lease-table"></div>
+    </div>
+    <div class="card p2-dock">
+      <div class="card-head"><h2>Named clients</h2>
+        <div class="row"><label class="fld">run<input id="p2-run" value="p2-demo" size="10"></label>
+        <button class="btn go xs" id="p2-start">&#9654; Start</button><button class="btn stop xs" data-action="p2_peers_stop">&#9632; Quit all</button></div></div>
+      <div id="peer-cards" class="peer-cards"><div class="empty">Press Start: the hospital, clinic, fire station and shelter start on the client PCs (Setup: which PC runs which).</div></div>
+    </div>
+  </div>
+  <div class="grid-p2b">
+    <div class="card"><div class="card-head"><h3>Peer calls per second</h3></div><div class="svgchart" id="p2c-peer"></div></div>
+    <div class="card"><div class="card-head"><h3>Needs per second (simulator)</h3></div><div class="svgchart" id="p2c-needs"></div></div>
+    <div class="card"><div class="card-head"><h3>Dissemination per second</h3></div><div class="svgchart" id="p2c-dis"></div></div>
+  </div>
+  <div class="grid-bottom">
+    <div class="card"><div class="card-head"><h2>Cloud and storage</h2></div>
+      <div class="dock-sec"><div class="row wrap">
+        <button class="btn danger node-btn n1" data-action="mute" data-node="1">Mute N1</button>
+        <button class="btn danger node-btn n2" data-action="mute" data-node="2">Mute N2</button>
+        <button class="btn danger node-btn n3" data-action="mute" data-node="3">Mute N3</button>
+        <button class="btn danger" data-action="p2_storage_stop">Stop storage (all 3)</button>
+        <button class="btn go" data-action="p2_storage_start">Start storage</button>
+        <button class="btn info" data-action="p2_clockcheck">Clock offsets</button>
+      </div>
+      <div class="row wrap"><span class="muted">Quick simulator:</span>
+        <label class="fld">clients/PC<input id="qs-clients" type="number" value="100" min="1"></label>
+        <label class="fld">secs<input id="qs-secs" type="number" value="300" min="10"></label>
+        <label class="fld">run<input id="qs-run" value="sim-live" size="10"></label>
+        <button class="btn go" id="qs-go">&#9654; Simulator</button><button class="btn stop" data-action="p2_sim_stop">&#9632;</button></div></div>
+      <div class="dir-check" id="dir-check"></div>
+    </div>
+    <div class="card"><div class="card-head"><h2>Events</h2></div><div class="timeline" id="p2-events"></div></div>
+  </div>
+</section>
+
+<!-- ===================================================== EXPERIMENTS -->
+<section class="view" id="v-exp">
+  <div class="script-head"><div><h1>Experiments</h1><div class="muted">Each experiment runs r1..rN under the same settings: clock offsets before, simulator (or loadgen), the fault at its time, wait, clock offsets after, then every log from the 6 PCs into <code>results/&lt;run&gt;/</code>.</div></div>
+    <div class="script-progress"><div><b id="exp-done">0</b>/<b id="exp-total">0</b> runs<div class="muted" id="exp-status">idle</div></div></div></div>
+  <div class="grid-exp">
+    <div class="card">
+      <div class="card-head"><h2>Test matrix</h2><div class="row"><button class="btn ghost xs" id="exp-all">all</button><button class="btn ghost xs" id="exp-none">none</button></div></div>
+      <div id="exp-presets" class="exp-presets"></div>
+      <div class="form-grid">
+        <label class="fld">repeats<input id="exp-reps" type="number" value="3" min="1" max="10"></label>
+        <label class="fld">first rep<input id="exp-first" type="number" value="1" min="1"></label>
+        <label class="fld">secs per run<input id="exp-secs" type="number" value="900" min="30" step="30"></label>
+        <label class="fld">name prefix<input id="exp-prefix" placeholder="optional"></label>
+      </div>
+      <div class="row wrap"><span class="muted" id="exp-est"></span><span class="grow"></span>
+        <button class="btn go big" id="exp-go">&#9654; Run queue</button><button class="btn stop" data-action="p2_queue_stop">&#9632; Stop</button></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Simulator settings (per client PC)</h2></div>
+      <div class="form-grid">
+        <label class="fld">clients/PC<input data-s="p2.sim.clients" type="number"></label>
+        <label class="fld">seed<input data-s="p2.sim.seed" type="number"></label>
+        <label class="fld">owner share<input data-s="p2.sim.owner_share" type="number" step="0.05"></label>
+        <label class="fld">need every (ms)<input data-s="p2.sim.need_every_ms" type="number"></label>
+        <label class="fld">offline every (ms)<input data-s="p2.sim.offline_every_ms" type="number"></label>
+        <label class="fld">kill share<input data-s="p2.sim.kill_share" type="number" step="0.05"></label>
+        <label class="fld">base port<input data-s="p2.sim.base_port" type="number"></label>
+        <label class="fld">extra flags<input data-s="p2.sim.extra"></label>
+        <label class="fld">settle (s)<input data-s="p2.settle_secs" type="number"></label>
+        <label class="fld">clock samples<input data-s="p2.clock_samples" type="number"></label>
+        <label class="fld grow">results folder (this PC)<input data-s="p2.results_local" placeholder="repo/results"></label>
+      </div>
+      <div class="row end"><button class="btn go" id="exp-save">Save settings</button></div>
+      <div class="card-head sub"><h3>Before the night</h3></div>
+      <div class="row wrap">
+        <button class="btn info" data-action="p2_versions">Same build on all 6?</button>
+        <button class="btn info" data-action="p2_clockcheck">Clock offsets now</button>
+      </div>
+      <div class="card-head sub"><h3>Collect a run started elsewhere</h3></div>
+      <div class="row wrap"><label class="fld grow">run ID<input id="col-run" placeholder="e.g. baseline-r1"></label><button class="btn ghost" id="col-go">Collect from all 6 PCs</button></div>
+    </div>
+  </div>
+  <div class="card"><div class="card-head"><h2>Queue</h2><div class="run-phase" id="exp-phase"></div></div><div id="exp-queue" class="exp-queue"><div class="empty">Nothing queued yet.</div></div></div>
+</section>
+
+<!-- ===================================================== RESULTS -->
+<section class="view" id="v-results">
+  <div class="grid-results">
+    <div class="card rs-side">
+      <div class="card-head"><h2>Runs</h2><span class="muted" id="rs-count"></span></div>
+      <div class="row"><input id="rs-root" class="grow" placeholder="results folder"><button class="btn ghost xs" id="rs-refresh">Load</button></div>
+      <div id="rs-runs" class="rs-runs"><div class="empty">Press Load.</div></div>
+      <div class="row wrap"><button class="btn go" id="rs-analyze">Read selected</button><button class="btn ghost xs" id="rs-clear">clear</button></div>
+      <div class="hint">Tick a whole group to get its repeats' mean ± SD. Groups named <code>name-&lt;number&gt;</code> (hops-2, hops-3, scale-100…) also give a sweep figure.</div>
+    </div>
+    <div class="rs-main">
+      <div class="card hidden" id="rs-empty"></div>
+      <div id="rs-body" class="hidden">
+        <div class="card">
+          <div class="row wrap"><div id="rs-strip" class="rs-strip"></div></div>
+          <div id="rs-notes"></div>
+          <div class="row wrap"><input id="rs-title" class="grow" placeholder="report bundle title">
+            <button class="btn info" id="rs-tools-go">Run official tools</button>
+            <button class="btn go" id="rs-export">Export for report</button></div>
+          <div class="muted" id="rs-status"></div>
+        </div>
+        <div class="card"><div class="card-head"><h2>Every metric: mean ± SD over the selected runs</h2></div><div class="tablewrap"><table class="rs-table" id="rs-table"></table></div></div>
+        <div class="card-head"><h2>Figures</h2><label class="chk"><input type="checkbox" id="rs-show-empty"> show figures without data</label></div>
+        <div id="rs-figs" class="rs-figs"></div>
+        <div class="card"><div class="card-head"><h2>Official tools</h2></div><div id="rs-tools"></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <!-- ===================================================== DEMO SCRIPT -->
 <section class="view" id="v-script">
   <div class="script-head">
@@ -217,6 +340,13 @@
         <label class="fld">s/stage<input data-s="load.stage_secs" type="number"></label>
         <label class="fld">mute (s)<input data-s="demo.mute_secs" type="number"></label>
         <label class="fld">stress (s)<input data-s="demo.hog_secs" type="number"></label>
+      </div>
+      <div class="card-head sub"><h3>Phase 2: which client PC runs each named client</h3></div>
+      <div class="form-grid">
+        <label class="fld">hospital<input data-s="p2.peers.hospital" placeholder="A"></label>
+        <label class="fld">clinic<input data-s="p2.peers.clinic" placeholder="B"></label>
+        <label class="fld">fire-station<input data-s="p2.peers.fire-station" placeholder="C"></label>
+        <label class="fld">shelter<input data-s="p2.peers.shelter" placeholder="A"></label>
       </div>
       <div class="row end"><span class="muted" id="save-msg"></span><button class="btn go" id="save-settings">Save settings</button></div>
     </div>
@@ -285,5 +415,8 @@
 <div class="toasts" id="toasts"></div>
 <div class="tooltip" id="tip"></div>
 <script src="app.js"></script>
+<script src="charts.js"></script>
+<script src="p2.js"></script>
+<script src="results.js"></script>
 </body>
 </html>

@@ -47,6 +47,7 @@ function showView(v) {
   $$(".view").forEach(x => x.classList.toggle("active", x.id === "v-" + v));
   if (S.snap) render(S.snap);
   if (v === "run") renderRun(S.snap);
+  if (v === "results" && typeof resultsLoadRuns === "function" && !R.runs.length) resultsLoadRuns();
   window.dispatchEvent(new Event("resize"));
 }
 
@@ -847,6 +848,7 @@ function render(snap) {
   if (S.view === "setup") renderSetup(snap);
   if (S.view === "console") renderConsoles(snap);
   renderRun(snap);
+  if (typeof renderP2 === "function") renderP2(snap, S.view);   // p2.js: Peers (P2) and Experiments tabs
 }
 
 function onSnap(snap) {

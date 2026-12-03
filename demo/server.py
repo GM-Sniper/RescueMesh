@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RescueMesh demo control panel (Phase 1 demo). Run it on a PC that can SSH to all 6 lab PCs:
+"""RescueMesh demo control panel (Phase 1 and Phase 2 demo, and the results for the report). Run it on a PC that can SSH to all 6 lab PCs:
 
     python3 demo/server.py            then open http://localhost:8090
     python3 demo/server.py --port 9000 --bind 0.0.0.0
@@ -37,6 +37,7 @@ import traceback
 import uuid
 from collections import Counter, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -45,6 +46,9 @@ SETTINGS_PATH = os.path.join(HERE, "settings.json")
 COLLECT_DIR = os.path.join(HERE, "collected")
 with open(os.path.join(HERE, "agent.py"), encoding="utf-8") as _f:
     AGENT_SRC = _f.read()
+sys.path.insert(0, HERE)
+import phase2  # noqa: E402  (Phase 2: live data, named clients, experiments, collection)
+import results  # noqa: E402  (the Results tab: numbers and figures from collected runs)
 
 NODE_IDS = (1, 2, 3)
 CLIENT_NAMES = ("A", "B", "C")
@@ -67,6 +71,7 @@ DEFAULT_SETTINGS = {
     "load": {"mode": "fixed", "rate": 35, "clients": 8, "requests": 500000, "resolve_after_ms": 1000,
              "stages": "2,4,8,16,32", "stage_secs": 30},
     "demo": {"mute_secs": 12, "hog_secs": 300, "slow_iterations": 900000},
+    "p2": copy.deepcopy(phase2.P2_DEFAULTS),
 }
 
 # Fallback if config/nodes.lab.toml is not next to this folder (same content as the repo's file).
@@ -371,6 +376,7 @@ class Hub:
         self.agents = {}
         self.demo = None  # the Demo Run tab's progress (DemoRun below); None until a run starts
         self.demo_cancel = threading.Event()
+        self.p2 = phase2.P2State()
         self.reset_stats(log=False)
         self.reset_machine_state()
 
@@ -399,6 +405,8 @@ class Hub:
             self.fevents = []
             self.ftimeline = []
             self.last_election = None
+            if getattr(self, "p2", None):
+                self.p2.reset()
             if log:
                 self.event("info", "Counters reset")
 
@@ -496,8 +504,12 @@ class Hub:
                 st["proc"] = msg["proc"]
             if st["role"] == "client":
                 self._ingest_client(key, st, msg)
+                self.p2.ingest_client(key, msg)
+                for line in msg.get("sim_out") or []:
+                    st["log"].append("[simulator] " + line)
             else:
                 self._ingest_node(key, st, msg)
+                self.p2.ingest_node(st, msg)
 
     def _cbucket(self, sec):
         b = self.cs.get(sec)
@@ -873,6 +885,7 @@ class Hub:
                 "run_id": self.settings["cluster"]["run_id"],
                 "demo": copy.deepcopy(self.demo),
                 "demo_tests": DEMO_TESTS,
+                "p2": self.p2.snapshot(self.machines, edge),
             }
 
     def _action_view(self, a):
@@ -1125,7 +1138,7 @@ PYEOF
 }
 
 
-class Actions:
+class Actions(phase2.Phase2Actions):
     def __init__(self, hub):
         self.hub = hub
 
@@ -1674,6 +1687,7 @@ TITLES = {
     "dup_test": "Duplicate request test", "state_check": "Replicated state check", "repair_storage": "Repair storage", "reset_stats": "Reset counters",
     "collect": "Collect logs", "demo_run": "Demo run", "demo_stop": "Stop the demo run",
 }
+TITLES.update(phase2.TITLES2)
 
 
 # ======================================================================== demo run
@@ -2185,6 +2199,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(HUB.settings)
         if path == "/api/snapshot":
             return self.send_json(HUB.snapshot())
+        if path == "/api/results/runs":
+            root = (parse_qs(urlparse(self.path).query).get("root") or [""])[0].strip()
+            root = os.path.abspath(os.path.expanduser(root)) if root else phase2.results_root(HUB.settings)
+            return self.send_json({"root": root, "runs": results.find_runs(root)})
         if path == "/api/config":
             body = build_config(HUB.settings).encode("utf-8")
             self.send_response(200)
@@ -2239,12 +2257,47 @@ class Handler(BaseHTTPRequestHandler):
                 if t:
                     t.close()
                 return self.send_json({"ok": True})
+            if path.startswith("/api/results/"):
+                return self.results_post(path, data)
             if path == "/api/action":
                 aid = ACTIONS.start(data["name"], data.get("params") or {})
                 return self.send_json({"ok": True, "id": aid})
             self.send_error(404)
         except Exception as e:  # noqa: BLE001
             self.send_json({"ok": False, "error": str(e)}, 400)
+
+    def results_post(self, path, data):
+        root = os.path.abspath(os.path.expanduser(data.get("root") or phase2.results_root(HUB.settings)))
+        names = [n for n in data.get("runs") or [] if re.match(r"^[A-Za-z0-9_.\-]+$", n)]
+        paths = [os.path.join(root, n) for n in names if os.path.isdir(os.path.join(root, n))]
+        if not paths:
+            return self.send_json({"ok": False, "error": "no such run folders in " + root}, 400)
+        if path == "/api/results/analyze":
+            t = time.time()
+            analyses = [results.analyze(p) for p in paths]
+            groups = {}
+            for a in analyses:
+                groups.setdefault(a["group"], []).append(a["run"])
+            by = {a["run"]: a for a in analyses}
+            return self.send_json({"ok": True, "analyses": analyses, "summary": results.summarize(analyses),
+                                   "by_group": {g: results.summarize([by[r] for r in rs]) for g, rs in groups.items()},
+                                   "sweeps": results.sweeps(groups, by), "secs": round(time.time() - t, 1)})
+        if path == "/api/results/tools":
+            return self.send_json({"ok": True, "tools": results.run_tools(REPO, paths, python=sys.executable)})
+        if path == "/api/results/export":
+            analyses = [results.analyze(p) for p in paths]
+            groups = {}
+            for a in analyses:
+                groups.setdefault(a["group"], []).append(a["run"])
+            title = (data.get("title") or "Results").strip()[:120]
+            slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", title).strip("-")[:60] or "results"
+            out = os.path.join(root, "reports", "%s-%s" % (slug, time.strftime("%Y%m%d-%H%M%S")))
+            by = {a["run"]: a for a in analyses}
+            results.write_report(out, title, results.summarize(analyses), analyses, data.get("tools") or [],
+                                 data.get("figures") or [], results.sweeps(groups, by),
+                                 by_group={g: results.summarize([by[r] for r in rs]) for g, rs in groups.items()})
+            return self.send_json({"ok": True, "path": out})
+        return self.send_json({"ok": False, "error": "unknown results call"}, 404)
 
     def term_stream(self):
         from urllib.parse import urlparse, parse_qs
@@ -2308,6 +2361,7 @@ def main():
     args = ap.parse_args()
     if not shutil.which("ssh"):
         print("WARNING: no `ssh` command found on this PC; the panel cannot reach the lab PCs.")
+    phase2.bind(fill=fill, run_remote=run_remote, ssh_base=ssh_base, remote_path=remote_path, now_ms=now_ms, REPO=REPO)
     HUB = Hub()
     ACTIONS = Actions(HUB)
     HUB.start_agents()

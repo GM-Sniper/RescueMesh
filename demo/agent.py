@@ -10,6 +10,9 @@ sees on this PC:
     node PC:   logs/elections-nodeN.csv, requests-nodeN.csv, faults-nodeN.csv,
                node_metrics-nodeN.csv and the node's text log;
     client PC: the newest results/demo-<X>/*.csv of loadgen and its .out file.
+  Phase 2: on a node PC the directory digest and calls (P4's logs); on a client PC the newest
+  results/<run>/logs/ folder (simulator and named clients): peer calls, needs, dissemination,
+  offline verdicts and client faults, sent as counts.
 
 Files that already exist when the agent starts are read from their END (no replay of an old
 run); a file that appears later, or is replaced, is read from its start.
@@ -131,6 +134,8 @@ def proc_status():
     weed = {}
     weed_rss = 0.0
     hogs = 0
+    sims = 0
+    peers = []
     for pid, parts in processes():
         # The program is argv[0], or argv[1] when started through an interpreter (sh, bash).
         i = 1 if len(parts) > 1 and os.path.basename(parts[0]) in ("sh", "bash", "dash") else 0
@@ -141,6 +146,10 @@ def proc_status():
             node = pid
         elif exe == "loadgen":
             loadgen = pid
+        elif exe == "simulator":
+            sims += 1
+        elif exe == "peer" and "--me" in args:
+            peers.append(os.path.basename(args[args.index("--me") + 1]).replace(".toml", "") if args.index("--me") + 1 < len(args) else "?")
         elif exe == "weed" and args:
             if args[0] in ("master", "volume", "filer", "s3"):
                 weed[args[0]] = True
@@ -156,6 +165,8 @@ def proc_status():
         "weed": {r: bool(weed.get(r)) for r in ("master", "volume", "filer", "s3")},
         "weed_rss": round(weed_rss, 1),
         "hogs": hogs,
+        "simulator": sims,
+        "peers": peers,
     }
 
 
@@ -235,6 +246,29 @@ def node_reader(node_id):
                     pass
         msg["metrics"] = state["metrics"]
         msg["log"] = [ANSI.sub("", l)[:400] for l in lg.read()][-60:]
+        p2(msg)
+
+    # Phase 2 (P4's directory logs): the newest digest (every 5 s) and the directory calls.
+    dg = Tail(base + "directory-digest-node%d.csv" % node_id)
+    dc = Tail(base + "directory-node%d.csv" % node_id)
+    dstate = {"digest": None}
+
+    def p2(msg):
+        for line in dg.read():
+            p = line.split(",")
+            if len(p) >= 7:
+                try:
+                    dstate["digest"] = {"digest": p[2], "entries": int(p[3] or 0), "tombstones": int(p[4] or 0),
+                                        "ready": p[5] == "true", "wall": int(p[6]) // 1000}
+                except ValueError:
+                    pass
+        calls = {}
+        for line in dc.read():
+            p = line.split(",")
+            if len(p) >= 9:
+                k = p[2] + ":" + p[6]  # call:outcome
+                calls[k] = calls.get(k, 0) + 1
+        msg["dir"] = {"digest": dstate["digest"], "calls": calls}
 
     return tick
 
@@ -275,6 +309,90 @@ def client_reader(name):
         msg["rows"] = rows[-30000:]
         msg["run_file"] = os.path.basename(path) if path else None
         msg["out"] = [l[:400] for l in out.read()][-40:]
+        p2(msg)
+
+    # Phase 2: the newest run folder's logs (the simulator writes results/<run>/logs/, and the
+    # panel starts the named peers with the same --log-dir). Counted here, sent as totals.
+    p2s = {"dir": None, "tails": {}, "started": True, "sim_out": None}
+
+    def p2_dir():
+        best, best_t = None, 0
+        try:
+            runs = os.listdir("results")
+        except OSError:
+            return None
+        for r in runs:
+            d = os.path.join("results", r, "logs")
+            try:
+                for f in os.listdir(d):
+                    if f.endswith(".csv"):
+                        t = os.path.getmtime(os.path.join(d, f))
+                        if t > best_t:
+                            best, best_t = d, t
+            except OSError:
+                continue
+        return best
+
+    def p2(msg):
+        d = p2_dir()
+        if d != p2s["dir"]:
+            p2s["dir"], p2s["tails"] = d, {}
+            p2s["sim_out"] = Tail(os.path.join(os.path.dirname(d), "simulator.out"), from_end=p2s["started"]) if d else None
+        first = p2s["started"]
+        p2s["started"] = False
+        if not d:
+            msg["p2"] = None
+            return
+        try:
+            names = sorted(f for f in os.listdir(d) if f.endswith(".csv"))
+        except OSError:
+            names = []
+        c = {"run": os.path.basename(os.path.dirname(d)), "ans": 0, "silent": 0, "lat": [], "cloud": {}, "qlat": [],
+             "needs": {}, "acq": [], "new": 0, "dup": 0, "orig": 0, "off": {}, "cf": {}, "ev": []}
+        for f in names:
+            path = os.path.join(d, f)
+            t = p2s["tails"].get(path)
+            if t is None:
+                t = p2s["tails"][path] = Tail(path, from_end=first)
+            kind = f.split("-")[0]
+            for line in t.read(2000000):
+                p = line.split(",")
+                try:
+                    if f.startswith("peer") and len(p) >= 11:       # peer-calls / peer-<client>
+                        if p[2] == "out":
+                            if p[7] in ("SILENT", "DISCONNECTED") or p[7].startswith("ERR"):
+                                c["silent"] += 1
+                            else:
+                                c["ans"] += 1
+                                if len(c["lat"]) < 300:
+                                    c["lat"].append(int(p[9] or 0) // 100 / 10.0)
+                        elif p[2] == "cloud":
+                            c["cloud"][p[3]] = c["cloud"].get(p[3], 0) + 1
+                            if p[3] == "Query" and p[7] == "OK" and len(c["qlat"]) < 300:
+                                c["qlat"].append(int(p[9] or 0) // 100 / 10.0)
+                    elif kind == "sim" and len(p) >= 12:
+                        c["needs"][p[5]] = c["needs"].get(p[5], 0) + 1
+                        if p[5] == "granted" and len(c["acq"]) < 300:
+                            c["acq"].append(int(p[10] or 0) // 100 / 10.0)
+                    elif kind == "dissemination" and len(p) >= 11:
+                        if p[2] == "originate":
+                            c["orig"] += 1
+                        elif p[8] == "new":
+                            c["new"] += 1
+                        elif p[8] == "duplicate":
+                            c["dup"] += 1
+                    elif kind == "offline" and len(p) >= 9:
+                        k = p[6] if p[2] == "decided" else p[2]
+                        c["off"][k] = c["off"].get(k, 0) + 1
+                        if p[2] == "decided" and p[6] == "IN_RECONCILIATION" and len(c["ev"]) < 20:
+                            c["ev"].append("client %s: offline %s on lease %s -> IN_RECONCILIATION (%s)" % (p[1], p[5], p[3], p[7].split(";")[0]))
+                    elif kind == "client" and len(p) >= 5:            # client-faults
+                        c["cf"][p[2]] = c["cf"].get(p[2], 0) + 1
+                except ValueError:
+                    continue
+        msg["p2"] = c
+        if p2s["sim_out"]:
+            msg["sim_out"] = [l[:400] for l in p2s["sim_out"].read()][-30:]
 
     return tick
 
