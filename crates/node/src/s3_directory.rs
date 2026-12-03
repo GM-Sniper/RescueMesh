@@ -498,6 +498,17 @@ impl DirectoryStore for S3DirectoryStore {
 
 /// P4 (D-17): the backup side of the memory-first directory (`memory_first.rs`).
 impl S3DirectoryStore {
+    /// A note that was left and acked before its first write reached the storage: write it
+    /// already acked (create-if-absent), or ack the copy that is there. Either way the storage
+    /// ends with an acked record for this note_id, so a reload treats a late retry as a duplicate.
+    pub async fn add_note_acked(&self, note: pb::Note) -> Result<(), DirectoryError> {
+        let rec = NoteRecord::from_pb(&note, true);
+        match self.s3.put(&note_key(note.to, &note.note_id), &rec, Cond::IfAbsent).await.map_err(down)? {
+            Put::Done(_) => Ok(()),
+            Put::Lost => self.ack_note(note.to, &note.note_id).await,
+        }
+    }
+
     /// Writes `reg` only if the stored copy is older by (epoch, suspect flag), or absent:
     /// the backup only moves forward. A lost swap reads again (a few times).
     pub async fn put_if_newer(&self, reg: pb::Registration, now_ms: u64) -> Result<(), DirectoryError> {

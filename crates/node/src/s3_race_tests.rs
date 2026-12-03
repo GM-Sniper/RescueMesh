@@ -496,6 +496,18 @@ mod live {
         format!("d13-live-{tag}-{ms}")
     }
 
+    /// Waits until the test's bucket takes a write (see `S3Store::warm_up_live`).
+    async fn warm(bucket: &str) {
+        let cfg = SharedStateConfig {
+            backend: StateBackend::S3,
+            endpoint: endpoint(),
+            bucket: bucket.into(),
+            request_timeout_ms: 2_500,
+            ..SharedStateConfig::default()
+        };
+        S3Store::warm_up_live(&cfg).await;
+    }
+
     /// One client for every store of a test, so the runs reuse connections.
     fn client() -> reqwest::Client {
         reqwest::Client::builder()
@@ -557,6 +569,7 @@ mod live {
     #[ignore]
     async fn live_retry_and_lookup_return_the_stored_plan_as_before() {
         let (http, b) = (client(), bucket("retry"));
+        warm(&b).await;
         let (s1, s2) = (store(&http, &b, 10_000, 1..=3).await, store(&http, &b, 10_000, 1..=3).await);
         let p = plan(1, &[1, 2]);
         assert_eq!(s1.commit("r1", incident(1), p.clone()).await, CommitOutcome::Committed);
@@ -577,6 +590,7 @@ mod live {
     #[ignore]
     async fn live_racing_requests_with_instant_lease_expiry_never_double_book_1000_runs() {
         let (http, b) = (client(), bucket("chaos"));
+        warm(&b).await;
         let mut last = None;
         let mut bad = Vec::new();
         // A request that timed out (2.5 s) is `StateUnavailable`, the designed answer when the
