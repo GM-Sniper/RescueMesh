@@ -73,6 +73,11 @@ pub struct NodeState {
     // P4 peer-sync hook (D-08): this node's copy of committed records, read by the rejoin
     // rule (peer_sync::rejoin_condition). Empty on the memory backend.
     pub peer_sync: std::sync::OnceLock<Arc<crate::peer_sync::PeerSync>>,
+    // NOTE(P4 -> P1): #97, the free client offers for the planner
+    // (`planner_offers.offers_for_planning(now_ms)`). Set in main.rs once the directory and the
+    // assignment store exist; empty in tests. Read by the submit path (#100).
+    #[allow(dead_code)] // until #100 reads it
+    pub planner_offers: std::sync::OnceLock<Arc<crate::planner_offers::PlannerOffers>>,
     /// P1 (#72): incidents were still waiting in the pending queue at this node's last
     /// dispatcher round. While true, a new Submit joins the queue instead of taking a resource
     /// that has just come free, so the oldest waiting incident gets it (see service.rs).
@@ -113,6 +118,7 @@ impl NodeState {
             request_log: None,
             faults: Default::default(),
             peer_sync: Default::default(), // P4 peer-sync hook (D-08)
+            planner_offers: Default::default(), // P4 (#97)
             queue_waiting: AtomicBool::new(false),
             queue_first_seen: Mutex::new(HashMap::new()),
         }
