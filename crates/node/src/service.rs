@@ -61,6 +61,11 @@ impl Node for NodeService {
         let reply = HeartbeatReply {
             node_id: self.state.id,
             seq: hb.seq,
+            // N8: this node's wall clock, so `clockcheck` can measure the offset between machines.
+            node_time_us: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_micros() as u64)
+                .unwrap_or(0),
         };
         self.gate().await?; // muted meanwhile: the reply never leaves
         Ok(Response::new(reply))

@@ -106,8 +106,25 @@ pub enum Acquired {
 
 /// Finds and ranks the candidates for `need`, then tries them (see the module comment).
 pub async fn acquire(presence: &Arc<Presence>, caller: &PeerCaller, need: &Need) -> Acquired {
+    acquire_preferred(presence, caller, need, None).await
+}
+
+/// `acquire`, but the `preferred` (owner, resource_id), the one the cloud's plan recommends, is
+/// asked first. On refusal or silence the other offers follow in the usual order. A preferred
+/// offer the directory no longer lists (or this client's own) is ignored.
+pub async fn acquire_preferred(
+    presence: &Arc<Presence>,
+    caller: &PeerCaller,
+    need: &Need,
+    preferred: Option<(ClientId, u64)>,
+) -> Acquired {
     match find_candidates(presence, need).await {
-        Ok(candidates) => try_candidates(presence, caller, need, &candidates).await,
+        Ok(mut candidates) => {
+            if let Some((owner, resource_id)) = preferred {
+                prefer(&mut candidates, owner, resource_id);
+            }
+            try_candidates(presence, caller, need, &candidates).await
+        }
         Err(PresenceError::Disconnected) => Acquired::Offline { tried: Vec::new() },
         Err(e) => Acquired::NoDirectory(e.to_string()),
     }
@@ -146,6 +163,13 @@ pub async fn find_candidates(presence: &Presence, need: &Need) -> Result<Vec<Can
 /// Available first, then not suspected, then nearest, then client_id and resource_id.
 pub fn rank(candidates: &mut [Candidate]) {
     candidates.sort_by_key(|c| (!c.offer.available, c.suspect, c.distance, c.owner, c.offer.resource_id));
+}
+
+/// Moves the offer `resource_id` of `owner` to the front; the others keep their order.
+fn prefer(candidates: &mut [Candidate], owner: ClientId, resource_id: u64) {
+    if let Some(i) = candidates.iter().position(|c| c.owner == owner && c.offer.resource_id == resource_id) {
+        candidates[..=i].rotate_right(1);
+    }
 }
 
 /// Asks the candidates one at a time, in the given order, until one grants.
@@ -220,7 +244,7 @@ fn now_ms() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::net::SocketAddr;
     use std::time::Duration;
 
@@ -233,7 +257,7 @@ mod tests {
 
     /// How a test owner answers RequestResource.
     #[derive(Clone, Copy)]
-    enum Reply {
+    pub(crate) enum Reply {
         Grant,
         Busy,
         Unknown,
@@ -269,7 +293,7 @@ mod tests {
     }
 
     /// A peer on localhost with a short contact timeout.
-    async fn peer(id: ClientId, reply: Reply) -> Arc<PeerNode> {
+    pub(crate) async fn peer(id: ClientId, reply: Reply) -> Arc<PeerNode> {
         let listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let mut cfg = PeerConfig::new(id, listen);
         cfg.contact_timeout = Duration::from_millis(200);
@@ -278,7 +302,7 @@ mod tests {
             .unwrap()
     }
 
-    fn offer(owner: ClientId, resource_id: u64, t: pb::ResourceType, available: bool, x: u32, y: u32) -> pb::Offer {
+    pub(crate) fn offer(owner: ClientId, resource_id: u64, t: pb::ResourceType, available: bool, x: u32, y: u32) -> pb::Offer {
         pb::Offer {
             resource_id,
             owner,
@@ -290,7 +314,7 @@ mod tests {
         }
     }
 
-    fn registration(owner: ClientId, endpoint: &str, offers: Vec<pb::Offer>, suspect: bool) -> pb::Registration {
+    pub(crate) fn registration(owner: ClientId, endpoint: &str, offers: Vec<pb::Offer>, suspect: bool) -> pb::Registration {
         pb::Registration {
             client_id: owner,
             endpoint: endpoint.into(),
@@ -315,7 +339,7 @@ mod tests {
 
     /// A fake directory listing `regs`, a Presence over it, and the requester's peer side,
     /// sharing one fault switch (a disconnect cuts both, as in a real client).
-    async fn requester(regs: Vec<pb::Registration>) -> (Arc<Presence>, Arc<PeerNode>, Arc<FakeState>) {
+    pub(crate) async fn requester(regs: Vec<pb::Registration>) -> (Arc<Presence>, Arc<PeerNode>, Arc<FakeState>) {
         let me = peer(ME, Reply::Unknown).await;
         let dir = Arc::new(FakeState::new(Mode::Ok).registrations(regs));
         let presence = start_with(&[dir.clone()], Arc::new(StandInNoteHandler), me.faults().clone()).await;
@@ -346,6 +370,30 @@ mod tests {
         rank(&mut list);
         let order: Vec<ClientId> = list.iter().map(|c| c.owner).collect();
         assert_eq!(order, vec![10_002, 10_003, 10_004, 10_005, 10_006]);
+    }
+
+    #[tokio::test]
+    async fn the_preferred_offer_is_asked_first_and_the_usual_order_follows_if_it_refuses() {
+        let near = peer(10_002, Reply::Grant).await;
+        let far = peer(10_003, Reply::Grant).await;
+        let busy = peer(10_004, Reply::Busy).await;
+        let amb = pb::ResourceType::Ambulance;
+        let (presence, me, _) = requester(vec![
+            registration(10_002, near.endpoint(), vec![offer(10_002, 21, amb, true, 2, 2)], false),
+            registration(10_003, far.endpoint(), vec![offer(10_003, 31, amb, true, 4, 4)], false),
+            registration(10_004, busy.endpoint(), vec![offer(10_004, 41, amb, true, 4, 4)], false),
+        ])
+        .await;
+        let asked = |a: Acquired| match a {
+            Acquired::Granted { tried, .. } => tried.iter().map(|t| t.owner).collect::<Vec<_>>(),
+            other => panic!("expected a grant, got {other:?}"),
+        };
+        let first = acquire_preferred(&presence, me.caller(), &need(), Some((10_003, 31))).await;
+        assert_eq!(asked(first), vec![10_003], "recommended, although farther");
+        let fallback = acquire_preferred(&presence, me.caller(), &need(), Some((10_004, 41))).await;
+        assert_eq!(asked(fallback), vec![10_004, 10_002], "busy: then the nearest");
+        let gone = acquire_preferred(&presence, me.caller(), &need(), Some((10_009, 91))).await;
+        assert_eq!(asked(gone), vec![10_002], "not listed: the usual order");
     }
 
     #[tokio::test]

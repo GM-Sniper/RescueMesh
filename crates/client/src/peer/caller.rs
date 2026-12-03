@@ -85,6 +85,11 @@ pub struct PeerCaller {
 }
 
 impl PeerCaller {
+    /// This client is cut off (the fault switch): nothing can be sent.
+    pub fn is_disconnected(&self) -> bool {
+        self.faults.is_disconnected()
+    }
+
     pub fn new(me: u32, timeout: Duration, faults: Arc<FaultSwitch>, log: Arc<PeerLog>) -> Self {
         PeerCaller {
             me,

@@ -42,6 +42,15 @@ queue_max = 10
 service_cap_ms = 100.0
 service_ewma_alpha = 0.2
 
+# Planner workload (P2's knob; P6 chose the lab values, #102). Each plan also scores a generated
+# 10 incidents x 20 resources this many times, so planning is real CPU work: about 2 ms per plan
+# (laptop, Dec 3), against 0.003 ms with 1 pass. Numbers and the reason: DESIGN_LOG.md,
+# "P6: Planner load in the lab". The loaded-node test starts node 2 with
+# --planner-iterations 30000 (10 times this). Same values on all 3 nodes.
+[planner]
+workload_incidents = 10
+workload_resources = 20
+iterations = 3000
 
 # Automatic fault injection (P5, Step B). Optional; off unless enabled = true.
 # Use the same values on all 3 nodes. Design: docs/p5-auto-injector-design.md
@@ -54,7 +63,9 @@ min_gap_ms = 10000     # wait between faults, counted from when all nodes are al
 max_gap_ms = 30000
 
 [shared_state]          # P5, Step C. See DESIGN_LOG.md, "P5: Shared-state backend"
-backend = "memory"      # "memory" = each node keeps its own copy (nothing shared); "s3" = SeaweedFS
+backend = "s3"          # the lab runs on SeaweedFS: every node shares one state
+# Fallback ONLY if SeaweedFS will not start: backend = "memory" (each node keeps its own copy,
+# nothing shared, results not comparable). See docs/lab-bringup.md, "Fallback".
 endpoint = "http://127.0.0.1:8333"  # this machine's own S3 gateway (one per machine)
 bucket = "rescuemesh"   # reset between runs = DELETE this bucket, never a new name per run
 lease_ms = 10000        # a resource claim frees itself after this if its request never commits

@@ -137,6 +137,8 @@ pub fn resource_from_pb(value: pb::Resource) -> Result<Resource, String> {
         available: value.available,
         location: zone_from_pb(location)?,
         lease_expiry: value.lease_expiry_ms,
+        owner: value.owner, // NOTE(P4 -> P1/P3): #97, 0 = cloud resource
+        lease_duration_ms: value.lease_duration_ms,
     })
 }
 
@@ -148,8 +150,8 @@ pub fn resource_to_pb(value: &Resource) -> pb::Resource {
         available: value.available,
         location: Some(zone_to_pb(value.location)),
         lease_expiry_ms: value.lease_expiry,
-        owner: 0,             // proto v4: the domain type has no owner yet (0 = no owner)
-        lease_duration_ms: 0, // proto v4: not in the domain type yet (0 = not set)
+        owner: value.owner,   // NOTE(P4 -> P1/P3): #97, 0 = no owner (a Phase 1 cloud resource)
+        lease_duration_ms: value.lease_duration_ms,
     }
 }
 
@@ -168,6 +170,7 @@ pub fn assignment_to_pb(value: &Assignment) -> pb::Assignment {
         score: value.score,
         created_at_ms: 0, // proto v4: not in the domain type yet (0 = not set)
         expires_at_ms: 0, // proto v4: not in the domain type yet (0 = not set)
+        owner: 0, // the domain Assignment has no owner yet (#98 fills it)
     }
 }
 

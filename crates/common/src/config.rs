@@ -760,6 +760,27 @@ quantity = 1
     }
 
     #[test]
+    fn shipped_lab_file_uses_the_shared_storage() {
+        // The lab file must say s3 itself: a node started without a manual edit must not run
+        // on a private memory store (memory is only the documented fallback).
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/nodes.lab.toml");
+        let mut text = std::fs::read_to_string(path).unwrap();
+        for ip in ["10.0.0.1", "10.0.0.2", "10.0.0.3"] {
+            text = text.replacen("\"REPLACE-ME:", &format!("\"{ip}:"), 1);
+        }
+        let cfg = ClusterConfig::parse(&text).unwrap();
+        assert_eq!(cfg.nodes.len(), 3);
+        assert_eq!(cfg.shared_state.backend, StateBackend::S3);
+        // The gateway is set in the file itself, on its own line (not swallowed by a comment,
+        // which would silently fall back to the built-in default).
+        assert!(
+            text.lines().any(|l| l.trim_start().starts_with("endpoint = \"http://")),
+            "the lab file must set shared_state.endpoint on its own line"
+        );
+        assert_eq!(cfg.shared_state.endpoint, "http://127.0.0.1:8333");
+    }
+
+    #[test]
     fn rejects_mistakes() {
         let dup = THREE_NODES.replace("id = 3", "id = 2");
         assert!(ClusterConfig::parse(&dup).is_err());

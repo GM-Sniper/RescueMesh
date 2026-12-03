@@ -251,6 +251,8 @@ mod tests {
             available: true,
             location: Zone::new(0, 0),
             lease_expiry: 0,
+            owner: 0, // NOTE(P4 -> P1/P3): #97 added Resource.owner (0 = cloud); #98 may replace it
+            lease_duration_ms: 0,
         }
     }
 

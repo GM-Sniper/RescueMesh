@@ -303,6 +303,9 @@ said it). It is a record, not a decision: the cloud never judges expiry from the
   replies only, at least 2 of the 3 (otherwise retry, and serve no request until this succeeds), and
   merge them by `lease_id` (highest version wins). Then keep the leases that are still ACTIVE. It carries every state, so a release
   that one node missed is not undone by that node's older copy.
+- **`units` (field 11) is how many units the lease lends; send it on every update and restore it
+  on recovery.** 0 or missing means 1: an update without it, and a stored record from before it,
+  are kept and served as 1. It never decides which version wins.
 - **`AuditAssignments` returns the latest version the node holds of every `lease_id`, whatever its
   state**, RELEASED, EXPIRED and REVOKED included: of one owner with `owner` set, of everyone with
   0. `ActiveAssignments(owner)` is the ACTIVE subset of one node's copy: do not recover from it.

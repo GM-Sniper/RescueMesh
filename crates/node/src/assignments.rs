@@ -35,7 +35,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::pb;
 use futures_util::stream::{self, StreamExt};
@@ -118,6 +118,18 @@ struct AssignmentRecord {
     state: i32,
     created_at_ms: u64,
     expires_at_ms: u64,
+    /// How many units the lease lends. A copy written before `units` existed reads as 1.
+    #[serde(default = "one_unit")]
+    units: u32,
+}
+
+fn one_unit() -> u32 {
+    1
+}
+
+/// `units` as stored and served: 0 (an older sender, or unset) means 1.
+fn units_or_one(units: u32) -> u32 {
+    units.max(1)
 }
 
 impl AssignmentRecord {
@@ -133,6 +145,7 @@ impl AssignmentRecord {
             state: u.state,
             created_at_ms: u.created_at_ms,
             expires_at_ms: u.expires_at_ms,
+            units: units_or_one(u.units),
         }
     }
     fn to_pb(&self) -> pb::AssignmentUpdate {
@@ -147,12 +160,31 @@ impl AssignmentRecord {
             state: self.state,
             created_at_ms: self.created_at_ms,
             expires_at_ms: self.expires_at_ms,
+            units: units_or_one(self.units),
         }
+    }
+}
+
+/// For the planner's view only: an ACTIVE record stops counting this long after its lease must
+/// have ended, so a lost release does not hide a resource for good.
+const LEASE_GRACE: Duration = Duration::from_secs(5);
+/// The longest a record is counted; also used when its times say nothing.
+const MAX_LEASE_COUNTED: Duration = Duration::from_secs(600);
+
+/// How long after this node received `u` it still counts as lent: the lease's own length (the
+/// difference of two times on the OWNER's clock, so clock skew does not matter) plus the grace.
+/// After a renewal this over-estimates, which is the safe direction.
+fn counted_for(u: &pb::AssignmentUpdate) -> Duration {
+    match u.expires_at_ms.checked_sub(u.created_at_ms) {
+        Some(ms) if ms > 0 => Duration::from_millis(ms).min(MAX_LEASE_COUNTED) + LEASE_GRACE,
+        _ => MAX_LEASE_COUNTED,
     }
 }
 
 pub struct AssignmentStore {
     map: Mutex<HashMap<String, pb::AssignmentUpdate>>,
+    /// lease_id -> when THIS node took the version in `map` (not stored: a reload restarts it).
+    received: Mutex<HashMap<String, Instant>>,
     s3: Option<Arc<S3Store>>,
     queue: Mutex<HashMap<String, pb::AssignmentUpdate>>,
     wake: Notify,
@@ -166,6 +198,7 @@ impl AssignmentStore {
     pub fn new(s3: Option<Arc<S3Store>>) -> Self {
         AssignmentStore {
             map: Mutex::new(HashMap::new()),
+            received: Mutex::new(HashMap::new()),
             s3,
             queue: Mutex::new(HashMap::new()),
             wake: Notify::new(),
@@ -179,12 +212,15 @@ impl AssignmentStore {
 
     /// Keeps `u` if its version is higher than the one held. Returns (taken, version now held).
     /// Taken before the backup is loaded too: the load keeps the higher version of the two.
-    pub fn record(&self, u: pb::AssignmentUpdate) -> (bool, u64) {
+    /// `units` 0 (an older sender) is kept as 1.
+    pub fn record(&self, mut u: pb::AssignmentUpdate) -> (bool, u64) {
+        u.units = units_or_one(u.units);
         let mut m = self.map.lock().unwrap();
         match m.get(&u.lease_id) {
             Some(cur) if cur.version >= u.version => return (false, cur.version), // same version = a retry
             _ => {
                 m.insert(u.lease_id.clone(), u.clone());
+                self.received.lock().unwrap().insert(u.lease_id.clone(), Instant::now());
             }
         }
         let v = u.version;
@@ -207,6 +243,34 @@ impl AssignmentStore {
             .cloned()
             .collect();
         out.sort_by(|a, b| a.lease_id.cmp(&b.lease_id));
+        out
+    }
+
+    /// The storage copy has been read in full (`load_backup` succeeded).
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.load(Ordering::Acquire)
+    }
+
+    /// #97 (planner offers): units held by ACTIVE leases, per (owner, resource_id), summed over
+    /// every owner in one pass. The owner's `expires_at_ms` is another machine's clock and is
+    /// never compared with ours; a record whose lease must have ended by now (`counted_for`,
+    /// from this node's receipt) is not counted, so a lost release cannot hide a resource for
+    /// good. The owner's lease still decides every request. Units 0 count as 1.
+    pub fn active_units(&self) -> HashMap<(u32, u64), u32> {
+        self.active_units_at(Instant::now())
+    }
+
+    fn active_units_at(&self, now: Instant) -> HashMap<(u32, u64), u32> {
+        let mut out: HashMap<(u32, u64), u32> = HashMap::new();
+        let map = self.map.lock().unwrap();
+        let received = self.received.lock().unwrap();
+        for u in map.values() {
+            let live = received.get(&u.lease_id).is_none_or(|at| now.saturating_duration_since(*at) < counted_for(u));
+            if live && u.state == pb::LeaseState::Active as i32 {
+                let n = out.entry((u.owner, u.resource_id)).or_default();
+                *n = n.saturating_add(units_or_one(u.units));
+            }
+        }
         out
     }
 
@@ -263,6 +327,7 @@ impl AssignmentStore {
                     Stored::Good(u) => {
                         loaded += 1;
                         if m.get(&u.lease_id).is_none_or(|cur| cur.version < u.version) {
+                            self.received.lock().unwrap().insert(u.lease_id.clone(), Instant::now());
                             m.insert(u.lease_id.clone(), u);
                         }
                     }

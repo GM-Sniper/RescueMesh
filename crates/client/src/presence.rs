@@ -314,7 +314,15 @@ pub struct Presence {
     heartbeat_seq: AtomicU64,
     /// Set by `deregister` (a clean exit): no more heartbeats until the next Register.
     departed: AtomicBool,
+    /// Other clients' endpoints from Query replies, kept for `ENDPOINT_TTL`, so contacting a
+    /// peer again does not ask the cloud (and still works when the cloud cannot be reached).
+    endpoints: Mutex<HashMap<ClientId, (String, Instant)>>,
+    cache_hits: AtomicU64,
+    cache_misses: AtomicU64,
 }
+
+/// How long a cached endpoint is used: one registration lease.
+const ENDPOINT_TTL: Duration = Duration::from_secs(30);
 
 /// What one heartbeat round got from the nodes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -358,6 +366,9 @@ impl Presence {
             log: OnceLock::new(),
             heartbeat_seq: AtomicU64::new(0),
             departed: AtomicBool::new(false),
+            endpoints: Mutex::new(HashMap::new()),
+            cache_hits: AtomicU64::new(0),
+            cache_misses: AtomicU64::new(0),
         }))
     }
 
@@ -505,6 +516,7 @@ impl Presence {
             let Ok((id, answer)) = joined else { continue }; // a call task panicked
             match answer {
                 Answer::Ok(reply) => {
+                    self.remember_endpoints(&reply.registrations);
                     // Returning drops `calls`, which cancels the slower ones.
                     return Ok(Found { registrations: reply.registrations, answered_by: id, took: started.elapsed() });
                 }
@@ -529,6 +541,7 @@ impl Presence {
     /// registered again since (a restart), the node ignores this report, so a fresh entry is
     /// not flagged. 0 = whatever entry is current.
     pub fn report_suspect(self: &Arc<Self>, target: ClientId, epoch: u64) {
+        self.forget_endpoint(target); // it was silent: ask the directory again next time
         let request = pb::ReportSuspectRequest {
             request_id: Uuid::new_v4().to_string(),
             reporter: self.identity.client_id,
@@ -562,12 +575,42 @@ impl Presence {
         });
     }
 
-    /// The endpoint ("host:port") of `client_id` from the directory. None if it is not
-    /// registered (or expired), if no node answered, or if this client is disconnected.
+    /// The endpoint ("host:port") of `client_id`: from the cache if it is younger than
+    /// `ENDPOINT_TTL`, else from the directory. None if it is not registered (or expired), if
+    /// no node answered, or if this client is disconnected (the cache is not used then either).
     /// Never panics.
     pub async fn endpoint_of(&self, client_id: ClientId) -> Option<String> {
+        if self.faults.is_disconnected() {
+            return None;
+        }
+        if let Some((endpoint, seen)) = self.endpoints.lock().unwrap().get(&client_id)
+            && seen.elapsed() < ENDPOINT_TTL
+        {
+            self.cache_hits.fetch_add(1, Ordering::Relaxed);
+            return Some(endpoint.clone());
+        }
+        self.cache_misses.fetch_add(1, Ordering::Relaxed);
+        self.forget_endpoint(client_id);
         let found = self.query(pb::QueryRequest { client_id, ..Default::default() }).await.ok()?;
         found.registrations.into_iter().find(|r| r.client_id == client_id).map(|r| r.endpoint)
+    }
+
+    /// Drops a cached endpoint: call it when that client did not answer.
+    pub fn forget_endpoint(&self, client_id: ClientId) {
+        self.endpoints.lock().unwrap().remove(&client_id);
+    }
+
+    /// (hits, misses) of the endpoint cache since this client started.
+    pub fn endpoint_cache_counts(&self) -> (u64, u64) {
+        (self.cache_hits.load(Ordering::Relaxed), self.cache_misses.load(Ordering::Relaxed))
+    }
+
+    fn remember_endpoints(&self, registrations: &[pb::Registration]) {
+        let now = Instant::now();
+        let mut cache = self.endpoints.lock().unwrap();
+        for r in registrations {
+            cache.insert(r.client_id, (r.endpoint.clone(), now));
+        }
     }
 
     /// Registers with a NEW epoch (start, reconnect, zone or offer change) on all nodes.
@@ -887,6 +930,12 @@ impl DirectoryResolver {
 impl EndpointResolver for DirectoryResolver {
     async fn endpoint_of(&self, client_id: u32) -> Option<String> {
         self.0.get()?.endpoint_of(client_id).await
+    }
+
+    fn forget(&self, client_id: u32) {
+        if let Some(presence) = self.0.get() {
+            presence.forget_endpoint(client_id);
+        }
     }
 }
 
@@ -1567,6 +1616,22 @@ pub(crate) mod tests {
         assert_eq!(resolver.endpoint_of(5).await, None, "not a client id (a real node refuses it as invalid): None");
         faults.disconnect();
         assert_eq!(resolver.endpoint_of(10_042).await, None, "disconnected");
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_is_cached_until_the_client_is_silent_and_never_used_while_disconnected() {
+        let nodes = vec![with_listing(Mode::Ok, &[10_001, 10_042])];
+        let (p, nodes, faults) = start(nodes, Arc::new(StandInNoteHandler)).await;
+        let queries = || *nodes[0].queries.lock().unwrap();
+        for _ in 0..3 {
+            assert_eq!(p.endpoint_of(10_042).await.as_deref(), Some("10.0.0.42:6000"));
+        }
+        assert_eq!((queries(), p.endpoint_cache_counts()), (1, (2, 1)), "asked once, then cached");
+        p.report_suspect(10_042, 0);
+        assert!(p.endpoint_of(10_042).await.is_some());
+        assert_eq!(queries(), 2, "a silent client is looked up again");
+        faults.disconnect();
+        assert_eq!(p.endpoint_of(10_042).await, None, "cut off: the cache is not used");
     }
 
     // ---- ReportSuspect, LeaveNote ----

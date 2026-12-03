@@ -39,6 +39,7 @@ message HeartbeatRequest {
 message HeartbeatReply {
   uint32 node_id = 1;    // replier's ID, so the caller knows it reached the right node
   uint64 seq = 2;        // echoes the request's seq
+  uint64 node_time_us = 3;  // P1 (N8): this node's wall clock (unix us) when it answered, for the clock-offset tool
 }
 
 // ---- Client requests (owner: P1) ----
@@ -125,6 +126,7 @@ message Assignment {
   double score = 3;
   uint64 created_at_ms = 4;  // v4: unix ms when the assignment was made; 0 = not set
   uint64 expires_at_ms = 5;  // v4: unix ms when it ends; 0 = not set
+  uint32 owner = 6;          // the client that owns the resource: ask it; 0 = a cloud resource
 }
 
 message Plan {
@@ -430,6 +432,7 @@ message AssignmentUpdate {
   LeaseState state = 8;
   uint64 created_at_ms = 9;     // owner's clock: when the lease was granted
   uint64 expires_at_ms = 10;    // owner's clock: when it ends
+  uint32 units = 11;            // how many units this lease lends; 0 means 1 (older senders)
 }
 
 message AssignmentUpdateReply {} // OK (also for a lower version: a late copy, ignored)

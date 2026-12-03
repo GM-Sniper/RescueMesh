@@ -75,7 +75,7 @@ terminal. Run it again on each PC and in each new terminal.
 
 **7. Put the IPs into the node config:**
 ```bash
-awk -v a="$IP1" -v b="$IP2" -v c="$IP3" '/REPLACE-ME/{n++; sub(/REPLACE-ME/, n==1?a:n==2?b:c)} 1' \
+awk -v a="$IP1" -v b="$IP2" -v c="$IP3" '/^addr = .*REPLACE-ME/{n++; sub(/REPLACE-ME/, n==1?a:n==2?b:c)} 1' \
   config/nodes.lab.toml > /tmp/lab.toml && mv /tmp/lab.toml config/nodes.lab.toml
 grep -n -B1 "addr" config/nodes.lab.toml
 ```
@@ -189,10 +189,14 @@ stop and tell P4.
 
 ## Part 6: start the nodes (each PC)
 
-**15. Switch the nodes to SeaweedFS** (each PC's copy of the config, and the client's):
+**15. Check the nodes use SeaweedFS** (each PC's copy of the config, and the client's). The
+file already says `s3`; this only confirms nobody's copy was changed:
+```bash
+grep -n '^backend' config/nodes.lab.toml          # must show: backend = "s3"
+```
+If it shows `memory` (an old copy, or a leftover fallback), set it back before starting the node:
 ```bash
 sed -i 's/^backend = "memory"/backend = "s3"/' config/nodes.lab.toml
-grep -n '^backend' config/nodes.lab.toml          # must show: backend = "s3"
 ```
 
 **16. Start the node.** `--id 1` on PC1, `--id 2` on PC2, `--id 3` on PC3. Use the **same
@@ -280,9 +284,15 @@ volumes and runs out after a handful (HTTP 500, "No writable volumes").
 
 ## Fallback: SeaweedFS will not work
 
-Skip Part 5, leave `backend = "memory"` in step 15, and continue from step 16. Everything
-runs, but each node keeps its own private copy of the state: a client retry on another node
-does not see the first plan. Tell the team, so the report says which runs used `memory`.
+Skip Part 5. The file says `s3`, so switch **every** machine's copy (the 3 PCs and the client)
+to memory instead of step 15, then continue from step 16:
+```bash
+sed -i 's/^backend = "s3"/backend = "memory"/' config/nodes.lab.toml
+grep -n '^backend' config/nodes.lab.toml          # must show: backend = "memory"
+```
+Switch back to `s3` (step 15) once SeaweedFS works. On `memory` everything runs, but each node keeps
+its own private copy of the state: a client retry on another node does not see the first plan. Tell
+the team, so the report says which runs used `memory`.
 
 ## Do not demo: a PC switched fully off
 
