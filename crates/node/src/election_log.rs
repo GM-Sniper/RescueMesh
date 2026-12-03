@@ -3,7 +3,7 @@
 //!
 //! Each node writes its own file, e.g. `logs/elections-node2.csv`. Rows:
 //!
-//!   run_id,node_id,request_id,round,bids,winner,duration_us,waited_full_t,late_bids,split_decision,bid_calls_sent,wall_ts_us
+//!   run_id,node_id,request_id,round,bids,winner,duration_us,waited_full_t,late_bids,split_decision,bid_calls_sent,wall_ts_us,step_aside
 //!
 //! | column           | meaning                                                              |
 //! |------------------|----------------------------------------------------------------------|
@@ -14,9 +14,12 @@
 //! | `late_bids`      | bids that arrived after the decision                                 |
 //! | `split_decision` | announcements from a different winner (design doc Section 5)        |
 //! | `bid_calls_sent` | bid calls this node sent, `broadcast()` retries included             |
+//! | `step_aside`     | `in_time`: this node also won but stepped aside before saving, so it did not save; `too_late`: it heard after it had started saving; empty otherwise (#79) |
 //!
 //! The row is written one bid timeout after the decision, so late bids and split
 //! announcements (which by definition come after it) are counted.
+//! `step_aside` is the last column (added for #79): a node keeps appending to a log whose
+//! header is older, and an extra field at the end leaves every older column in its place.
 //! `wall_ts_us` is the wall clock at the decision, like P5's fault log, so rows can
 //! be joined by time with the other nodes' files.
 
@@ -30,7 +33,7 @@ use common::NodeId;
 
 use crate::election::Bid;
 
-const HEADER: &str = "run_id,node_id,request_id,round,bids,winner,duration_us,waited_full_t,late_bids,split_decision,bid_calls_sent,wall_ts_us";
+const HEADER: &str = "run_id,node_id,request_id,round,bids,winner,duration_us,waited_full_t,late_bids,split_decision,bid_calls_sent,wall_ts_us,step_aside";
 
 /// What one election looked like from this node.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +48,8 @@ pub struct ElectionRow {
     pub late_bids: u32,
     pub splits: u32,
     pub bid_calls_sent: u32,
+    /// `in_time`, `too_late` or empty: see the module comment.
+    pub step_aside: &'static str,
     pub wall_ts_us: u128,
 }
 
@@ -97,7 +102,7 @@ fn format_row(run_id: &str, node_id: NodeId, row: &ElectionRow) -> String {
         .collect::<Vec<_>>()
         .join(";");
     format!(
-        "{},{node_id},{},{},{bids},{},{},{},{},{},{},{}\n",
+        "{},{node_id},{},{},{bids},{},{},{},{},{},{},{},{}\n",
         csv_field(run_id),
         csv_field(&row.request_id),
         row.round,
@@ -108,6 +113,7 @@ fn format_row(run_id: &str, node_id: NodeId, row: &ElectionRow) -> String {
         row.splits,
         row.bid_calls_sent,
         row.wall_ts_us,
+        row.step_aside,
     )
 }
 
@@ -151,6 +157,7 @@ mod tests {
             late_bids: 1,
             splits: 0,
             bid_calls_sent: 2,
+            step_aside: "",
             wall_ts_us: 1_761_480_000_123_456,
         }
     }
@@ -159,9 +166,11 @@ mod tests {
     fn row_has_the_design_doc_format() {
         assert_eq!(
             format_row("run7", 2, &row()),
-            "run7,2,r7,0,1:0.2;2:0.45;3:0.31,1,2840,false,1,0,2,1761480000123456\n"
+            "run7,2,r7,0,1:0.2;2:0.45;3:0.31,1,2840,false,1,0,2,1761480000123456,\n"
         );
-        assert_eq!(HEADER.split(',').count(), 12);
+        assert_eq!(HEADER.split(',').count(), 13);
+        let aside = ElectionRow { splits: 1, step_aside: "in_time", ..row() };
+        assert!(format_row("run7", 2, &aside).ends_with(",1,2,1761480000123456,in_time\n"));
     }
 
     #[test]
@@ -175,8 +184,20 @@ mod tests {
             .split(',')
             .map(String::from)
             .collect();
-        assert_eq!(cols.len(), 12);
+        assert_eq!(cols.len(), 13);
         assert_eq!(cols[5], "");
+    }
+
+    /// A node appending to a log written before `step_aside` existed (12-column header): every
+    /// old column is still in its place, so a reader that finds columns by name reads it.
+    #[test]
+    fn a_new_row_under_an_old_header_keeps_every_old_column() {
+        let old_header = "run_id,node_id,request_id,round,bids,winner,duration_us,waited_full_t,late_bids,split_decision,bid_calls_sent,wall_ts_us";
+        assert!(HEADER.starts_with(old_header), "only added at the end");
+        let line = format_row("run7", 2, &ElectionRow { step_aside: "in_time", ..row() });
+        let fields: Vec<&str> = line.trim_end().split(',').collect();
+        let at = |name: &str| fields[old_header.split(',').position(|c| c == name).unwrap()];
+        assert_eq!((at("wall_ts_us"), at("bid_calls_sent"), at("winner")), ("1761480000123456", "2", "1"));
     }
 
     #[test]
