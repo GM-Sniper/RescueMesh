@@ -283,9 +283,11 @@ impl ElectionTable {
 
 // ---- Network part ----
 
-/// How long to wait for the peers' bids (design doc Section 3).
-/// TODO(P3): move to config as `[election] bid_timeout_ms`.
-const BID_TIMEOUT: Duration = Duration::from_millis(300);
+/// How long to wait for the peers' bids (design doc Section 3): `[timing] bid_timeout_ms`,
+/// 300 ms by default.
+fn bid_timeout(state: &NodeState) -> Duration {
+    state.config.timing.bid_timeout()
+}
 
 /// The election entry point for a client request, first copy or retry (design
 /// doc step 2 and Section 4, "Winner fails"):
@@ -342,7 +344,7 @@ pub async fn run_election(state: &Arc<NodeState>, request: &SubmitRequest) -> Op
     let sent = Arc::new(AtomicU32::new(0));
     let counter = sent.clone();
     let alive = state.alive_peers();
-    let results = broadcast_until(state, BID_TIMEOUT, &alive, move |mut client| {
+    let results = broadcast_until(state, bid_timeout(state), &alive, move |mut client| {
         counter.fetch_add(1, AtomicOrdering::Relaxed);
         let call = call.clone();
         async move { client.exchange_bid(call).await }
@@ -371,7 +373,7 @@ pub async fn run_election(state: &Arc<NodeState>, request: &SubmitRequest) -> Op
             bids,
             winner,
             duration,
-            waited_full_t: duration >= BID_TIMEOUT,
+            waited_full_t: duration >= bid_timeout(state),
             late_bids: 0,
             splits: 0,
             bid_calls_sent: sent.load(AtomicOrdering::Relaxed),
@@ -386,7 +388,7 @@ pub async fn run_election(state: &Arc<NodeState>, request: &SubmitRequest) -> Op
 /// bids and split announcements that arrive after it are counted too.
 fn write_row_later(state: Arc<NodeState>, mut row: ElectionRow) {
     tokio::spawn(async move {
-        tokio::time::sleep(BID_TIMEOUT).await;
+        tokio::time::sleep(bid_timeout(&state)).await;
         {
             let table = state.election.lock().unwrap();
             // A newer round started meanwhile: its counts are not this election's.
@@ -459,7 +461,7 @@ pub async fn announce_winner(state: &NodeState, request_id: &str, round: u32) {
         node_id: state.id,
     };
     let alive = state.alive_peers();
-    let results = broadcast_until(state, BID_TIMEOUT, &alive, move |mut client| {
+    let results = broadcast_until(state, bid_timeout(state), &alive, move |mut client| {
         let announcement = announcement.clone();
         async move { client.announce_winner(announcement).await }
     })
@@ -831,6 +833,11 @@ mod tests {
     use crate::peers::Peers;
     use crate::service::NodeService;
 
+    /// The test configs below leave `bid_timeout_ms` out, so the default applies.
+    fn default_bid_timeout() -> Duration {
+        common::config::Timing::default().bid_timeout()
+    }
+
     fn free_port() -> u16 {
         std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -1051,7 +1058,7 @@ mod tests {
         let start = std::time::Instant::now();
         assert_eq!(run_election(&n1, &request("r7")).await, Some(1));
         let took = start.elapsed();
-        assert!(took < BID_TIMEOUT / 2, "took {took:?}");
+        assert!(took < default_bid_timeout() / 2, "took {took:?}");
     }
 
     #[tokio::test]
@@ -1066,7 +1073,8 @@ mod tests {
         assert_eq!(run_election(&n1, &request("r7")).await, Some(1));
         let took = start.elapsed();
         assert!(
-            took >= BID_TIMEOUT && took < BID_TIMEOUT + Duration::from_millis(150),
+            took >= default_bid_timeout()
+                && took < default_bid_timeout() + Duration::from_millis(150),
             "took {took:?}"
         );
     }
@@ -1267,7 +1275,7 @@ mod tests {
         };
         handle_announce_winner(&n1, rival).unwrap();
 
-        tokio::time::sleep(BID_TIMEOUT + Duration::from_millis(200)).await;
+        tokio::time::sleep(default_bid_timeout() + Duration::from_millis(200)).await;
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text}");
@@ -1281,7 +1289,10 @@ mod tests {
     #[tokio::test]
     async fn csv_row_with_a_node_down_has_two_bids_and_two_calls() {
         let mut path = std::env::temp_dir();
-        path.push(format!("rescuemesh-test-{}-election-down", std::process::id()));
+        path.push(format!(
+            "rescuemesh-test-{}-election-down",
+            std::process::id()
+        ));
         path.push("elections.csv");
         let _ = std::fs::remove_file(&path);
 
@@ -1299,7 +1310,7 @@ mod tests {
 
         assert_eq!(run_election(&n1, &request("r7")).await, Some(1));
 
-        tokio::time::sleep(BID_TIMEOUT + Duration::from_millis(200)).await;
+        tokio::time::sleep(default_bid_timeout() + Duration::from_millis(200)).await;
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text}");

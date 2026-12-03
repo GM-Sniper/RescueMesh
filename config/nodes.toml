@@ -20,6 +20,7 @@ heartbeat_interval_ms = 500   # each node -> each peer
 suspect_after_ms = 1500       # 3 missed heartbeats -> peer suspected down
 rpc_deadline_ms = 1000        # longest wait for a peer's reply
 connect_timeout_ms = 500      # longest wait to open a connection
+bid_timeout_ms = 300          # P3: how long an election waits for the peers' bids
 
 # Planner scoring weights (P2). Optional; defaults are the worked example's.
 [weights]
