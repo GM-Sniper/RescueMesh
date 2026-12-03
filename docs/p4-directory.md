@@ -118,7 +118,7 @@ Times are the Contract defaults: lease `[directory].registration_lease_ms` = 30 
 | Directory with the storage down | Queries, new Registrations, heartbeats, flags and Deregisters are answered from memory and never wait on the storage; the backup queue writes them when the storage returns | Changes made while the storage is down are lost if all three nodes restart before it returns |
 | Storage copy after an expiry (the sweep) | A node that sees a client expire deletes the storage copy only if it is not newer | A node that missed 30 s of a live client's heartbeats can delete that client's storage copy while the other nodes still list it. If all three nodes then restart, the client is missing until its next heartbeat gets UNKNOWN and it registers again (<= 10 s). Left as is (Dec 1): it needs both rare events, and it heals itself |
 | Notes with the storage down | Each node keeps its notes in memory and backs them up when it can | Notes are not synced between nodes: a note left on one node is not seen by a client that registers on another while the storage is down |
-| Assignment records | Each node keeps the highest version per lease_id and backs it up | A node that restarts while the storage is down misses the records until each owner's next update |
+| Assignment records | Each node keeps the highest version per lease_id, backs it up and never deletes one | A node answers the two Assignments reads only once it has loaded the storage copy (UNAVAILABLE until then). Records are not synced between nodes |
 
 ## Changes to P1's rules and why (for P1's review)
 
@@ -229,7 +229,8 @@ others), each passed 5 runs in a row:
 | Deregister missed by a node | a late copy of the Register is STALE; anti-entropy removes the entry on the node that missed it; gone everywhere |
 | Dead client | gone from all three within one lease of its last heartbeat, with anti-entropy every 100 ms: no ping-pong |
 | Sync over gRPC (`directory_sync_tests.rs`) | 350 clients, zone moves and a Deregister: equal after one round; start-up takes the first peer that answers and gives up after 2 s; a rebuilding node does not take part; the Digest call |
-| AssignmentUpdate (`assignments_tests.rs`) | the highest version kept in all 120 arrival orders; a repeated version is a no-op; active = the owner's last state, found by owner; the backup never moves back and a restarted node reloads it, owner included; a pre-D-29 backup still loads; an update without its owner is refused |
+| AssignmentUpdate (`assignments_tests.rs`) | the highest version kept in all 120 arrival orders; a repeated version is a no-op; active = the owner's last state, found by owner; the backup never moves back and a restarted node reloads it, owner included; an update without its owner is refused |
+| Assignment recovery (`assignments_tests.rs`) | storage down at start: both reads UNAVAILABLE, then OK with the stored records once it is back; an empty storage loads as OK and empty; 6 bad records skipped (not JSON, missing fields, unknown state, unset state, version 0, no owner), the others load, all stay in the storage; an update taken before the load is not overwritten by an older stored version; RELEASED, EXPIRED and REVOKED are in the audit before and after a restart |
 | UpdateAssignment (`directory_service.rs`, D-29) | stored through P1's handler; a late or repeated version is OK and changes nothing; no owner = `InvalidArgument`; no store = `Unimplemented`; muted = held, then dropped, nothing recorded |
 | PENDING_UPDATE (`directory.rs`, `s3_directory_tests.rs`, D-29) | the newest kept in all 6 arrival orders of 3 copies; other origins, incidents, recipients and equal times all kept; the same update twice kept once; an acked newer one still wins; the update and incident_id survive the storage copy |
 
@@ -285,10 +286,33 @@ What the node does: `Directory.UpdateAssignment` (P1's handler in `directory_ser
 the same mute gate as every Directory call) stores the update in `assignments.rs`: per lease_id
 the AssignmentUpdate with the highest version; a repeated or lower version changes nothing. In
 memory first; backup at `assignments/<lease_id>`, moving forward only by version, queued while the
-storage is down; loaded at start; not synced between nodes (owners send to all three).
+storage is down; not synced between nodes (owners send to all three).
 `ActiveAssignments(owner)` returns the records with that owner and state ACTIVE (as the owner last
-said it). It is a record, not a decision: the cloud never judges expiry from these times. A backup
-written before `owner` existed loads as owner 0: the audit shows it, no owner's reload does.
+said it). It is a record, not a decision: the cloud never judges expiry from these times.
+
+### Contract for owners
+
+- **The two `Assignments` calls answer UNAVAILABLE ("assignment backup not loaded") until that
+  node has loaded its whole backup.** OK, even with no records, means loaded. The load retries in
+  the background (200 ms, doubling, at most 5 s). The directory does not wait for it.
+- **`UpdateAssignment` OK means the node holds the record in memory**, with the storage write right
+  after. It is taken before the load has finished too; the load never replaces a record with a
+  lower or equal version.
+- **Suggested: count an update as done at 2 of 3 OKs.**
+- **Recovering:** call `ActiveAssignments(owner = your client_id)` on all 3 nodes, use the OK
+  replies only, merge them by `lease_id` (highest version wins), and retry if none is OK.
+  - A node that missed a release still lists the older ACTIVE version, and the other nodes leave
+    that lease out of `ActiveAssignments`. `AuditAssignments` carries every state: merging its
+    replies by version first, then keeping your own ACTIVE records, does not bring such a lease back.
+- **`AuditAssignments` returns the latest version the node holds of every `lease_id`, whatever its
+  state**, RELEASED, EXPIRED and REVOKED included.
+- **No record is ever deleted**, in memory or in the storage: it is only replaced by a higher
+  version. (Wiping the whole bucket between experiment runs removes everything.)
+- **A stored record that cannot be served is skipped with a warning** (`lease_id` and reason), and
+  the others load; the node then logs "loaded N, skipped M". Skipped: not JSON, missing or wrong
+  fields, an unknown or unset state, version 0, and the format from before D-29 (no `owner`). The
+  object stays in the storage. A later update replaces it only if the stored version can be read
+  and is lower; an object that is not a readable record at all is left as it is.
 
 ## PENDING_UPDATE replacement (D-29)
 
