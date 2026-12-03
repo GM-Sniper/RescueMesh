@@ -4,7 +4,7 @@
 //! D-29 (Dec 1): the message is P1's `AssignmentUpdate` (with `owner`), sent with P1's
 //! `Directory.UpdateAssignment` (`directory_service.rs`, which calls `record` here). This file
 //! keeps the store and the two read calls of the `Assignments` service: `ActiveAssignments`
-//! (an owner's reload, by owner) and `AuditAssignments`.
+//! (an owner's ACTIVE records) and `AuditAssignments` (every state: of one owner, or all).
 //!
 //! Each node keeps lease_id -> the highest-version AssignmentUpdate in memory, backed up at
 //! `assignments/<lease_id>` in the storage, moving forward only by version (a stored record is
@@ -25,8 +25,9 @@
 // (a) On every lease change (grant, renew, release, expire), send Directory.UpdateAssignment to
 //     all 3 nodes, with owner = the owner's own client_id and a version that rises per lease_id
 //     (starting at 1). An update without owner is refused (InvalidArgument).
-// (b) After the owner restarts, call Assignments.ActiveAssignments(owner) on all 3 nodes, use only
-//     the OK replies, merge them by lease_id (highest version), and retry if none is OK.
+// (b) After the owner restarts, call Assignments.AuditAssignments(owner) on all 3 nodes, use only
+//     the OK replies (at least 2 of 3, else retry), merge them by lease_id (highest version), then
+//     keep the ACTIVE ones.
 // Details: docs/p4-directory.md, "Assignment records".
 
 use std::collections::HashMap;
@@ -207,7 +208,7 @@ impl AssignmentStore {
         out
     }
 
-    /// Every record, sorted by lease_id (the audit).
+    /// Every record, whatever its state, sorted by lease_id (the audit).
     pub fn audit(&self) -> Vec<pb::AssignmentUpdate> {
         let mut out: Vec<_> = self.map.lock().unwrap().values().cloned().collect();
         out.sort_by(|a, b| a.lease_id.cmp(&b.lease_id));
@@ -390,8 +391,8 @@ impl AssignmentService {
 #[tonic::async_trait]
 impl pb::assignments_server::Assignments for AssignmentService {
     // NOTE(P4 -> P2): send AssignmentUpdates with Directory.UpdateAssignment (D-29); they are stored
-    // per lease_id, highest version kept. An owner reloads its active leases with
-    // ActiveAssignments(owner = its own client_id).
+    // per lease_id, highest version kept. An owner recovers with AuditAssignments(owner = its own
+    // client_id) on all 3 nodes (every state, so a release is seen).
     async fn active_assignments(&self, r: Request<pb::ActiveAssignmentsRequest>) -> Result<Response<pb::AssignmentRecords>, Status> {
         self.gate().await?;
         self.store.check_loaded()?;
@@ -405,12 +406,16 @@ impl pb::assignments_server::Assignments for AssignmentService {
         Ok(Response::new(pb::AssignmentRecords { records }))
     }
 
-    async fn audit_assignments(&self, _r: Request<pb::AuditAssignmentsRequest>) -> Result<Response<pb::AssignmentRecords>, Status> {
+    async fn audit_assignments(&self, r: Request<pb::AuditAssignmentsRequest>) -> Result<Response<pb::AssignmentRecords>, Status> {
         self.gate().await?;
         self.store.check_loaded()?;
         let start = std::time::Instant::now();
-        let records = self.store.audit();
-        self.log("audit_assignments", "", 0, None, &format!("found:{}", records.len()), start.elapsed());
+        let owner = r.into_inner().owner;
+        let mut records = self.store.audit();
+        if owner != 0 {
+            records.retain(|u| u.owner == owner); // our copy of the list: the store keeps every record
+        }
+        self.log("audit_assignments", "", owner, None, &format!("found:{}", records.len()), start.elapsed());
         Ok(Response::new(pb::AssignmentRecords { records }))
     }
 }

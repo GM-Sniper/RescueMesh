@@ -143,9 +143,14 @@ const CAP: Duration = Duration::from_millis(100);
 type Reply = Result<Vec<pb::AssignmentUpdate>, Status>;
 
 async fn audit_call(store: &Arc<AssignmentStore>) -> Reply {
+    audit_of(store, 0).await
+}
+
+/// `AuditAssignments(owner)`; 0 = every record.
+async fn audit_of(store: &Arc<AssignmentStore>, owner: u32) -> Reply {
     use pb::assignments_server::Assignments;
     let svc = AssignmentService::new(store.clone());
-    svc.audit_assignments(Request::new(pb::AuditAssignmentsRequest {})).await.map(|r| r.into_inner().records)
+    svc.audit_assignments(Request::new(pb::AuditAssignmentsRequest { owner })).await.map(|r| r.into_inner().records)
 }
 
 async fn active_call(store: &Arc<AssignmentStore>, owner: u32) -> Reply {
@@ -305,4 +310,41 @@ async fn the_audit_keeps_released_and_expired_leases_after_a_restart() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(fake.objects("asg-audit", "assignments/").len(), 3, "one object per lease, none removed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_audit_of_one_owner_has_every_state_of_its_leases_and_nobody_elses() {
+    use pb::LeaseState::*;
+    let fake = FakeS3::start().await;
+    let first = Arc::new(AssignmentStore::new(Some(s3(&fake, "asg-owner").await)));
+    assert_not_loaded(audit_of(&first, 10_001).await);
+    first.spawn_load(FIRST, CAP);
+    audit_when_loaded(&first).await;
+    first.spawn_backup();
+    first.record(update("L1", 501, 1, Active));
+    first.record(update("L1", 501, 2, Released));
+    first.record(update("L2", 501, 3, Expired));
+    first.record(update("L3", 501, 1, Active));
+    first.record(update("L4", 502, 1, Active)); // another owner's
+    first.record(update("L5", 502, 2, Released));
+    let brief = |v: Vec<pb::AssignmentUpdate>| v.into_iter().map(|u| (u.lease_id, u.version, u.state)).collect::<Vec<_>>();
+    let mine = vec![("L1".to_string(), 2, Released as i32), ("L2".into(), 3, Expired as i32), ("L3".into(), 1, Active as i32)];
+    let theirs = vec![("L4".to_string(), 1, Active as i32), ("L5".into(), 2, Released as i32)];
+    assert_eq!(brief(audit_of(&first, 10_001).await.unwrap()), mine);
+    assert_eq!(brief(audit_of(&first, 10_002).await.unwrap()), theirs);
+    assert!(audit_of(&first, 10_009).await.unwrap().is_empty(), "the holder is not the owner");
+    assert_eq!(brief(audit_call(&first).await.unwrap()), [mine.clone(), theirs].concat(), "no owner: every record");
+    // The same from a restarted node.
+    let t = Instant::now();
+    loop {
+        let node = Arc::new(AssignmentStore::new(Some(s3(&fake, "asg-owner").await)));
+        node.spawn_load(FIRST, CAP);
+        audit_when_loaded(&node).await;
+        let got = brief(audit_of(&node, 10_001).await.unwrap());
+        if got == mine {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "after a restart: {got:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

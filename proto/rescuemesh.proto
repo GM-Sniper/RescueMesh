@@ -649,7 +649,9 @@ service Assignments {
   // An owner reloading after a restart: the ACTIVE records it owns (AssignmentUpdate.owner).
   rpc ActiveAssignments(ActiveAssignmentsRequest) returns (AssignmentRecords);
 
-  // The audit: every record held, every state.
+  // Every record held, in every state (the latest version of each lease_id): of one owner, or all.
+  // An owner recovers with this: ask all 3 nodes with its own id, use the OK replies only (at
+  // least 2 of 3), merge by lease_id keeping the highest version.
   rpc AuditAssignments(AuditAssignmentsRequest) returns (AssignmentRecords);
 }
 
@@ -657,7 +659,9 @@ message ActiveAssignmentsRequest {
   uint32 owner = 1;                     // the reloading owner's client_id
 }
 
-message AuditAssignmentsRequest {}
+message AuditAssignmentsRequest {
+  uint32 owner = 1;                     // only this owner's records; 0 (unset) = every record
+}
 
 message AssignmentRecords {
   repeated AssignmentUpdate records = 1;  // sorted by lease_id
