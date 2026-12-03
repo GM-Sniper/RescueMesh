@@ -160,7 +160,7 @@ pub fn assignment_from_pb(value: pb::Assignment) -> Assignment {
         incident_id: value.incident_id,
         resource_id: value.resource_id,
         score: value.score,
-        owner: 0, // #98: proto Assignment has no owner yet (#100 adds it); 0 = cloud resource
+        owner: value.owner, // #98: who to contact; 0 = cloud resource
     }
 }
 
@@ -169,9 +169,9 @@ pub fn assignment_to_pb(value: &Assignment) -> pb::Assignment {
         incident_id: value.incident_id,
         resource_id: value.resource_id,
         score: value.score,
-        created_at_ms: 0, // proto v4: not in the domain type yet (0 = not set)
-        expires_at_ms: 0, // proto v4: not in the domain type yet (0 = not set)
-        owner: 0, // the domain Assignment has no owner yet (#98 fills it)
+        created_at_ms: 0,   // proto v4: not in the domain type yet (0 = not set)
+        expires_at_ms: 0,   // proto v4: not in the domain type yet (0 = not set)
+        owner: value.owner, // #98: who to contact; 0 = cloud resource
     }
 }
 
@@ -320,12 +320,21 @@ mod tests {
         let original = Plan {
             incident_id: 12,
             priority: 0.85,
-            assignments: vec![Assignment {
-                incident_id: 12,
-                resource_id: 7,
-                score: 0.75,
-                owner: 0,
-            }],
+            assignments: vec![
+                Assignment {
+                    incident_id: 12,
+                    resource_id: 7,
+                    score: 0.75,
+                    owner: 0,
+                },
+                // #98: a client's offer keeps its owner on the way through proto
+                Assignment {
+                    incident_id: 12,
+                    resource_id: 401,
+                    score: 0.5,
+                    owner: 4,
+                },
+            ],
         };
 
         let encoded = plan_to_pb(&original);
