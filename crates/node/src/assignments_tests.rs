@@ -449,3 +449,22 @@ async fn a_stored_record_without_units_loads_as_one_unit() {
     assert_eq!(got, vec![("L-old".to_string(), 3, 1), ("L-zero".into(), 1, 1)]);
     assert_eq!(active_call(&node, 10_001).await.unwrap().iter().map(|u| u.units).collect::<Vec<_>>(), vec![1, 1]);
 }
+
+/// A release that never arrives: the units count until the lease must have ended (its own length
+/// from this node's receipt, plus the grace), and a renewal counts again. The records stay.
+#[test]
+fn a_lost_release_stops_counting_after_the_lease_length() {
+    use pb::LeaseState::*;
+    let store = AssignmentStore::new(None);
+    store.record(update("L1", 501, 1, Active)); // created 1000, expires 11001: a 10 s lease
+    let held = |at: Instant| store.active_units_at(at).get(&(10_001, 501)).copied();
+    let t = Instant::now();
+    assert_eq!(held(t + Duration::from_secs(14)), Some(1), "within the lease and the grace");
+    assert_eq!(held(t + Duration::from_secs(16)), None, "it must have ended");
+    assert_eq!(store.active(10_001).len(), 1, "owner recovery still sees the record");
+    assert_eq!(store.audit().len(), 1);
+    let mut renewed = update("L1", 501, 2, Active);
+    renewed.expires_at_ms = 31_000; // 30 s in all
+    store.record(renewed);
+    assert_eq!(held(Instant::now() + Duration::from_secs(25)), Some(1), "the renewal counts again");
+}

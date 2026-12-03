@@ -348,3 +348,27 @@ Code: `crates/client/src/offline/`. Policy: `docs/p3-offline-policy.md`. Deliver
 | The borrower keeps its own lease copy with a local timer started when the grant arrives, and may not use it after the timer ends, online or not | Trust the owner's expiry time | The owner's clock is not the borrower's; a local timer makes clock skew irrelevant |
 | Actions taken while disconnected go into a local log, each speculative, at most 50, obsolete after 120 s or when a newer lease of the same resource replaces it | Block all actions while offline | Best effort: the client keeps working on what it holds and owns the risk openly |
 | On reconnect, each logged action is KEPT, DROPPED or IN_RECONCILIATION against the owner's answer; a silent owner leaves it pending | Accept offline actions silently | The spec's conflicting-claim case must be visible, not hidden |
+
+## P6: Planner load in the lab (#102, Dec 3)
+
+The spec asks the cloud's planning to be real computational work. Until now `config/nodes.lab.toml` had no `[planner]` section, so the lab used P2's default of 10 incidents x 20 resources x 1 pass: about 0.003 ms per plan, nothing a load score or a client could notice.
+
+**Measurement** (`cargo run --release -p common --example planner_load`, release build, one laptop, the 3 local nodes stopped; two runs, each case called for about 1 s):
+
+| Incidents | Resources | Iterations | Work units | Mean ms (run 1 / run 2) | p95 ms (run 1 / run 2) |
+|---:|---:|---:|---:|---:|---:|
+| 10 | 20 | 1 | 200 | 0.003 / 0.003 | 0.005 / 0.005 |
+| 10 | 20 | 1,000 | 200,000 | 0.67 / 0.67 | 1.0 / 1.1 |
+| 10 | 20 | 3,000 | 600,000 | 2.2 / 1.8 | 3.7 / 2.7 |
+| 10 | 20 | 5,000 | 1,000,000 | 7.8 / 8.4 | 9.0 / 10.6 |
+| 10 | 20 | 10,000 | 2,000,000 | 15.6 / 17.2 | 17.7 / 23.4 |
+| 10 | 20 | 30,000 | 6,000,000 | 46.5 / 53.3 | 50.0 / 65.1 |
+
+| Decision | Alternatives | Why |
+|---|---|---|
+| `[planner]` in the lab config: 10 x 20 x **3000** passes, about 2 ms per plan | Keep 1 pass; P2's Step C calibration (500 x 500 x 47, about 50 ms) | 1 pass is no load at all. At 50 ms a plan, 300 clients (about 30 incidents a second, and a resend every second for each queued one) would keep a node's planner busy most of the time, so the Phase 2 numbers would measure a saturated planner, not the client workflow. 2 ms is about 600 times the default and shows in the service time, and the nodes stay well under capacity |
+| Keep the 10 x 20 shape and change only the passes | A bigger shape | `--planner-iterations` (the loaded-node test) replaces only the passes. With the same shape, the loaded node's 30000 stays exactly 10 times the others' work |
+| The loaded-node test keeps `--planner-iterations 30000` | A new value | About 50 ms against 2 ms: the loaded node is clearly heavier, as Phase 1 scenario 2 needs. (The old note said 30000 was about 10 ms: on this laptop it is about 50 ms.) |
+
+Times depend on the machine: run the example once on a lab PC (under a minute) and note its numbers next to these. The extra work does not change the plan (P2, section 6 above), so the results stay comparable with the default.
+

@@ -19,7 +19,12 @@
 //!    dropped or marked IN_RECONCILIATION), with the Renew-based checker of P1's `peer` program;
 //! 3. seeded offers: `--owner-share` of the clients own 1 or 2 resources;
 //! 4. a seeded workload: about every `--need-every-ms`, a need (random resource type, urgency
-//!    1-10). P1's `acquire` finds the owners and asks them directly, best first. The incident is
+//!    1-10). With `--flow incident` (the default, #102) it goes through P1's client workflow
+//!    (#101, `client::workflow::run_incident`): Submit the incident to the cloud, take the plan's
+//!    recommended owner for each responder and ask it directly, and fall back to a ranked search
+//!    of the directory if it refuses; the incident is resolved in the cloud after the mission.
+//!    With `--flow direct` (Phase 2 before #101) P1's `acquire` finds the owners and asks them
+//!    directly, best first, with no cloud plan. The incident is
 //!    also disseminated to its zone (an INCIDENT_SUMMARY): pushed to every client subscribed to
 //!    that zone (P5's zone subscriptions; each client subscribes to its own zone at the clients
 //!    registered there, again after every reconnect, and unsubscribes at the end), then
@@ -40,6 +45,7 @@
 //!   peer-calls-<pc>.csv     every peer call and every cloud call (P5's and P1's rows)
 //!   dissemination-<pc>.csv  every message started or received (P6)
 //!   sim-<pc>.csv            one row per need: how getting the resource ended
+//!   incidents-<pc>.csv      --flow incident: one row per responder, the same columns as P1's peer program
 //!   client-faults-<pc>.csv  every fault the simulator applied
 //!   offline-<pc>.csv        P3's offline log: notes, actions while offline, reconnect verdicts
 //! and `<out>/<run_id>/sim-meta-<pc>.txt`: the command, seed, git commit and totals.
@@ -61,9 +67,11 @@ use client::offline::{LeaseChecker, Offline, OfflineCsv, OfflineSettings, OwnerI
 use client::owner::TempOwner;
 use client::peer::{CallResult, PeerConfig, PeerHandler, PeerLog, PeerNode, new_message_id};
 use client::presence::{DirectoryResolver, Presence};
+use client::workflow::{self, IncidentReport, Reported, Via, WorkflowSettings, run_incident};
+use client::ClientMiddleware;
 use common::config::{ClientIdentity, ClusterConfig};
 use common::conversions::zone_to_pb;
-use common::domain::Zone;
+use common::domain::{Category, Zone};
 use common::pb;
 use tokio::sync::watch;
 
@@ -108,6 +116,17 @@ struct Args {
     /// Disseminate an incident summary to the zone with every need.
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     disseminate: bool,
+    /// Dissemination: most hops a message travels from its origin (Contract default 3). For the
+    /// hop-limit experiment (2, 3, 4): every PC of one run must use the same value.
+    #[arg(long, default_value_t = dissemination::Config::default().hop_limit, value_parser = clap::value_parser!(u32).range(1..))]
+    hop_limit: u32,
+    /// Dissemination: peers each client passes a new message on to (Contract default 3).
+    #[arg(long, default_value_t = dissemination::Config::default().fanout)]
+    fanout: usize,
+    /// How a need is served: `incident` (#102: Submit to the cloud, ask the plan's recommended
+    /// owner, fall back to a search) or `direct` (search the directory and ask the owners, no plan).
+    #[arg(long, value_enum, default_value_t = Flow::Incident)]
+    flow: Flow,
     /// Name of this machine in the log file names, e.g. pc1.
     #[arg(long, default_value = "pc1")]
     pc: String,
@@ -117,6 +136,24 @@ struct Args {
     /// Results folder.
     #[arg(long, default_value = "results")]
     out: PathBuf,
+}
+
+/// How a need is served (`--flow`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum Flow {
+    /// P1's client workflow (#101): cloud plan, recommended owner, fallback search.
+    Incident,
+    /// P1's `acquire` only: search the directory and ask the owners (no cloud plan).
+    Direct,
+}
+
+impl Flow {
+    fn name(self) -> &'static str {
+        match self {
+            Flow::Incident => "incident",
+            Flow::Direct => "direct",
+        }
+    }
 }
 
 /// Totals for the meta file and the summary line.
@@ -130,6 +167,12 @@ struct Totals {
     none_available: AtomicU64,
     offline: AtomicU64,
     no_directory: AtomicU64,
+    /// --flow incident: needs served by cloud resources only (nothing asked of a client owner).
+    cloud: AtomicU64,
+    /// --flow incident: the cloud kept the incident queued past the wait (no responders).
+    queued_too_long: AtomicU64,
+    /// --flow incident: the cloud could not be reached; the peers were searched directly.
+    cloud_unreachable: AtomicU64,
     faults: AtomicU64,
     delivered: AtomicU64,
 }
@@ -157,12 +200,20 @@ async fn main() -> anyhow::Result<()> {
     let diss_log = Arc::new(DisseminationLog::open(logs.join(format!("dissemination-{}.csv", args.pc)), &run_id)?);
     let sim_log = Arc::new(CsvLog::open(&logs.join(format!("sim-{}.csv", args.pc)), &run_id, SIM_HEADER)?);
     let fault_log = Arc::new(CsvLog::open(&logs.join(format!("client-faults-{}.csv", args.pc)), &run_id, FAULT_HEADER)?);
+    // --flow incident: P1's workflow log, and one set of cloud connections shared by every client
+    // (cheap to clone; connects on the first Submit).
+    let incident_log = match args.flow {
+        Flow::Incident => Some(Arc::new(CsvLog::open(&logs.join(format!("incidents-{}.csv", args.pc)), &run_id, INCIDENT_HEADER)?)),
+        Flow::Direct => None,
+    };
+    let node_addrs: Vec<(u32, &str)> = nodes.iter().map(|(n, a)| (*n, a.as_str())).collect();
+    let cloud = ClientMiddleware::for_nodes(&node_addrs, workflow::submit_policy())?;
     let offline_csv = Arc::new(OfflineCsv::open(logs.join(format!("offline-{}.csv", args.pc)), &run_id)?); // P3's, shared by every client
     let totals = Arc::new(Totals::default());
     let (stop_tx, stop_rx) = watch::channel(false);
 
     println!(
-        "{} clients ({}..={}) on {}:{}..; {} nodes; {} s; seed {}; run {run_id}",
+        "{} clients ({}..={}) on {}:{}..; {} nodes; {} s; seed {}; flow {}; run {run_id}",
         args.clients,
         args.first_id,
         args.first_id + args.clients - 1,
@@ -170,7 +221,8 @@ async fn main() -> anyhow::Result<()> {
         args.base_port,
         nodes.len(),
         args.secs,
-        args.seed
+        args.seed,
+        args.flow.name()
     );
 
     // 1. Start every client: listener, then registration. All at once; each registers on its own.
@@ -219,7 +271,8 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(async move { after_reconnect(&c).await });
         });
         spawn_expiry(c.owner.clone(), c.node.clone());
-        tasks.spawn(workload(c.clone(), args.seed, args.need_every_ms, args.disseminate, stop_rx.clone(), sim_log.clone(), totals.clone()));
+        let flow = Serve { cloud: cloud.clone(), incident_log: incident_log.clone() };
+        tasks.spawn(workload(c.clone(), args.seed, args.need_every_ms, args.disseminate, flow, stop_rx.clone(), sim_log.clone(), totals.clone()));
         if args.offline_every_ms > 0 {
             tasks.spawn(churn(c.clone(), args.seed, args.offline_every_ms, args.kill_share, stop_rx.clone(), fault_log.clone(), totals.clone()));
         }
@@ -251,19 +304,22 @@ async fn main() -> anyhow::Result<()> {
 
     let t = |a: &AtomicU64| a.load(Ordering::Relaxed);
     let summary = format!(
-        "ran {:.1} s: {} needs ({} granted, {} none available, {} while offline, {} no directory), {} faults, {} messages delivered",
+        "ran {:.1} s: {} needs ({} granted by a client owner, {} cloud resources only, {} none available, {} while offline, {} no directory, {} queued too long; cloud unreachable {}), {} faults, {} messages delivered",
         ran.as_secs_f64(),
         t(&totals.needs),
         t(&totals.granted),
+        t(&totals.cloud),
         t(&totals.none_available),
         t(&totals.offline),
         t(&totals.no_directory),
+        t(&totals.queued_too_long),
+        t(&totals.cloud_unreachable),
         t(&totals.faults),
         t(&totals.delivered)
     );
     println!("{summary}");
     let meta = format!(
-        "run_id: {run_id}\npc: {}\ncommand: {}\ngit_commit: {}\nstarted_at_ms: {}\nclients: {}\nfirst_id: {}\nseed: {}\nsecs: {}\nowner_share: {}\nneed_every_ms: {}\noffline_every_ms: {}\nkill_share: {}\ndisseminate: {}\nowner_handler: {}\nregistered: {}\nzone_subscriptions: {}\nneeds: {}\ngranted: {}\nnone_available: {}\nneeds_while_offline: {}\nno_directory: {}\nfaults: {}\ndelivered: {}\nran_s: {:.3}\n",
+        "run_id: {run_id}\npc: {}\ncommand: {}\ngit_commit: {}\nstarted_at_ms: {}\nclients: {}\nfirst_id: {}\nseed: {}\nsecs: {}\nowner_share: {}\nneed_every_ms: {}\noffline_every_ms: {}\nkill_share: {}\ndisseminate: {}\nflow: {}\nhop_limit: {}\nfanout: {}\nowner_handler: {}\nregistered: {}\nzone_subscriptions: {}\nneeds: {}\ngranted: {}\nnone_available: {}\nneeds_while_offline: {}\nno_directory: {}\ncloud_only: {}\nqueued_too_long: {}\ncloud_unreachable: {}\nfaults: {}\ndelivered: {}\nran_s: {:.3}\n",
         args.pc,
         std::env::args().collect::<Vec<_>>().join(" "),
         git_commit(),
@@ -277,6 +333,9 @@ async fn main() -> anyhow::Result<()> {
         args.offline_every_ms,
         args.kill_share,
         args.disseminate,
+        args.flow.name(),
+        args.hop_limit,
+        args.fanout,
         OWNER_HANDLER,
         t(&totals.registered),
         t(&totals.subscriptions),
@@ -285,6 +344,9 @@ async fn main() -> anyhow::Result<()> {
         t(&totals.none_available),
         t(&totals.offline),
         t(&totals.no_directory),
+        t(&totals.cloud),
+        t(&totals.queued_too_long),
+        t(&totals.cloud_unreachable),
         t(&totals.faults),
         t(&totals.delivered),
         ran.as_secs_f64()
@@ -433,6 +495,12 @@ fn spawn_expiry(owner: Arc<TempOwner>, node: Arc<PeerNode>) {
     });
 }
 
+/// The dissemination rules for every client of this run: the Contract's defaults, with the hop
+/// limit and fan-out from the command line.
+fn dissemination_config(args: &Args) -> dissemination::Config {
+    dissemination::Config { hop_limit: args.hop_limit, fanout: args.fanout, ..dissemination::Config::default() }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn start_client(
     args: &Args,
@@ -472,7 +540,7 @@ async fn start_client(
     // answers the node's and dissemination's lookups), so the lookups are filled in after start.
     let resolver = DirectoryResolver::new();
     let peers = Arc::new(ZonePeers::default());
-    let (diss, mut delivered) = Dissemination::new(id, dissemination::Config::default(), peers.clone(), diss_log.clone());
+    let (diss, mut delivered) = Dissemination::new(id, dissemination_config(args), peers.clone(), diss_log.clone());
     let owner_side = Arc::new(TempOwner::new(&offers));
     let sim_handler = Arc::new(SimHandler { owner: owner_side.clone(), offline: OnceLock::new() });
     let handler = Arc::new(WithDissemination::new(sim_handler.clone(), diss.clone()));
@@ -534,12 +602,21 @@ impl PeerSource for ZonePeers {
     }
 }
 
+/// What `workload` needs for `--flow incident` (`incident_log` None = `--flow direct`).
+#[derive(Clone)]
+struct Serve {
+    cloud: ClientMiddleware,
+    incident_log: Option<Arc<CsvLog>>,
+}
+
 /// One client's needs, at seeded random gaps, until the stop.
+#[allow(clippy::too_many_arguments)]
 async fn workload(
     c: SimClient,
     seed: u64,
     every_ms: u64,
     disseminate: bool,
+    serve: Serve,
     mut stop: watch::Receiver<bool>,
     log: Arc<CsvLog>,
     totals: Arc<Totals>,
@@ -553,22 +630,15 @@ async fn workload(
             _ = stop.wait_for(|s| *s) => return,
         }
         n += 1;
+        // The same draws in both flows, so a seed gives the same needs.
         let resource_type = 1 + rng.below(4) as i32;
         let urgency = 1 + rng.below(10) as u32;
-        let incident_id = u64::from(c.id) * 1_000_000 + n;
-        let need = Need {
-            resource_type: pb::ResourceType::try_from(resource_type).unwrap_or(pb::ResourceType::Ambulance),
-            quantity: 1,
-            urgency,
-            duration_ms: 10_000,
-            zone: c.zone,
-            incident_id: Some(incident_id),
-        };
+        let local_id = u64::from(c.id) * 1_000_000 + n;
         totals.needs.fetch_add(1, Ordering::Relaxed);
 
         if disseminate {
             let payload = format!(
-                "{{\"incident_id\":{incident_id},\"category\":\"{}\",\"severity\":{urgency},\"zone\":{{\"x\":{},\"y\":{}}}}}",
+                "{{\"incident_id\":{local_id},\"category\":\"{}\",\"severity\":{urgency},\"zone\":{{\"x\":{},\"y\":{}}}}}",
                 category(resource_type),
                 c.zone.x,
                 c.zone.y
@@ -576,50 +646,217 @@ async fn workload(
             c.diss.originate(pb::ForwardKind::IncidentSummary, zone_to_pb(c.zone), payload.into_bytes()).await;
         }
 
-        let started = Instant::now();
-        let got = acquire(&c.presence, c.node.caller(), &need).await;
-        let took = started.elapsed().as_micros();
-        let (outcome, owner, tried) = match &got {
-            Acquired::Granted { candidate, tried, .. } => ("granted", candidate.owner, tried.as_slice()),
-            Acquired::NoneAvailable { tried } => ("none_available", 0, tried.as_slice()),
-            Acquired::Offline { tried } => ("offline", 0, tried.as_slice()),
-            Acquired::NoDirectory(_) => ("no_directory", 0, &[][..]),
-        };
-        match outcome {
-            "granted" => &totals.granted,
-            "none_available" => &totals.none_available,
-            "offline" => &totals.offline,
-            _ => &totals.no_directory,
+        match &serve.incident_log {
+            Some(incident_log) => {
+                let what = Reported { category: domain_category(resource_type), severity: urgency as u8, zone: c.zone };
+                serve_incident(&c, &serve.cloud, incident_log, what, resource_type, &log, &totals).await;
+            }
+            None => serve_direct(&c, local_id, resource_type, urgency, &log, &totals).await,
         }
-        .fetch_add(1, Ordering::Relaxed);
-        let silent = tried.iter().filter(|a| a.answer == Answer::Silent).count();
-        let busy = tried.iter().filter(|a| matches!(a.answer, Answer::Busy { .. })).count();
-        log.write(&format!(
-            "{},{incident_id},{},{urgency},{outcome},{owner},{},{silent},{busy},{took}",
-            c.id,
-            resource_name(resource_type),
-            tried.len()
-        ));
+    }
+}
 
-        // The mission: P3 keeps the held copy and its local timer; the resource is used halfway
-        // (logged as speculative if the client is offline then) and given back before the lease
-        // ends (a release made offline is sent after the reconnect check).
-        if let Acquired::Granted { candidate, lease, .. } = got {
-            c.offline.held().on_grant(candidate.owner, &lease);
-            let mission = Duration::from_millis(lease.duration_ms.min(need.duration_ms)).mul_f64(0.8);
+/// `--flow direct`: P1's `acquire` searches the directory and asks the owners, best first.
+async fn serve_direct(c: &SimClient, incident_id: u64, resource_type: i32, urgency: u32, log: &CsvLog, totals: &Totals) {
+    let need = Need {
+        resource_type: pb::ResourceType::try_from(resource_type).unwrap_or(pb::ResourceType::Ambulance),
+        quantity: 1,
+        urgency,
+        duration_ms: 10_000,
+        zone: c.zone,
+        incident_id: Some(incident_id),
+    };
+    let started = Instant::now();
+    let got = acquire(&c.presence, c.node.caller(), &need).await;
+    let took = started.elapsed().as_micros();
+    let outcome = acquired_outcome(&got);
+    let (owner, tried) = match &got {
+        Acquired::Granted { candidate, tried, .. } => (candidate.owner, tried.as_slice()),
+        Acquired::NoneAvailable { tried } | Acquired::Offline { tried } => (0, tried.as_slice()),
+        Acquired::NoDirectory(_) => (0, &[][..]),
+    };
+    count(totals, outcome);
+    let silent = tried.iter().filter(|a| a.answer == Answer::Silent).count();
+    let busy = tried.iter().filter(|a| matches!(a.answer, Answer::Busy { .. })).count();
+    log.write(&format!(
+        "{},{incident_id},{},{urgency},{outcome},{owner},{},{silent},{busy},{took}",
+        c.id,
+        resource_name(resource_type),
+        tried.len()
+    ));
+    if let Acquired::Granted { candidate, lease, .. } = got {
+        let mission = mission_length(&lease);
+        let c = c.clone();
+        tokio::spawn(async move { fly_mission(&c, candidate.owner, &candidate.endpoint, lease, mission).await });
+    }
+}
+
+/// `--flow incident` (#102): P1's workflow (#101). Submit the incident; for each responder of the
+/// plan, ask the recommended owner (a client) directly, or fall back to a search if it refuses;
+/// a responder the cloud owns (owner 0) is the cloud's. After the missions, resolve the incident
+/// so the cloud frees its resources and the planner stops counting it.
+#[allow(clippy::too_many_arguments)]
+async fn serve_incident(
+    c: &SimClient,
+    cloud: &ClientMiddleware,
+    incident_log: &CsvLog,
+    what: Reported,
+    resource_type: i32,
+    log: &CsvLog,
+    totals: &Totals,
+) {
+    let started = Instant::now();
+    let report = run_incident(cloud, &c.presence, c.node.caller(), what, WorkflowSettings::default()).await;
+    let took = started.elapsed().as_micros();
+    write_incident_rows(incident_log, c.id, what, &report);
+
+    // One sim row per need, as in --flow direct: the first client owner that granted, else why not.
+    let granted: Vec<_> = report
+        .responders
+        .iter()
+        .filter_map(|r| match &r.acquired {
+            Some(Acquired::Granted { candidate, lease, .. }) => Some((candidate.clone(), lease.clone())),
+            _ => None,
+        })
+        .collect();
+    let outcome = match (&report.via, granted.first()) {
+        (_, Some(_)) => "granted",
+        (Via::Offline, None) => "offline",
+        (Via::QueuedTooLong, None) => "queued_too_long",
+        (_, None) => report
+            .responders
+            .iter()
+            .find_map(|r| r.acquired.as_ref().map(acquired_outcome))
+            .unwrap_or(if report.responders.is_empty() { "no_plan" } else { "cloud" }),
+    };
+    match report.via {
+        Via::QueuedTooLong => totals.queued_too_long.fetch_add(1, Ordering::Relaxed),
+        Via::CloudUnreachable(_) => totals.cloud_unreachable.fetch_add(1, Ordering::Relaxed),
+        Via::Cloud | Via::Offline => 0,
+    };
+    count(totals, outcome);
+    let tried: Vec<_> = report
+        .responders
+        .iter()
+        .flat_map(|r| match &r.acquired {
+            Some(Acquired::Granted { tried, .. } | Acquired::NoneAvailable { tried } | Acquired::Offline { tried }) => tried.as_slice(),
+            _ => &[],
+        })
+        .collect();
+    let silent = tried.iter().filter(|a| a.answer == Answer::Silent).count();
+    let busy = tried.iter().filter(|a| matches!(a.answer, Answer::Busy { .. })).count();
+    let owner = granted.first().map_or(0, |(cand, _)| cand.owner);
+    log.write(&format!(
+        "{},{},{},{},{outcome},{owner},{},{silent},{busy},{took}",
+        c.id,
+        report.incident_id,
+        resource_name(resource_type),
+        what.severity,
+        tried.len()
+    ));
+
+    if matches!(report.via, Via::Offline | Via::CloudUnreachable(_)) && granted.is_empty() {
+        return; // nothing open in the cloud, nothing held
+    }
+    // The missions (one per granted client resource), then the resolve. A queued-too-long
+    // incident is resolved at once (nobody needs it any more), as P1's peer program does.
+    let c = c.clone();
+    let cloud = cloud.clone();
+    let in_cloud = !matches!(report.via, Via::CloudUnreachable(_));
+    let incident_id = report.incident_id;
+    let hold_cloud = report.via == Via::Cloud && !report.responders.is_empty();
+    tokio::spawn(async move {
+        let mut missions = tokio::task::JoinSet::new();
+        for (candidate, lease) in granted {
+            let mission = mission_length(&lease);
             let c = c.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(mission / 2).await;
-                let _ = c.offline.use_lease(&lease.lease_id, "on mission"); // refused after the local timer: fine
-                tokio::time::sleep(mission / 2).await;
-                if let Some(held) = c.offline.stop_using(&lease.lease_id)
-                    && !c.node.faults().is_disconnected()
-                {
-                    let release = pb::ReleaseRequest { message_id: new_message_id(), lease_id: held.lease_id, version: held.version };
-                    c.node.caller().release(&candidate.endpoint, candidate.owner, release).await;
-                }
-            });
+            missions.spawn(async move { fly_mission(&c, candidate.owner, &candidate.endpoint, lease, mission).await });
         }
+        if hold_cloud && missions.is_empty() {
+            // Cloud resources only: hold them as long as a client mission would last.
+            tokio::time::sleep(Duration::from_millis(MISSION_MS)).await;
+        }
+        while missions.join_next().await.is_some() {}
+        if in_cloud {
+            // A disconnected client cannot reach the cloud either: wait (up to 30 s) until it is back.
+            for _ in 0..30 {
+                if !c.node.faults().is_disconnected() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            if !c.node.faults().is_disconnected() {
+                cloud.resolve(incident_id).await;
+            }
+        }
+    });
+}
+
+/// A client mission lasts 80% of the lease (at most 8 s).
+const MISSION_MS: u64 = 8_000;
+
+fn mission_length(lease: &pb::Lease) -> Duration {
+    Duration::from_millis(lease.duration_ms.min(10_000)).mul_f64(0.8)
+}
+
+/// The mission: P3 keeps the held copy and its local timer; the resource is used halfway (logged
+/// as speculative if the client is offline then) and given back before the lease ends (a release
+/// made offline is sent after the reconnect check).
+async fn fly_mission(c: &SimClient, owner: u32, endpoint: &str, lease: pb::Lease, mission: Duration) {
+    c.offline.held().on_grant(owner, &lease);
+    tokio::time::sleep(mission / 2).await;
+    let _ = c.offline.use_lease(&lease.lease_id, "on mission"); // refused after the local timer: fine
+    tokio::time::sleep(mission / 2).await;
+    if let Some(held) = c.offline.stop_using(&lease.lease_id)
+        && !c.node.faults().is_disconnected()
+    {
+        let release = pb::ReleaseRequest { message_id: new_message_id(), lease_id: held.lease_id, version: held.version };
+        c.node.caller().release(endpoint, owner, release).await;
+    }
+}
+
+fn acquired_outcome(got: &Acquired) -> &'static str {
+    match got {
+        Acquired::Granted { .. } => "granted",
+        Acquired::NoneAvailable { .. } => "none_available",
+        Acquired::Offline { .. } => "offline",
+        Acquired::NoDirectory(_) => "no_directory",
+    }
+}
+
+fn count(totals: &Totals, outcome: &str) {
+    match outcome {
+        "granted" => &totals.granted,
+        "none_available" => &totals.none_available,
+        "offline" => &totals.offline,
+        "no_directory" => &totals.no_directory,
+        "cloud" => &totals.cloud,
+        _ => return, // queued_too_long / no_plan: counted by the via totals
+    }
+    .fetch_add(1, Ordering::Relaxed);
+}
+
+/// P1's incidents log (crates/client/src/bin/peer.rs `write_log`): one row per responder, or one
+/// row with slot 0 when the incident got no responders. The same columns, so phase2 reads both.
+fn write_incident_rows(log: &CsvLog, me: u32, what: Reported, report: &IncidentReport) {
+    let via = match report.via {
+        Via::Cloud => "cloud",
+        Via::CloudUnreachable(_) => "peers_only",
+        Via::QueuedTooLong => "queued_too_long",
+        Via::Offline => "offline",
+    };
+    let head = format!(
+        "{me},{},{},{:?},{},{via},{},{}",
+        report.incident_id, report.request_id, what.category, what.severity, report.plan_us, report.queued_ms
+    );
+    if report.responders.is_empty() {
+        log.write(&format!("{head},0,,,no_plan,,,false,0"));
+    }
+    for (slot, r) in report.responders.iter().enumerate() {
+        let (rec_owner, rec_id) = r.recommended.map_or((String::new(), String::new()), |(o, id)| (o.to_string(), id.to_string()));
+        let outcome = r.acquired.as_ref().map_or("cloud", acquired_outcome);
+        let (got_owner, got_id) = r.granted().map_or((String::new(), String::new()), |(o, id)| (o.to_string(), id.to_string()));
+        log.write(&format!("{head},{},{rec_owner},{rec_id},{outcome},{got_owner},{got_id},{},{}", slot + 1, r.used_fallback(), r.took_us));
     }
 }
 
@@ -672,6 +909,7 @@ async fn churn(
 }
 
 const SIM_HEADER: &str = "run_id,client_id,incident_id,resource_type,urgency,outcome,owner,tried,silent,busy,latency_us,wall_ts_us";
+const INCIDENT_HEADER: &str = "run_id,client_id,incident_id,request_id,category,severity,via,plan_us,queued_ms,slot,recommended_owner,recommended_resource,outcome,granted_owner,granted_resource,fallback,plan_to_done_us,wall_ts_us";
 const FAULT_HEADER: &str = "run_id,client_id,event,duration_ms,wall_ts_us";
 
 /// A small CSV log shared by every client in the process: `run_id` first, `wall_ts_us` last.
@@ -752,6 +990,16 @@ fn category(t: i32) -> &'static str {
     }
 }
 
+/// The incident category for a drawn resource type (1 ambulance .. 4 supply truck).
+fn domain_category(t: i32) -> Category {
+    match t {
+        1 => Category::Medical,
+        2 => Category::Fire,
+        3 => Category::Rescue,
+        _ => Category::Supply,
+    }
+}
+
 fn unix_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -797,5 +1045,20 @@ mod tests {
         assert!((0..1000).all(|_| r.below(5) < 5));
         let mean = (0..20_000).map(|_| r.exp(1000.0)).sum::<f64>() / 20_000.0;
         assert!((900.0..1100.0).contains(&mean), "mean gap {mean}");
+    }
+
+    #[test]
+    fn hop_limit_and_fanout_come_from_the_command_line() {
+        use clap::Parser;
+        let parse = |extra: &[&str]| super::Args::try_parse_from([&["simulator"][..], extra].concat());
+        let cfg = super::dissemination_config(&parse(&[]).unwrap());
+        assert_eq!((cfg.hop_limit, cfg.fanout), (3, 3), "the Contract's defaults");
+        for h in [2, 3, 4] {
+            let cfg = super::dissemination_config(&parse(&["--hop-limit", &h.to_string()]).unwrap());
+            assert_eq!(cfg.hop_limit, h);
+            assert_eq!(cfg.seen_ttl_ms, client::dissemination::Config::default().seen_ttl_ms);
+        }
+        assert_eq!(super::dissemination_config(&parse(&["--fanout", "2"]).unwrap()).fanout, 2);
+        assert!(parse(&["--hop-limit", "0"]).is_err(), "0 hops would never send");
     }
 }

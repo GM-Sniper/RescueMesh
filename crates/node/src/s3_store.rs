@@ -1458,6 +1458,18 @@ mod tests {
         assert!(s.pending(10).await.unwrap().is_empty());
     }
 
+    /// `--resource-count 0`: an empty bucket gets no resources, and a request is still queued.
+    #[tokio::test]
+    async fn with_no_resources_nothing_is_seeded_and_a_request_is_queued() {
+        use crate::s3_race_tests::{incident, plan, store};
+        let fake = crate::fake_s3::FakeS3::start().await;
+        let s = store(&fake, "noresources", 10_000, 0).await;
+        let snap = s.snapshot().await.unwrap();
+        assert!(snap.resources.is_empty() && snap.assignments.is_empty());
+        assert_eq!(s.commit("r1", incident(1), plan(1, &[])).await, CommitOutcome::Pending);
+        assert_eq!(s.pending(10).await.unwrap().len(), 1);
+    }
+
     #[test]
     fn request_keys_stay_one_path_segment() {
         assert_eq!(request_key("3f2a-9c_x.1"), "requests/3f2a-9c_x.1");
@@ -1507,6 +1519,7 @@ mod tests {
                 location: Zone::new(0, 0),
                 lease_expiry: 0,
                 owner: 0, // NOTE(P4 -> P1/P3): #97 added Resource.owner (0 = cloud); #98 may replace it
+                lease_duration_ms: 0,
             })
             .collect()
     }

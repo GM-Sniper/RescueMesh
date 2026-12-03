@@ -35,7 +35,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::pb;
 use futures_util::stream::{self, StreamExt};
@@ -165,8 +165,26 @@ impl AssignmentRecord {
     }
 }
 
+/// For the planner's view only: an ACTIVE record stops counting this long after its lease must
+/// have ended, so a lost release does not hide a resource for good.
+const LEASE_GRACE: Duration = Duration::from_secs(5);
+/// The longest a record is counted; also used when its times say nothing.
+const MAX_LEASE_COUNTED: Duration = Duration::from_secs(600);
+
+/// How long after this node received `u` it still counts as lent: the lease's own length (the
+/// difference of two times on the OWNER's clock, so clock skew does not matter) plus the grace.
+/// After a renewal this over-estimates, which is the safe direction.
+fn counted_for(u: &pb::AssignmentUpdate) -> Duration {
+    match u.expires_at_ms.checked_sub(u.created_at_ms) {
+        Some(ms) if ms > 0 => Duration::from_millis(ms).min(MAX_LEASE_COUNTED) + LEASE_GRACE,
+        _ => MAX_LEASE_COUNTED,
+    }
+}
+
 pub struct AssignmentStore {
     map: Mutex<HashMap<String, pb::AssignmentUpdate>>,
+    /// lease_id -> when THIS node took the version in `map` (not stored: a reload restarts it).
+    received: Mutex<HashMap<String, Instant>>,
     s3: Option<Arc<S3Store>>,
     queue: Mutex<HashMap<String, pb::AssignmentUpdate>>,
     wake: Notify,
@@ -180,6 +198,7 @@ impl AssignmentStore {
     pub fn new(s3: Option<Arc<S3Store>>) -> Self {
         AssignmentStore {
             map: Mutex::new(HashMap::new()),
+            received: Mutex::new(HashMap::new()),
             s3,
             queue: Mutex::new(HashMap::new()),
             wake: Notify::new(),
@@ -201,6 +220,7 @@ impl AssignmentStore {
             Some(cur) if cur.version >= u.version => return (false, cur.version), // same version = a retry
             _ => {
                 m.insert(u.lease_id.clone(), u.clone());
+                self.received.lock().unwrap().insert(u.lease_id.clone(), Instant::now());
             }
         }
         let v = u.version;
@@ -232,12 +252,21 @@ impl AssignmentStore {
     }
 
     /// #97 (planner offers): units held by ACTIVE leases, per (owner, resource_id), summed over
-    /// every owner in one pass. State only (as the owner last said): the owner's
-    /// `expires_at_ms` is another machine's clock and is never compared here. Units 0 count as 1.
+    /// every owner in one pass. The owner's `expires_at_ms` is another machine's clock and is
+    /// never compared with ours; a record whose lease must have ended by now (`counted_for`,
+    /// from this node's receipt) is not counted, so a lost release cannot hide a resource for
+    /// good. The owner's lease still decides every request. Units 0 count as 1.
     pub fn active_units(&self) -> HashMap<(u32, u64), u32> {
+        self.active_units_at(Instant::now())
+    }
+
+    fn active_units_at(&self, now: Instant) -> HashMap<(u32, u64), u32> {
         let mut out: HashMap<(u32, u64), u32> = HashMap::new();
-        for u in self.map.lock().unwrap().values() {
-            if u.state == pb::LeaseState::Active as i32 {
+        let map = self.map.lock().unwrap();
+        let received = self.received.lock().unwrap();
+        for u in map.values() {
+            let live = received.get(&u.lease_id).is_none_or(|at| now.saturating_duration_since(*at) < counted_for(u));
+            if live && u.state == pb::LeaseState::Active as i32 {
                 let n = out.entry((u.owner, u.resource_id)).or_default();
                 *n = n.saturating_add(units_or_one(u.units));
             }
@@ -298,6 +327,7 @@ impl AssignmentStore {
                     Stored::Good(u) => {
                         loaded += 1;
                         if m.get(&u.lease_id).is_none_or(|cur| cur.version < u.version) {
+                            self.received.lock().unwrap().insert(u.lease_id.clone(), Instant::now());
                             m.insert(u.lease_id.clone(), u);
                         }
                     }

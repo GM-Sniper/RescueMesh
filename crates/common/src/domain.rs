@@ -92,6 +92,9 @@ pub struct Resource {
     // before this field load as cloud resources.
     #[serde(default)]
     pub owner: u32,
+    /// How long a lease of an owned resource lasts, from its offer; 0 = not set.
+    #[serde(default)]
+    pub lease_duration_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

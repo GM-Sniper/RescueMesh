@@ -126,6 +126,7 @@ message Assignment {
   double score = 3;
   uint64 created_at_ms = 4;  // v4: unix ms when the assignment was made; 0 = not set
   uint64 expires_at_ms = 5;  // v4: unix ms when it ends; 0 = not set
+  uint32 owner = 6;          // the client that owns the resource: ask it; 0 = a cloud resource
 }
 
 message Plan {
