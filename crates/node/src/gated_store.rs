@@ -127,7 +127,7 @@ mod tests {
     async fn one_resource_plan(store: &InMemoryStore, incident_id: u64) -> Plan {
         let resource_id = store.snapshot().await.unwrap().resources[0].id;
         Plan {
-            assignments: vec![Assignment { incident_id, resource_id, score: 1.0 }],
+            assignments: vec![Assignment { incident_id, resource_id, score: 1.0, owner: 0 }],
             ..empty_plan(incident_id)
         }
     }

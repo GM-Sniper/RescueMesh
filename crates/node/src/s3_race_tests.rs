@@ -53,6 +53,7 @@ pub(crate) fn plan(incident_id: u64, resource_ids: &[u64]) -> Plan {
                 incident_id,
                 resource_id,
                 score: 0.5,
+                owner: 0,
             })
             .collect(),
     }
@@ -97,7 +98,8 @@ pub(crate) fn violations(fake: &FakeS3, bucket: &str) -> Vec<String> {
         .collect();
     for rec in &records {
         let who = format!("incident {}", rec.plan.incident_id);
-        for a in &rec.plan.assignments {
+        // Design B: only cloud resources are claimed; an owned one may be in several plans.
+        for a in rec.plan.assignments.iter().filter(|a| a.is_cloud()) {
             if let Some(other) = owner.insert(a.resource_id, who.clone()) {
                 bad.push(format!("R{} is in two committed plans: {other} and {who}", a.resource_id));
             }
@@ -407,7 +409,7 @@ async fn takeover_swap_on_a_claim_deleted_meanwhile_looks_again_and_commits() {
     let ghost = Claim {
         request_id: "ghost".into(),
         attempt_id: "x".into(),
-        assignment: Assignment { incident_id: 9, resource_id: 1, score: 0.5 },
+        assignment: Assignment { incident_id: 9, resource_id: 1, score: 0.5, owner: 0 },
         expires_at_ms: 1, // long expired, and its attempt never decided
         confirmed: false,
     };

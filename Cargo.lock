@@ -232,6 +232,7 @@ dependencies = [
  "protox",
  "rand",
  "serde",
+ "serde_json",
  "toml",
  "tonic",
  "tonic-prost",

@@ -110,7 +110,9 @@ pub async fn run_once_at(state: &Arc<NodeState>, now_ms: u64, now: Instant) -> R
             continue;
         }
 
-        let snapshot = store.snapshot().await?;
+        let mut snapshot = store.snapshot().await?;
+        // Design B (#100): a queued incident is planned over the free client offers too.
+        crate::planner_offers::add_client_offers(state, &mut snapshot, now_ms);
         let (incident, weights, planner_config) =
             (entry.incident.clone(), state.config.weights, state.config.planner);
         // CPU work: off the async threads, like the Submit handler, so heartbeats never wait.
@@ -123,6 +125,8 @@ pub async fn run_once_at(state: &Arc<NodeState>, now_ms: u64, now: Instant) -> R
             break; // still nothing free for the oldest: the younger ones wait too
         }
 
+        // Design B: the plan may name owned resources too; `commit` claims only the cloud
+        // ones, so this re-plan never holds an owner's resource (resolve frees only claims).
         match store.commit(&entry.request_id, entry.incident.clone(), plan).await {
             CommitOutcome::Committed => {
                 tracing::debug!(request_id = %entry.request_id, waited_ms = now_ms.saturating_sub(entry.since_ms),
