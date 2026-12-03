@@ -118,6 +118,18 @@ struct AssignmentRecord {
     state: i32,
     created_at_ms: u64,
     expires_at_ms: u64,
+    /// How many units the lease lends. A copy written before `units` existed reads as 1.
+    #[serde(default = "one_unit")]
+    units: u32,
+}
+
+fn one_unit() -> u32 {
+    1
+}
+
+/// `units` as stored and served: 0 (an older sender, or unset) means 1.
+fn units_or_one(units: u32) -> u32 {
+    units.max(1)
 }
 
 impl AssignmentRecord {
@@ -133,6 +145,7 @@ impl AssignmentRecord {
             state: u.state,
             created_at_ms: u.created_at_ms,
             expires_at_ms: u.expires_at_ms,
+            units: units_or_one(u.units),
         }
     }
     fn to_pb(&self) -> pb::AssignmentUpdate {
@@ -147,6 +160,7 @@ impl AssignmentRecord {
             state: self.state,
             created_at_ms: self.created_at_ms,
             expires_at_ms: self.expires_at_ms,
+            units: units_or_one(self.units),
         }
     }
 }
@@ -179,7 +193,9 @@ impl AssignmentStore {
 
     /// Keeps `u` if its version is higher than the one held. Returns (taken, version now held).
     /// Taken before the backup is loaded too: the load keeps the higher version of the two.
-    pub fn record(&self, u: pb::AssignmentUpdate) -> (bool, u64) {
+    /// `units` 0 (an older sender) is kept as 1.
+    pub fn record(&self, mut u: pb::AssignmentUpdate) -> (bool, u64) {
+        u.units = units_or_one(u.units);
         let mut m = self.map.lock().unwrap();
         match m.get(&u.lease_id) {
             Some(cur) if cur.version >= u.version => return (false, cur.version), // same version = a retry

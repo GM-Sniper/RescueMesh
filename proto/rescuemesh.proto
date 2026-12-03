@@ -430,6 +430,7 @@ message AssignmentUpdate {
   LeaseState state = 8;
   uint64 created_at_ms = 9;     // owner's clock: when the lease was granted
   uint64 expires_at_ms = 10;    // owner's clock: when it ends
+  uint32 units = 11;            // how many units this lease lends; 0 means 1 (older senders)
 }
 
 message AssignmentUpdateReply {} // OK (also for a lower version: a late copy, ignored)

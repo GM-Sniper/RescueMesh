@@ -23,6 +23,7 @@ pub(crate) fn update(lease: &str, resource_id: u64, version: u64, state: pb::Lea
         state: state as i32,
         created_at_ms: 1_000,
         expires_at_ms: 11_000 + version,
+        units: 1,
     }
 }
 
@@ -377,4 +378,74 @@ async fn a_valid_update_replaces_an_unreadable_stored_object() {
         assert!(t.elapsed() < Duration::from_secs(5), "not replaced in the storage: {counts:?} {got:?}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// `units` (how many units a lease lends) survives memory, the backup, a reload and both reads;
+/// 0 (an older sender) is kept as 1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn units_survive_the_backup_and_a_reload_and_zero_means_one() {
+    use pb::LeaseState::*;
+    let fake = FakeS3::start().await;
+    let first = Arc::new(AssignmentStore::new(Some(s3(&fake, "asg-units").await)));
+    first.spawn_load(FIRST, CAP);
+    audit_when_loaded(&first).await;
+    first.spawn_backup();
+    let mut three = update("L1", 501, 1, Active);
+    three.units = 3;
+    first.record(three);
+    let mut zero = update("L2", 501, 1, Active);
+    zero.units = 0;
+    first.record(zero);
+    let units = |v: Vec<pb::AssignmentUpdate>| v.into_iter().map(|u| (u.lease_id, u.units)).collect::<Vec<_>>();
+    let want = vec![("L1".to_string(), 3), ("L2".into(), 1)];
+    assert_eq!(units(audit_call(&first).await.unwrap()), want, "in memory");
+    // Restart: a new node on the same storage.
+    let t = Instant::now();
+    loop {
+        let node = Arc::new(AssignmentStore::new(Some(s3(&fake, "asg-units").await)));
+        node.spawn_load(FIRST, CAP);
+        let got = units(audit_when_loaded(&node).await);
+        if got == want {
+            assert_eq!(units(audit_of(&node, 10_001).await.unwrap()), want, "AuditAssignments(owner)");
+            assert_eq!(units(active_call(&node, 10_001).await.unwrap()), want, "ActiveAssignments");
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "after a restart: {got:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // A higher version still wins, and carries its own units.
+    let mut two = update("L1", 501, 2, Active);
+    two.units = 2;
+    assert_eq!(first.record(two), (true, 2));
+    let mut late = update("L1", 501, 1, Active);
+    late.units = 9;
+    assert_eq!(first.record(late), (false, 2));
+    assert_eq!(units(audit_call(&first).await.unwrap())[0], ("L1".to_string(), 2));
+}
+
+/// A record stored before `units` existed (D-29 format, with `owner`) loads, as 1 unit; a stored
+/// `"units":0` too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stored_record_without_units_loads_as_one_unit() {
+    let fake = FakeS3::start().await;
+    let gw = s3(&fake, "asg-units-old").await;
+    store_bytes(
+        &fake,
+        "asg-units-old",
+        "L-old",
+        r#"{"request_id":"u-old","lease_id":"L-old","resource_id":501,"owner":10001,"holder":10009,"incident_id":7,"version":3,"state":1,"created_at_ms":1000,"expires_at_ms":2000}"#,
+    )
+    .await;
+    store_bytes(
+        &fake,
+        "asg-units-old",
+        "L-zero",
+        r#"{"request_id":"u-zero","lease_id":"L-zero","resource_id":501,"owner":10001,"holder":10009,"incident_id":null,"version":1,"state":1,"created_at_ms":1000,"expires_at_ms":2000,"units":0}"#,
+    )
+    .await;
+    let node = Arc::new(AssignmentStore::new(Some(gw)));
+    assert_eq!(node.load_backup().await.unwrap(), (2, 0), "loaded, skipped");
+    let got: Vec<_> = audit_of(&node, 10_001).await.unwrap().into_iter().map(|u| (u.lease_id, u.version, u.units)).collect();
+    assert_eq!(got, vec![("L-old".to_string(), 3, 1), ("L-zero".into(), 1, 1)]);
+    assert_eq!(active_call(&node, 10_001).await.unwrap().iter().map(|u| u.units).collect::<Vec<_>>(), vec![1, 1]);
 }
