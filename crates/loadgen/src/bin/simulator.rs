@@ -108,6 +108,13 @@ struct Args {
     /// Disseminate an incident summary to the zone with every need.
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     disseminate: bool,
+    /// Dissemination: most hops a message travels from its origin (Contract default 3). For the
+    /// hop-limit experiment (2, 3, 4): every PC of one run must use the same value.
+    #[arg(long, default_value_t = dissemination::Config::default().hop_limit, value_parser = clap::value_parser!(u32).range(1..))]
+    hop_limit: u32,
+    /// Dissemination: peers each client passes a new message on to (Contract default 3).
+    #[arg(long, default_value_t = dissemination::Config::default().fanout)]
+    fanout: usize,
     /// Name of this machine in the log file names, e.g. pc1.
     #[arg(long, default_value = "pc1")]
     pc: String,
@@ -263,7 +270,7 @@ async fn main() -> anyhow::Result<()> {
     );
     println!("{summary}");
     let meta = format!(
-        "run_id: {run_id}\npc: {}\ncommand: {}\ngit_commit: {}\nstarted_at_ms: {}\nclients: {}\nfirst_id: {}\nseed: {}\nsecs: {}\nowner_share: {}\nneed_every_ms: {}\noffline_every_ms: {}\nkill_share: {}\ndisseminate: {}\nowner_handler: {}\nregistered: {}\nzone_subscriptions: {}\nneeds: {}\ngranted: {}\nnone_available: {}\nneeds_while_offline: {}\nno_directory: {}\nfaults: {}\ndelivered: {}\nran_s: {:.3}\n",
+        "run_id: {run_id}\npc: {}\ncommand: {}\ngit_commit: {}\nstarted_at_ms: {}\nclients: {}\nfirst_id: {}\nseed: {}\nsecs: {}\nowner_share: {}\nneed_every_ms: {}\noffline_every_ms: {}\nkill_share: {}\ndisseminate: {}\nhop_limit: {}\nfanout: {}\nowner_handler: {}\nregistered: {}\nzone_subscriptions: {}\nneeds: {}\ngranted: {}\nnone_available: {}\nneeds_while_offline: {}\nno_directory: {}\nfaults: {}\ndelivered: {}\nran_s: {:.3}\n",
         args.pc,
         std::env::args().collect::<Vec<_>>().join(" "),
         git_commit(),
@@ -277,6 +284,8 @@ async fn main() -> anyhow::Result<()> {
         args.offline_every_ms,
         args.kill_share,
         args.disseminate,
+        args.hop_limit,
+        args.fanout,
         OWNER_HANDLER,
         t(&totals.registered),
         t(&totals.subscriptions),
@@ -433,6 +442,12 @@ fn spawn_expiry(owner: Arc<TempOwner>, node: Arc<PeerNode>) {
     });
 }
 
+/// The dissemination rules for every client of this run: the Contract's defaults, with the hop
+/// limit and fan-out from the command line.
+fn dissemination_config(args: &Args) -> dissemination::Config {
+    dissemination::Config { hop_limit: args.hop_limit, fanout: args.fanout, ..dissemination::Config::default() }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn start_client(
     args: &Args,
@@ -472,7 +487,7 @@ async fn start_client(
     // answers the node's and dissemination's lookups), so the lookups are filled in after start.
     let resolver = DirectoryResolver::new();
     let peers = Arc::new(ZonePeers::default());
-    let (diss, mut delivered) = Dissemination::new(id, dissemination::Config::default(), peers.clone(), diss_log.clone());
+    let (diss, mut delivered) = Dissemination::new(id, dissemination_config(args), peers.clone(), diss_log.clone());
     let owner_side = Arc::new(TempOwner::new(&offers));
     let sim_handler = Arc::new(SimHandler { owner: owner_side.clone(), offline: OnceLock::new() });
     let handler = Arc::new(WithDissemination::new(sim_handler.clone(), diss.clone()));
@@ -797,5 +812,20 @@ mod tests {
         assert!((0..1000).all(|_| r.below(5) < 5));
         let mean = (0..20_000).map(|_| r.exp(1000.0)).sum::<f64>() / 20_000.0;
         assert!((900.0..1100.0).contains(&mean), "mean gap {mean}");
+    }
+
+    #[test]
+    fn hop_limit_and_fanout_come_from_the_command_line() {
+        use clap::Parser;
+        let parse = |extra: &[&str]| super::Args::try_parse_from([&["simulator"][..], extra].concat());
+        let cfg = super::dissemination_config(&parse(&[]).unwrap());
+        assert_eq!((cfg.hop_limit, cfg.fanout), (3, 3), "the Contract's defaults");
+        for h in [2, 3, 4] {
+            let cfg = super::dissemination_config(&parse(&["--hop-limit", &h.to_string()]).unwrap());
+            assert_eq!(cfg.hop_limit, h);
+            assert_eq!(cfg.seen_ttl_ms, client::dissemination::Config::default().seen_ttl_ms);
+        }
+        assert_eq!(super::dissemination_config(&parse(&["--fanout", "2"]).unwrap()).fanout, 2);
+        assert!(parse(&["--hop-limit", "0"]).is_err(), "0 hops would never send");
     }
 }

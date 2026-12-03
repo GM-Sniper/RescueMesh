@@ -56,15 +56,29 @@ fn main() -> anyhow::Result<()> {
         if logs.versions.values().collect::<std::collections::BTreeSet<_>>().len() > 1 {
             println!("WARNING: this run's PCs ran different loadgen versions; its numbers mix two versions");
         }
+        let settings = logs.settings();
+        if let Some(s) = &settings {
+            println!("simulator: {s}");
+            if s.contains('/') {
+                println!("WARNING: this run's PCs ran the simulator with different settings");
+            }
+        }
         print_run(&m, &logs);
-        all.push((run_id, m, logs.version()));
+        all.push((run_id, m, logs.version(), settings));
     }
     if all.len() > 1 {
-        let versions: std::collections::BTreeSet<&str> = all.iter().map(|(_, _, v)| v.as_str()).collect();
+        let versions: std::collections::BTreeSet<&str> = all.iter().map(|(_, _, v, _)| v.as_str()).collect();
         if versions.len() > 1 {
             println!("WARNING: the runs below were produced by different loadgen versions ({}): not the same conditions (issue #81)", versions.into_iter().collect::<Vec<_>>().join(", "));
         }
-        let runs: Vec<(String, Metrics)> = all.into_iter().map(|(r, m, _)| (r, m)).collect();
+        let settings: std::collections::BTreeSet<&str> = all.iter().filter_map(|(_, _, _, s)| s.as_deref()).collect();
+        if settings.len() > 1 {
+            println!("WARNING: the runs below used different simulator settings: not the same conditions");
+            for s in settings {
+                println!("  {s}");
+            }
+        }
+        let runs: Vec<(String, Metrics)> = all.into_iter().map(|(r, m, _, _)| (r, m)).collect();
         print_across(&runs);
     }
     Ok(())
@@ -154,6 +168,34 @@ struct Logs {
     /// meta file name -> the `git_commit` it records (the simulator's and loadgen's meta files):
     /// which loadgen version produced the run's numbers (issue #81).
     versions: BTreeMap<String, String>,
+    /// sim-meta file name -> the simulator settings it records (`clients`, `hop_limit`, ...).
+    sim_meta: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// The simulator settings that make two runs different conditions (issue #104: compare only runs
+/// under the same conditions). `clients` is summed over the PCs; the rest must agree.
+const SIM_SETTINGS: [&str; 5] = ["hop_limit", "fanout", "offline_every_ms", "need_every_ms", "owner_share"];
+
+impl Logs {
+    /// The run's simulator settings, e.g. "300 clients on 3 PCs, hop_limit 3, fanout 3, ...";
+    /// None without simulator meta files. A setting that differs between PCs is shown as "a/b".
+    /// Meta files from before `--hop-limit` have no hop_limit or fanout: those were always 3.
+    fn settings(&self) -> Option<String> {
+        if self.sim_meta.is_empty() {
+            return None;
+        }
+        let clients: u64 = self.sim_meta.values().filter_map(|m| m.get("clients")?.parse::<u64>().ok()).sum();
+        let mut parts = vec![format!("{clients} clients on {} PC(s)", self.sim_meta.len())];
+        for key in SIM_SETTINGS {
+            let default = matches!(key, "hop_limit" | "fanout").then(|| "3".to_string());
+            let vals: std::collections::BTreeSet<String> =
+                self.sim_meta.values().filter_map(|m| m.get(key).cloned().or_else(|| default.clone())).collect();
+            if !vals.is_empty() {
+                parts.push(format!("{key} {}", vals.into_iter().collect::<Vec<_>>().join("/")));
+            }
+        }
+        Some(parts.join(", "))
+    }
 }
 
 impl Logs {
@@ -178,7 +220,11 @@ impl Logs {
                 // sim-meta-<pc>.txt (simulator) or <run>.meta.txt (loadgen): keep the commit.
                 let text = fs::read_to_string(&p)?;
                 if let Some(c) = text.lines().find_map(|l| l.strip_prefix("git_commit: ")) {
-                    logs.versions.insert(name, c.trim().to_string());
+                    logs.versions.insert(name.clone(), c.trim().to_string());
+                }
+                if name.starts_with("sim-meta") {
+                    let fields = text.lines().filter_map(|l| l.split_once(": ")).map(|(k, v)| (k.trim().to_string(), v.trim().to_string()));
+                    logs.sim_meta.insert(name, fields.collect());
                 }
                 continue;
             }
@@ -714,6 +760,25 @@ mod tests {
         assert_eq!(logs.sim.rows.len(), 1);
         fs::write(dir.join("sim-meta-pc3.txt"), "git_commit: 1e3fb42-dirty\n").unwrap();
         assert_eq!(Logs::load(&dir, "r").unwrap().version(), "1e3fb42-dirty + 54f5e51");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Issue #104: a run says its simulator settings, so hop limits 2, 3 and 4 never average together.
+    #[test]
+    fn the_run_settings_come_from_the_simulator_meta_files() {
+        let dir = std::env::temp_dir().join(format!("rescuemesh-phase2-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(Logs::load(&dir, "r").unwrap().settings(), None); // no simulator: nothing to say
+        let meta = |clients, hops: &str| format!("git_commit: abc\nclients: {clients}\n{hops}fanout: 3\noffline_every_ms: 0\nneed_every_ms: 10000\nowner_share: 0.3\n");
+        fs::write(dir.join("sim-meta-pc1.txt"), meta(100, "hop_limit: 2\n")).unwrap();
+        fs::write(dir.join("sim-meta-pc2.txt"), meta(100, "hop_limit: 2\n")).unwrap();
+        assert_eq!(
+            Logs::load(&dir, "r").unwrap().settings().unwrap(),
+            "200 clients on 2 PC(s), hop_limit 2, fanout 3, offline_every_ms 0, need_every_ms 10000, owner_share 0.3"
+        );
+        fs::write(dir.join("sim-meta-pc3.txt"), meta(100, "")).unwrap(); // before --hop-limit: it was 3
+        assert!(Logs::load(&dir, "r").unwrap().settings().unwrap().contains("hop_limit 2/3"));
         let _ = fs::remove_dir_all(&dir);
     }
 
