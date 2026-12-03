@@ -68,7 +68,9 @@ async fn offers(regs: Vec<pb::Registration>, leases: Vec<pb::AssignmentUpdate>, 
     if loaded {
         asg.load_backup().await.unwrap();
     }
-    PlannerOffers::new(dir, asg, cloud.iter().copied())
+    let p = PlannerOffers::new(dir, asg);
+    p.set_cloud_ids(cloud.iter().copied());
+    p
 }
 
 fn keys(rs: &[Resource]) -> Vec<(u32, u64, u32)> {
@@ -174,8 +176,29 @@ async fn directory_not_ready_returns_nothing() {
     let asg = Arc::new(AssignmentStore::new(None));
     asg.load_backup().await.unwrap();
     let dir = Arc::new(MemoryFirstStore::unready(None, crate::memory_first::Times::default()));
-    let p = PlannerOffers::new(dir, asg, []);
+    let p = PlannerOffers::new(dir, asg);
+    p.set_cloud_ids([]);
     assert!(p.offers_for_planning(NOW).is_empty());
+}
+
+#[tokio::test]
+async fn no_cloud_resources_a_default_looking_id_is_returned() {
+    // The final system (#100): the store holds no cloud resources, so ids 1..=10 (what the
+    // default seed would use) are ordinary client offers.
+    let p = offers(vec![reg(11, vec![offer(3, 1), offer(10, 1)])], vec![], true, &[]).await;
+    assert_eq!(keys(&p.offers_for_planning(NOW + 1)), vec![(11, 3, 1), (11, 10, 1)]);
+}
+
+#[tokio::test]
+async fn cloud_ids_not_known_yet_returns_nothing() {
+    let dir = Arc::new(MemoryFirstStore::new());
+    assert!(dir.put(reg(11, vec![offer(1101, 1)]), None, NOW).await.unwrap());
+    let asg = Arc::new(AssignmentStore::new(None));
+    asg.load_backup().await.unwrap();
+    let p = PlannerOffers::new(dir, asg);
+    assert!(p.offers_for_planning(NOW + 1).is_empty());
+    p.set_cloud_ids([]);
+    assert_eq!(p.offers_for_planning(NOW + 1).len(), 1);
 }
 
 #[tokio::test]

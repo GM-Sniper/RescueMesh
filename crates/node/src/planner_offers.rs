@@ -10,10 +10,13 @@
 //!
 //! An offer is keyed by (owner, resource_id): two owners may use the same id and both appear.
 //! Nothing is returned until BOTH stores are ready (the directory rebuilt, the lease backup
-//! loaded): a half-built view could name a leased offer as free.
+//! loaded): a half-built view could name a leased offer as free. Nor until the cloud's own
+//! resource ids are known: they come from what this node's store actually holds (read once at
+//! start, `set_cloud_ids`), never from a default list. In the final system (#100) the store
+//! seeds nothing, so the set is empty and no offer is skipped as a clash.
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use common::conversions::resource_from_pb;
 use common::domain::{Resource, ResourceId};
@@ -25,25 +28,23 @@ use crate::memory_first::MemoryFirstStore;
 pub struct PlannerOffers {
     directory: Arc<MemoryFirstStore>,
     assignments: Arc<AssignmentStore>,
-    /// The cloud's own resource ids (owner 0). An offer with one of these ids is skipped: the
-    /// planner and the claims key on the id alone today.
-    cloud_ids: HashSet<ResourceId>,
+    /// The cloud's own resource ids (owner 0), as this node's store holds them; unset until read.
+    /// An offer with one of these ids is skipped: the planner and the claims key on the id alone.
+    cloud_ids: OnceLock<HashSet<ResourceId>>,
     /// (owner, resource_id) already logged as skipped, so each is logged once, not per Submit.
     logged: Mutex<HashSet<(u32, ResourceId)>>,
 }
 
 impl PlannerOffers {
-    pub fn new(
-        directory: Arc<MemoryFirstStore>,
-        assignments: Arc<AssignmentStore>,
-        cloud_ids: impl IntoIterator<Item = ResourceId>,
-    ) -> Self {
-        PlannerOffers {
-            directory,
-            assignments,
-            cloud_ids: cloud_ids.into_iter().collect(),
-            logged: Mutex::new(HashSet::new()),
-        }
+    /// Returns nothing until `set_cloud_ids` has been called.
+    pub fn new(directory: Arc<MemoryFirstStore>, assignments: Arc<AssignmentStore>) -> Self {
+        PlannerOffers { directory, assignments, cloud_ids: OnceLock::new(), logged: Mutex::new(HashSet::new()) }
+    }
+
+    /// The ids of the resources this node's store holds (owner 0): the ones it loaded or seeded
+    /// at start, empty with no cloud resources. Set once; a later call changes nothing.
+    pub fn set_cloud_ids(&self, ids: impl IntoIterator<Item = ResourceId>) {
+        let _ = self.cloud_ids.set(ids.into_iter().collect());
     }
 
     /// The free client offers at `now_ms` (this node's clock, unix ms), sorted by
@@ -51,8 +52,9 @@ impl PlannerOffers {
     /// `quantity` = units not held by an ACTIVE lease, `location` = the offer's zone (else the
     /// client's zone), `lease_expiry` = 0. Skipped: offers marked not available, with nothing
     /// left, with an id of a cloud resource, or that are not valid (type unspecified, bad zone).
-    /// Empty until both stores are ready.
+    /// Empty until both stores are ready and the cloud ids are known.
     pub fn offers_for_planning(&self, now_ms: u64) -> Vec<Resource> {
+        let Some(cloud_ids) = self.cloud_ids.get() else { return Vec::new() };
         if !self.directory.is_ready() || !self.assignments.is_loaded() {
             return Vec::new();
         }
@@ -67,7 +69,7 @@ impl PlannerOffers {
                     self.log_once(key, "the same resource id twice in one registration; the first kept");
                     continue;
                 }
-                if self.cloud_ids.contains(&offer.resource_id) {
+                if cloud_ids.contains(&offer.resource_id) {
                     self.log_once(key, "id clashes with a cloud resource (owner 0); offer skipped");
                     continue;
                 }
