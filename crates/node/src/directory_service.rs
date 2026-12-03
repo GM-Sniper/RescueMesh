@@ -362,6 +362,7 @@ mod tests {
             state: state as i32,
             created_at_ms: 1_000,
             expires_at_ms: 11_000,
+            units: 1,
         };
         assert_eq!(
             service().update_assignment(Request::new(u(1, Active))).await.unwrap_err().code(),
