@@ -30,7 +30,7 @@ mod reconnect;
 
 pub use csv::{CsvRow, OfflineCsv};
 pub use held::{HeldLease, HeldLeases, NotUsable};
-pub use inbox::{HandledNote, Inbox, NoOwner, NoteOutcome, OwnerInbox};
+pub use inbox::{HandledNote, Inbox, NoOwner, NoteOutcome, OwnerInbox, UpdateSink};
 pub use log::{ActionKind, LoggedAction, OfflineLog};
 pub use notes::{need_note, return_note};
 pub use reconnect::{LeaseChecker, OwnerView, ReconnectReport, Verdict, decide, obsolete_reason, reconnect_check};
@@ -97,6 +97,13 @@ impl Offline {
     /// Writes this client's offline events to `csv` from now on. Only the first call counts.
     pub fn set_csv(&self, csv: Arc<OfflineCsv>) {
         let _ = self.csv.set(csv);
+    }
+
+    // FLAG(P1 Ramy, P6 Habiba): pass the client's `Dissemination` here (`diss.clone()`), so a
+    // PENDING_UPDATE note's update reaches it as if it had arrived by Forward (#80).
+    /// Where PENDING_UPDATE notes go. Until this is called they are ignored. Only the first call counts.
+    pub fn set_update_sink(&self, sink: Arc<dyn UpdateSink>) {
+        self.inbox.set_update_sink(sink);
     }
 
     fn record(&self, row: CsvRow) {
