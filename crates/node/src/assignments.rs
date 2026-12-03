@@ -16,7 +16,8 @@
 //! backup queue); the load never replaces a record with a lower or equal version.
 //!
 //! No record is ever deleted, in memory or in the storage, whatever its state: it is only
-//! replaced by a higher version.
+//! replaced by a higher version (or, for a stored object that cannot be read as a valid record,
+//! by the next valid update of its lease).
 //!
 //! It is a record, not a decision: nothing here looks at `expires_at_ms`. "Active" means the
 //! owner's last update said ACTIVE.
@@ -68,27 +69,28 @@ fn url_path(listed: &str) -> String {
     listed.replace('%', "%25").replace('?', "%3F").replace('#', "%23")
 }
 
-/// One stored object, as the load judges it.
+/// One stored object. The load and the backup writer judge it the same way (`read`).
 enum Stored {
     Good(pb::AssignmentUpdate),
-    /// Not a record this node can serve: (lease_id, reason).
+    /// Not a record this node can serve: (lease_id as far as it can be told, reason).
     Bad(String, String),
 }
 
-/// Reads the object listed as `listed`. `Err`: the storage did not answer, so the load is not
-/// complete. A body that cannot be served is `Bad`: retrying would not change it.
-async fn read(s3: &S3Store, listed: &str) -> Result<Stored, String> {
-    let path = url_path(listed);
-    let from_key = || listed.trim_start_matches(PREFIX).to_string();
-    let value = match s3.get::<serde_json::Value>(&path).await {
-        Ok(Some((v, _))) => v,
-        Ok(None) => return Ok(Stored::Bad(from_key(), "listed, but not found".into())),
-        // `S3Store::get`'s wording for a body that arrived but is not JSON.
-        Err(e) if e.reason.starts_with(&format!("{path}: unreadable JSON")) => return Ok(Stored::Bad(from_key(), e.reason)),
-        Err(e) => return Err(e.reason),
+/// Reads the object at `path` (a URL-safe key), with its ETag; `Ok(None)`: no such object.
+/// `Err`: the storage did not answer. A body that cannot be served is `Bad`.
+async fn read(s3: &S3Store, path: &str) -> Result<Option<(Stored, String)>, String> {
+    let Some((body, etag)) = s3.get_raw(path).await.map_err(|e| e.reason)? else { return Ok(None) };
+    Ok(Some((judge(path, &body), etag)))
+}
+
+fn judge(path: &str, body: &[u8]) -> Stored {
+    let from_key = || path.trim_start_matches(PREFIX).to_string();
+    let value: serde_json::Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(e) => return Stored::Bad(from_key(), format!("not JSON: {e}")),
     };
     let lease_id = value.get("lease_id").and_then(|v| v.as_str()).map_or_else(from_key, str::to_string);
-    Ok(match serde_json::from_value::<AssignmentRecord>(value) {
+    match serde_json::from_value::<AssignmentRecord>(value) {
         Err(e) => Stored::Bad(lease_id, format!("malformed record: {e}")),
         Ok(rec) => {
             let u = rec.to_pb();
@@ -98,7 +100,7 @@ async fn read(s3: &S3Store, listed: &str) -> Result<Stored, String> {
                 Err(e) => Stored::Bad(lease_id, e.message().to_string()),
             }
         }
-    })
+    }
 }
 
 /// The stored body: the Contract's fields. `owner` is new with D-29: a copy written before it
@@ -244,7 +246,13 @@ impl AssignmentStore {
         if let Some(s3) = &self.s3 {
             let keys = s3.list_keys(PREFIX).await.map_err(|e| e.reason)?;
             let reads = stream::iter(keys)
-                .map(|k| async move { read(s3, &k).await })
+                .map(|k| async move {
+                    // Nothing deletes a record, so a listed one that is not there is reported.
+                    Ok::<_, String>(match read(s3, &url_path(&k)).await? {
+                        Some((stored, _)) => stored,
+                        None => Stored::Bad(k.trim_start_matches(PREFIX).to_string(), "listed, but not found".into()),
+                    })
+                })
                 .buffer_unordered(32)
                 .collect::<Vec<_>>()
                 .await;
@@ -269,16 +277,21 @@ impl AssignmentStore {
         Ok((loaded, skipped))
     }
 
-    /// Moving forward only: writes `u` unless the stored copy has this or a higher version.
+    /// Moving forward only: writes `u` unless the stored copy has this or a higher version. A
+    /// stored object the load would skip has no version to respect: `u` replaces it.
     async fn write(s3: &S3Store, u: &pb::AssignmentUpdate) -> Result<(), String> {
         let k = key(&u.lease_id);
         let body = AssignmentRecord::from_pb(u);
         for _ in 0..5 {
-            let cur = s3.get::<AssignmentRecord>(&k).await.map_err(|e| e.reason)?;
-            let put = match &cur {
-                Some((rec, _)) if rec.version >= u.version => return Ok(()),
-                Some((_, etag)) => s3.put(&k, &body, Cond::IfMatch(etag)).await,
+            let put = match read(s3, &k).await? {
                 None => s3.put(&k, &body, Cond::IfAbsent).await,
+                Some((Stored::Good(cur), _)) if cur.version >= u.version => return Ok(()),
+                Some((Stored::Good(_), etag)) => s3.put(&k, &body, Cond::IfMatch(&etag)).await,
+                Some((Stored::Bad(_, reason), etag)) => {
+                    tracing::warn!(lease_id = %u.lease_id, %reason, version = u.version,
+                        "assignments: replacing an unreadable stored record");
+                    s3.put(&k, &body, Cond::IfMatch(&etag)).await
+                }
             };
             if let Put::Done(_) = put.map_err(|e| e.reason)? {
                 return Ok(());

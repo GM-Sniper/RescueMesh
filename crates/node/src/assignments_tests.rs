@@ -348,3 +348,33 @@ async fn the_audit_of_one_owner_has_every_state_of_its_leases_and_nobody_elses()
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// A stored object the load skips does not block its lease for good: the next valid update (higher
+/// than anything the node holds for it) replaces it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_valid_update_replaces_an_unreadable_stored_object() {
+    use pb::LeaseState::*;
+    let fake = FakeS3::start().await;
+    let gw = s3(&fake, "asg-replace").await;
+    store_bytes(&fake, "asg-replace", "L8", "not json {").await;
+    let mut unknown = update("L9", 501, 9, Active);
+    unknown.state = 99;
+    store_copy(&gw, &unknown).await;
+    let node = Arc::new(AssignmentStore::new(Some(gw.clone())));
+    assert_eq!(node.load_backup().await.unwrap(), (0, 2), "loaded, skipped");
+    node.spawn_backup();
+    assert_eq!(node.record(update("L8", 501, 1, Active)), (true, 1));
+    assert_eq!(node.record(update("L9", 501, 3, Released)), (true, 3));
+    let want = vec![("L8".to_string(), 1, Active as i32), ("L9".into(), 3, Released as i32)];
+    let t = Instant::now();
+    loop {
+        let fresh = Arc::new(AssignmentStore::new(Some(gw.clone())));
+        let counts = fresh.load_backup().await.unwrap();
+        let got: Vec<_> = fresh.audit().into_iter().map(|u| (u.lease_id, u.version, u.state)).collect();
+        if counts == (2, 0) && got == want {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "not replaced in the storage: {counts:?} {got:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
