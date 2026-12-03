@@ -236,7 +236,12 @@ impl Dissemination {
             }
             let (mut delivered, mut failed) = (Vec::new(), Vec::new());
             while let Some(Ok((client, ok))) = sends.join_next().await {
-                if ok { delivered.push(client) } else { failed.push(client) }
+                if ok {
+                    delivered.push(client)
+                } else {
+                    resolver.forget(client);
+                    failed.push(client)
+                }
             }
             if !node.faults().is_disconnected() {
                 node.zone_subscriptions().record(key, &delivered, &failed); // an offline sender blames nobody

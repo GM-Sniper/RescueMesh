@@ -229,6 +229,7 @@ impl PeerNode {
             if ok {
                 report.delivered.push(client);
             } else {
+                self.resolver.forget(client);
                 report.failed.push(client);
             }
         }
