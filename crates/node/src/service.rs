@@ -309,6 +309,20 @@ async fn handle_submit(
             plan.assignments.clear();
         }
 
+        // P3 (#79): a lower node ID also won and announced it, so it keeps the request: we stop
+        // before saving and answer like a node that lost (design doc Section 5).
+        let may_save = state.election.lock().unwrap().may_save(&request_id);
+        if let Err(keeper) = may_save {
+            tracing::info!(%request_id, keeper, "stepped aside before saving");
+            activity::add(&activity::COUNTERS.lost);
+            return Ok(Response::new(SubmitReply {
+                request_id,
+                executor_node: keeper,
+                plan: None,
+                duplicate: false,
+            }));
+        }
+
         let started = std::time::Instant::now();
         let outcome = state
             .store
@@ -806,6 +820,35 @@ addr = \"127.0.0.1:50051\"
         assert!(store.lookup_request("old").await.unwrap().is_some());
         assert!(store.lookup_request("new").await.unwrap().is_none());
         assert!(svc.state.queue_waiting.load(Ordering::SeqCst), "the new one still waits");
+    }
+
+    /// #79: node 2 decided it won, then node 1's "I won" arrives while node 2 is still planning
+    /// (its snapshot takes 200 ms). Node 2 steps aside before saving: it answers like a loser,
+    /// naming node 1, and saves nothing.
+    #[tokio::test]
+    async fn a_winner_that_hears_of_a_lower_winner_before_saving_steps_aside() {
+        // Node 1's address has nothing listening: node 2's own announcement just fails.
+        let cfg = ClusterConfig::parse(
+            "[[nodes]]\nid = 1\naddr = \"127.0.0.1:1\"\n[[nodes]]\nid = 2\naddr = \"127.0.0.1:50052\"\n",
+        )
+        .unwrap();
+        let peers = Peers::new(&cfg, 2).unwrap();
+        let store = Arc::new(SlowSnapshot(crate::store::InMemoryStore::with_default_resources()));
+        let svc = NodeService::new(Arc::new(NodeState::new(2, cfg, peers).with_store(store)));
+        {
+            let mut table = svc.state.election.lock().unwrap();
+            table.my_bid("s1", || crate::election::Bid { node_id: 2, load_score: 0.0, ready: true });
+            assert_eq!(table.decide("s1"), Some(2), "node 2 missed node 1's bid and picked itself");
+        }
+        let node1_won = Coordinator { request_id: "s1".into(), round: 0, node_id: 1 };
+        let (reply, _) = tokio::join!(svc.submit(submit_req("s1", 1)), async {
+            tokio::time::sleep(Duration::from_millis(50)).await; // node 2 is in its snapshot now
+            crate::election::handle_announce_winner(&svc.state, node1_won).unwrap()
+        });
+        let reply = reply.unwrap().into_inner();
+        assert_eq!((reply.executor_node, reply.plan.is_none()), (1, true), "a loser's answer, naming node 1");
+        assert!(svc.state.store.lookup_request("s1").await.unwrap().is_none(), "node 2 saved nothing");
+        assert_eq!(svc.state.election.lock().unwrap().step_aside_outcome("s1"), "in_time");
     }
 
     /// A node whose Submit work always takes over 200 ms: its store waits that long before each
