@@ -299,8 +299,8 @@ said it). It is a record, not a decision: the cloud never judges expiry from the
   lower or equal version.
 - **Suggested: count an update as done at 2 of 3 OKs.**
 - **Recovering:** call `AuditAssignments(owner = your client_id)` on all 3 nodes, use the OK
-  replies only, at least 2 of the 3 (otherwise retry), and merge them by `lease_id` (highest
-  version wins). Then keep the leases that are still ACTIVE. It carries every state, so a release
+  replies only, at least 2 of the 3 (otherwise retry, and serve no request until this succeeds), and
+  merge them by `lease_id` (highest version wins). Then keep the leases that are still ACTIVE. It carries every state, so a release
   that one node missed is not undone by that node's older copy.
 - **`AuditAssignments` returns the latest version the node holds of every `lease_id`, whatever its
   state**, RELEASED, EXPIRED and REVOKED included: of one owner with `owner` set, of everyone with
