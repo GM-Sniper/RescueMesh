@@ -113,6 +113,14 @@ cargo run --release -p loadgen --bin phase2 -- results/sim-r1 results/sim-r2 res
 
 Put every log of a run in its folder (the simulator's `logs/` from each PC, and each node's `logs/`, in any subfolders). Rows are kept by `run_id` (the folder name, or `--run-id`); `node_metrics` rows by the run's time window.
 
+**`phase1`** (`crates/loadgen/src/bin/phase1.rs`) does the same for the Phase 1 rows (`stats`, `elections`, `reliability`, `failover`), using those scripts' own code, so every number keeps its definition:
+
+```
+cargo run --release -p loadgen --bin phase1 -- results/std-r1 results/std-r2 results/std-r3
+```
+
+A run folder holds the loadgen CSV(s) and `.meta.txt`, and the nodes' `elections-node*.csv` and `faults-*.csv`. It prints per run: requests, met %, latency (mean, p50, p95, p99), throughput (and per ramp stage), elections (count, per second, duration p50/p95, bid calls per election, splits, win share per node), reliability per scenario, retried, lost, and per failure detection, failover, reroute and recovery; then their mean ± standard deviation. Both scripts print the loadgen version first and warn when runs of different versions are averaged (#81).
+
 ## Experiment rules (grading)
 
 1. **At least 3 runs per measured scenario**, named `<scenario>-r1..r3`. The report gives the mean and the standard deviation across the runs.
