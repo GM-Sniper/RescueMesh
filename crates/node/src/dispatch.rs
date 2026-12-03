@@ -123,6 +123,8 @@ pub async fn run_once_at(state: &Arc<NodeState>, now_ms: u64, now: Instant) -> R
             break; // still nothing free for the oldest: the younger ones wait too
         }
 
+        // Design B: the plan may name owned resources too; `commit` claims only the cloud
+        // ones, so this re-plan never holds an owner's resource (resolve frees only claims).
         match store.commit(&entry.request_id, entry.incident.clone(), plan).await {
             CommitOutcome::Committed => {
                 tracing::debug!(request_id = %entry.request_id, waited_ms = now_ms.saturating_sub(entry.since_ms),

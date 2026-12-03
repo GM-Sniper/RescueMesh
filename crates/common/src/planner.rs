@@ -320,6 +320,20 @@ mod tests {
     }
 
     #[test]
+    fn an_owned_resource_is_planned_with_its_owner() {
+        // Design B: the plan names whom to ask; a cloud resource keeps owner 0.
+        let mut owned = res(1, ResourceType::Ambulance, 0, 0);
+        owned.owner = 10_001;
+        let s = Snapshot {
+            resources: vec![owned, res(2, ResourceType::Ambulance, 0, 0)],
+            ..Default::default()
+        };
+        let p = plan(&inc(), &s, &Weights::default(), 0);
+        let owners: Vec<(u64, u32)> = p.assignments.iter().map(|a| (a.resource_id, a.owner)).collect();
+        assert_eq!(owners, vec![(1, 10_001), (2, 0)]);
+    }
+
+    #[test]
     fn workload_planner_preserves_assignment_result() {
         let snapshot = generate_snapshot(42, 10, 20);
         let incident = generate_incident(7);
