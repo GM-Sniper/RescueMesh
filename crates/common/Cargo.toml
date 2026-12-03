@@ -16,3 +16,6 @@ async-trait.workspace = true
 [build-dependencies]
 tonic-prost-build.workspace = true
 protox.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true  # #98: test that JSON stored before `owner` existed still loads
