@@ -1,0 +1,12 @@
+# A second ambulance owner, a little further away (so a requester has someone to fall back to)
+[client]
+client_id = 10002
+role = "clinic"
+zone = { x = 3, y = 2 }
+listen_addr = "127.0.0.1:60002"
+
+[[offers]]
+resource_id = 201
+resource_type = "ambulance"
+quantity = 1
+lease_ms = 20000

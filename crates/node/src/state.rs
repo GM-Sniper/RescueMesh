@@ -70,6 +70,17 @@ pub struct NodeState {
     /// P5's automatic injector: the highest fault round a peer has bid in, and whether
     /// this node is about to silence itself (see fault_round.rs).
     pub faults: crate::fault_round::Shared,
+    // P4 peer-sync hook (D-08): this node's copy of committed records, read by the rejoin
+    // rule (peer_sync::rejoin_condition). Empty on the memory backend.
+    pub peer_sync: std::sync::OnceLock<Arc<crate::peer_sync::PeerSync>>,
+    /// P1 (#72): incidents were still waiting in the pending queue at this node's last
+    /// dispatcher round. While true, a new Submit joins the queue instead of taking a resource
+    /// that has just come free, so the oldest waiting incident gets it (see service.rs).
+    pub queue_waiting: AtomicBool,
+    /// P1 (#84): when this node's dispatcher first saw each queued request, on this node's own
+    /// clock. A queued incident's time-to-live counts from here, so no two machines' clocks are
+    /// compared. A restart starts counting again: an incident waits longer, never shorter.
+    pub queue_first_seen: Mutex<HashMap<String, std::time::Instant>>,
 }
 
 /// One Submit's result, copied to everyone waiting for it.
@@ -101,6 +112,9 @@ impl NodeState {
             in_progress: Mutex::new(HashMap::new()),
             request_log: None,
             faults: Default::default(),
+            peer_sync: Default::default(), // P4 peer-sync hook (D-08)
+            queue_waiting: AtomicBool::new(false),
+            queue_first_seen: Mutex::new(HashMap::new()),
         }
     }
 

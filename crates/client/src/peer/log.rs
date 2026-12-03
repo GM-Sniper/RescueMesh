@@ -2,18 +2,26 @@
 //!
 //! Columns (agree any change with P6, who computes the metrics from it):
 //!
-//! `run_id,client_id,direction,call,peer_client,peer_addr,message_id,result,repeat,latency_us,wall_ts_us`
+//! `run_id,client_id,direction,call,peer_client,peer_addr,message_id,result,repeat,latency_us,wall_ts_us,attempt`
 //!
 //! * `direction`: `out` (this client called a peer) or `in` (a peer called this client).
+//!   P1's middleware also writes `cloud` rows (a directory call to one node: `peer_client` is
+//!   the node ID, `peer_addr` the node's address, `message_id` the request_id, `repeat` = a
+//!   background resend); see `presence::Presence::set_log`.
 //! * `peer_addr`: `out` = the endpoint called; `in` = the caller's socket address. Every
-//!   `peer_addr` is a client listener or client socket, never a cloud node: this is the
-//!   evidence that the cloud is off the data path.
+//!   `in`/`out` `peer_addr` is a client listener or client socket, never a cloud node: this is
+//!   the evidence that the cloud is off the data path.
 //! * `result`: the reply status (`GRANTED`, `REFUSED_BUSY`, `STALE`, `OK`, ...) or, for `out`,
 //!   `SILENT`, `DISCONNECTED`, `FAILED:<code>`; for `in`, `HANDLER_FAILED` if the handler crashed.
 //! * `repeat`: 1 if the message_id had been seen before (the stored reply was returned).
 //!   For `Forward` rows this is the duplicate count P6 needs.
 //! * `latency_us`: `out` = send to reply (or to the timeout); `in` = time spent handling.
 //!   Measured before the row is written, so writing the log never adds to it.
+//! * `attempt` (last, so older readers still work): `out` = the how-manyth time this client
+//!   sent this message_id (1 = first send, 2+ = a retry under the same ID); `in` = the
+//!   how-manyth time it received it. A call cut short by a failure and finished by a retry
+//!   shows as rows with the same message_id and attempts 1, 2, ... ending in a reply.
+//!   0 = not counted (P1's `cloud` rows).
 //!
 //! One log can be shared by every logical client in a process (`client_id` tells them apart).
 //! Rows go to disk in batches: every `FLUSH_EVERY_ROWS` rows or every `FLUSH_EVERY`, whichever
@@ -26,7 +34,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const HEADER: &str =
-    "run_id,client_id,direction,call,peer_client,peer_addr,message_id,result,repeat,latency_us,wall_ts_us";
+    "run_id,client_id,direction,call,peer_client,peer_addr,message_id,result,repeat,latency_us,wall_ts_us,attempt";
+
+/// How long the attempt counters remember a message_id (the Contract's seen-message memory).
+pub const ATTEMPT_MEMORY: Duration = Duration::from_secs(120);
 
 /// Write to disk after this many rows...
 pub const FLUSH_EVERY_ROWS: usize = 100;
@@ -45,6 +56,39 @@ pub struct PeerLogRow {
     pub result: String,
     pub repeat: bool,
     pub latency_us: u64,
+    /// 1 = first send (or receipt) of this message_id, 2+ = again; 0 = not counted.
+    pub attempt: u32,
+}
+
+/// Counts how often each message_id was sent (or received) by one client, for the `attempt`
+/// column. Forgets an ID `memory` after it was first counted, at most one sweep a second.
+pub struct AttemptCounter {
+    memory: Duration,
+    inner: Mutex<(std::collections::HashMap<String, (Instant, u32)>, Instant)>,
+}
+
+impl AttemptCounter {
+    pub fn new(memory: Duration) -> Self {
+        AttemptCounter {
+            memory,
+            inner: Mutex::new((std::collections::HashMap::new(), Instant::now())),
+        }
+    }
+
+    /// Counts one more send (or receipt) of `message_id` and returns its number (1, 2, ...).
+    pub fn next(&self, message_id: &str) -> u32 {
+        let mut guard = self.inner.lock().unwrap();
+        let (seen, last_sweep) = &mut *guard;
+        let now = Instant::now();
+        if now.duration_since(*last_sweep) >= Duration::from_secs(1) {
+            *last_sweep = now;
+            let memory = self.memory;
+            seen.retain(|_, (first, _)| now.duration_since(*first) < memory);
+        }
+        let entry = seen.entry(message_id.to_string()).or_insert((now, 0));
+        entry.1 += 1;
+        entry.1
+    }
 }
 
 struct Writer {
@@ -121,7 +165,7 @@ impl PeerLog {
                 .map(|d| d.as_micros())
                 .unwrap_or(0);
             let line = format!(
-                "{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{}",
                 csv(&self.run_id),
                 row.client_id,
                 row.direction,
@@ -132,7 +176,8 @@ impl PeerLog {
                 csv(&row.result),
                 u8::from(row.repeat),
                 row.latency_us,
-                wall_us
+                wall_us,
+                row.attempt
             );
             let _ = writeln!(w.out, "{line}");
             w.unflushed += 1;
@@ -188,6 +233,7 @@ mod tests {
             result: "GRANTED".into(),
             repeat: false,
             latency_us: 1234,
+            attempt: 1,
         }
     }
 
@@ -210,6 +256,7 @@ mod tests {
         assert_eq!(lines[0], HEADER);
         assert_eq!(lines.len(), 3);
         assert!(lines[1].starts_with("r1,10001,out,RequestResource,10002,127.0.0.1:7000,m1,GRANTED,0,1234,"));
+        assert!(lines[1].ends_with(",1"), "attempt is the last column");
         assert!(lines[2].contains(",\"m,2\","));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -246,6 +293,17 @@ mod tests {
         assert_eq!(lines(&path).len(), 3);
         drop(log);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn attempts_count_per_message_id_and_are_forgotten_after_the_memory() {
+        let c = AttemptCounter::new(Duration::from_millis(50));
+        assert_eq!(c.next("a"), 1);
+        assert_eq!(c.next("a"), 2);
+        assert_eq!(c.next("b"), 1);
+        assert_eq!(c.next("a"), 3);
+        std::thread::sleep(Duration::from_millis(1_100)); // past the memory and the 1 s sweep spacing
+        assert_eq!(c.next("a"), 1, "an old ID counts as new");
     }
 
     #[test]

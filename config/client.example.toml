@@ -1,0 +1,17 @@
+# One client's identity (Phase 2). Each client has its own file; copy this one and change the values.
+# The cluster file (nodes.toml / nodes.lab.toml) stays the same on every machine and lists no clients.
+# The simulator builds identities in code instead (ClientIdentity::new), so it needs no file per client.
+
+[client]
+client_id = 10001                 # 10000 and up, unique per client (node ids are 1 to 3)
+role = "hospital"                 # free text, e.g. hospital, fire station
+zone = { x = 2, y = 3 }           # where the client is now, on the 5x5 grid (0 to 4)
+listen_addr = "127.0.0.1:60001"   # this client's Peer listener; other clients dial it, so a real IP and port
+
+# Optional (Phase 2 peer program): the resources this client lends to other clients, one block each.
+# Published in the directory with every Register. More examples: config/clients/.
+# [[offers]]
+# resource_id = 101                # unique among this client's offers, not 0
+# resource_type = "ambulance"      # ambulance, fire_truck, rescue_team or supply_truck
+# quantity = 1
+# lease_ms = 10000                 # longest lease it grants (default 10000)

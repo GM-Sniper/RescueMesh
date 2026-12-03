@@ -1,0 +1,29 @@
+# The lab's directory tool (docs/lab-runbook.md): fake Presence clients and per-node Query / Digest,
+# driven by scripts/lab/storage_stopped.py and scripts/lab/rebuild.py over stdin/stdout.
+#
+# Its OWN cargo workspace (the empty [workspace] below), so the repo's Cargo.toml and Cargo.lock are
+# not touched. It uses `common` (generated proto) and `client` (P1's Presence client) by path,
+# unchanged. Needs the directory code of p4/directory (Presence, Heartbeat, Deregister).
+#
+#   cargo build --release --manifest-path scripts/lab/dirtool/Cargo.toml
+#   cargo build --release --manifest-path scripts/lab/dirtool/Cargo.toml --features d23   # once D-23's Digest exists
+[package]
+name = "dirtool"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+# Ask each node for its D-23 directory digest (DirectorySync.Digest). Without it, or when a node
+# answers Unimplemented, the digest is computed here from that node's Query answer.
+d23 = []
+
+[dependencies]
+common = { path = "../../../crates/common" }
+client = { path = "../../../crates/client" }
+# Same versions as the repo's [workspace.dependencies].
+tonic = "=0.14.6"
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "macros", "time", "io-std", "io-util", "sync"] }
+serde_json = "=1.0.154"

@@ -67,12 +67,27 @@ fn main() -> anyhow::Result<()> {
         let text = fs::read_to_string(path).with_context(|| format!("can't read {}", path.display()))?;
         rows.extend(parse(&text).with_context(|| format!("bad election log {}", path.display()))?);
     }
+    // Since Phase 1 Fix 3 the fault injector elects its victim with the same election, logged in
+    // the same files under request_id `fault-<round>`. Those are not request elections: leave them
+    // out, so they don't change the durations, the win share or the message counts.
+    let before = rows.len();
+    rows.retain(|r| !is_fault_round(&r.request_id));
+    let fault_rows = before - rows.len();
+    if fault_rows > 0 {
+        println!("fault rounds: {fault_rows} log rows left out (request_id fault-<round>, the injector's victim elections)");
+    }
     if rows.is_empty() {
         println!("no elections recorded (only headers): is the election wired into the Submit handler yet?");
         return Ok(());
     }
     print_report(&rows, args.window_secs);
     Ok(())
+}
+
+/// True for a fault-injector election (P5, Phase 1 Fix 3): its request_id is `fault-<round>`.
+/// Real request IDs are Uuids, so they never start with "fault-".
+fn is_fault_round(request_id: &str) -> bool {
+    request_id.starts_with("fault-")
 }
 
 /// Reads one election log. Columns are found by name, so a column added later doesn't break this.
@@ -292,5 +307,13 @@ mod tests {
         let elections = merge(&parse(&csv).unwrap());
         assert_eq!(elections.len(), 2); // round 0 (winner 2 went down) and round 1 (node 1 took over)
         assert_eq!(elections[&("q".to_string(), 1)].winner, Some(1));
+    }
+
+    /// Phase 1 Fix 3: the injector's victim elections (`fault-<round>`) are not request elections.
+    #[test]
+    fn fault_rounds_are_recognised() {
+        assert!(is_fault_round("fault-3"));
+        assert!(!is_fault_round("1bd9a1d6-6f20-4678-8927-b6216d6172dd")); // a request's Uuid
+        assert!(!is_fault_round("req-fault-1")); // only the prefix counts
     }
 }
