@@ -229,13 +229,13 @@ def scenario(run, p, dt):
     run.step(2, "discover", ok, line or "no answer")
 
     # 3. zone update: the fire station (zone 2,2) subscribed at the hospital (same zone) when it
-    #    registered; the hospital pushes an incident summary to its zone's subscribers
+    #    registered; the hospital starts an incident summary (dissemination) to its zone's subscribers
     subs = p[10001].ask("status", r"^STATUS")
     since_fire, since_shelter = p[10003].mark(), p[10004].mark()
     pushed = p[10001].ask("incident fire in building A", r"^(PUSHED|ERR)")
     got = p[10003].wait_for(r"EVENT INCIDENT_SUMMARY from=10001 zone=\(2,2\)", since_fire, 5)
     other_zone = p[10004].wait_for(r"EVENT INCIDENT_SUMMARY", since_shelter, 2)
-    ok = bool(subs) and "subscribers=[10003]" in subs and bool(pushed) and "delivered=[10003]" in pushed         and bool(got) and "fire in building A" in got and not other_zone
+    ok = bool(subs) and "subscribers=[10003]" in subs and bool(pushed) and "to=[10003]" in pushed         and bool(got) and "fire in building A" in got and not other_zone
     run.step(3, "zone update", ok, f"{pushed} | fire station got it: {bool(got)} | shelter (other zone) got it: {bool(other_zone)}")
 
     # 4. request -> lease

@@ -102,6 +102,19 @@ async fn measure(id: u32, addr: &str, samples: u32) -> Measured {
     }
 }
 
+/// This machine's name for the `from_host` column. On Linux, from the kernel: `HOSTNAME` is a
+/// bash variable that is not exported, so a program started from bash does not see it. Windows
+/// exports `COMPUTERNAME`.
+fn host_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|s| s.trim().to_string())
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .unwrap_or_else(|| "unknown".into())
+}
+
 fn ms(us: i64) -> String {
     format!("{:+.3} ms", us as f64 / 1000.0)
 }
@@ -110,7 +123,7 @@ fn ms(us: i64) -> String {
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let cfg = ClusterConfig::load(&args.config).with_context(|| format!("reading {}", args.config))?;
-    let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "unknown".into());
+    let host = host_name();
     let at = now_us();
 
     let mut results = Vec::new();

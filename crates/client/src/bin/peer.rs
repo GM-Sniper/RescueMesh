@@ -13,9 +13,11 @@
 //! Zone subscriptions (spec: "a peer can subscribe to incident updates for one or more zones";
 //! Contract, "Zone subscriptions and incident updates"): after registering, the client asks the
 //! directory who else is registered in its zone and subscribes at each of them (P5's
-//! `SubscribeZones`). Every 30 s it subscribes at newcomers too. A zone move moves the
-//! subscription; a reconnect renews it; `quit` ends it. `incident <text>` pushes an incident
-//! summary to this client's own subscribers, and every client that receives one passes it on
+//! `SubscribeZones`). Every 30 s it subscribes again at everyone there (newcomers, and clients that
+//! restarted and lost their subscriber table). A zone move moves the
+//! subscription; a reconnect renews it; `quit` ends it. `incident <text>` starts an incident
+//! summary with P6's dissemination: to this client's own subscribers (none: up to fan-out clients
+//! of the zone), and every client that receives one passes it on
 //! under the hop limit and fan-out (P6's dissemination), so it also reaches clients the owner
 //! does not know.
 //!
@@ -85,7 +87,7 @@ async fn main() -> Result<(), Error> {
     let resolver = DirectoryResolver::new();
     let listen = identity.listen_addr.parse()?;
     let node = PeerNode::start(PeerConfig::from_settings(me, listen, &cluster.peer), node_handler, resolver.clone(), log.clone()).await?;
-    diss.attach(node.caller().clone());
+    diss.attach_node(node.clone(), resolver.clone()); // with zone subscriptions: `incident` reaches every subscriber
     let faults = node.faults().clone();
 
     // P3's offline behaviour: what notes mean, held leases, offline log, reconnect check.
@@ -176,7 +178,7 @@ async fn main() -> Result<(), Error> {
             "release" => release(&presence, &node, &offline, rest).await,
             "revoke" => revoke(&presence, &node, &owner, rest).await,
             "query" => query(&presence, rest).await,
-            "incident" => incident(&presence, &node, rest).await,
+            "incident" => incident(&presence, &node, &diss, rest).await,
             "move" => move_to(&presence, &node, &offer_cfgs, rest).await,
             "disconnect" => {
                 match rest.first().and_then(|s| s.parse::<u64>().ok()) {
@@ -373,20 +375,23 @@ fn status(presence: &Arc<Presence>, node: &Arc<PeerNode>, owner: &Arc<TempOwner>
     )
 }
 
-/// `incident <text>`: an incident summary for this client's zone, pushed to the clients that
-/// subscribed to it here (P5's `push_incident`). Each receiver passes it on under the hop limit
-/// (P6's dissemination): the push is the first hop.
-async fn incident(presence: &Arc<Presence>, node: &Arc<PeerNode>, args: &[&str]) -> String {
+/// `incident <text>`: an incident summary for this client's zone, started by P6's dissemination:
+/// it goes to every client subscribed to the zone here (with none, to up to fan-out clients of
+/// the zone), and each receiver passes it on under the hop limit. Started there, not with P5's
+/// `push_incident`, so the message is logged as `originate` and its ID is known to the
+/// forwarding rules (a copy that comes back is a duplicate). Sending is in the background:
+/// `to` names the targets, and each receiver prints `EVENT INCIDENT_SUMMARY`.
+async fn incident(presence: &Arc<Presence>, node: &Arc<PeerNode>, diss: &Arc<Dissemination>, args: &[&str]) -> String {
     if args.is_empty() {
         return "ERR incident <text>".into();
     }
     let z = pb_zone(presence.zone());
-    let hops_left = dissemination::Config::default().hop_limit.saturating_sub(1);
-    let report = node.push_incident(&z, args.join(" ").into_bytes(), hops_left).await;
-    format!(
-        "PUSHED zone=({},{}) delivered={:?} failed={:?} dropped={:?}",
-        z.x, z.y, report.delivered, report.failed, report.dropped
-    )
+    let me = presence.client_id();
+    let mut subscribers = node.zone_subscriptions().subscribers(zone_key(&z));
+    subscribers.retain(|&c| c != me);
+    let msg = diss.originate(pb::ForwardKind::IncidentSummary, z, args.join(" ").into_bytes()).await;
+    let to = if subscribers.is_empty() { "zone_fanout".to_string() } else { format!("{subscribers:?}") };
+    format!("PUSHED message={} zone=({},{}) to={to}", msg.message_id, z.x, z.y)
 }
 
 // ---- zone subscriptions ----
@@ -405,29 +410,30 @@ async fn zone_targets(presence: &Arc<Presence>, zone: &pb::Zone) -> Vec<(u32, St
     }
 }
 
-/// Subscribes to this client's zone at the other clients registered there: all of them
-/// (`all`: after a register or a reconnect), or only the ones not subscribed at yet (the
-/// 30 s refresh, so clients that registered in the zone later are covered too).
+/// Subscribes to this client's zone at every other client registered there. Always at all of
+/// them, the 30 s refresh too: a client that restarted lost its subscriber table, and only a new
+/// SubscribeZones puts us back in it (a repeat is harmless). Prints the subscriptions: all of them
+/// after a register or a reconnect (`all`), only the new ones on a refresh.
 async fn subscribe_in_zone(presence: &Arc<Presence>, node: &Arc<PeerNode>, all: bool) {
     if node.faults().is_disconnected() {
         return;
     }
     let zone = pb_zone(presence.zone());
-    let mut targets = zone_targets(presence, &zone).await;
-    if !all {
-        let known = node.my_zone_subscriptions().peers(zone_key(&zone));
-        targets.retain(|(id, _)| !known.contains(id));
-    }
+    let targets = zone_targets(presence, &zone).await;
     if targets.is_empty() {
         return;
     }
-    let at = node.subscribe_to_zones(&[zone], &targets).await;
+    let known = node.my_zone_subscriptions().peers(zone_key(&zone));
+    let mut at = node.subscribe_to_zones(&[zone], &targets).await;
+    if !all {
+        at.retain(|id| !known.contains(id));
+    }
     if !at.is_empty() {
         println!("EVENT SUBSCRIBED zone=({},{}) at={at:?}", zone.x, zone.y);
     }
 }
 
-/// Every 30 s: subscribe at clients that registered in this zone since the last time.
+/// Every 30 s: subscribe again at every client in this zone (newcomers, and restarted ones).
 fn spawn_zone_refresh(presence: Arc<Presence>, node: Arc<PeerNode>) {
     tokio::spawn(async move {
         loop {
