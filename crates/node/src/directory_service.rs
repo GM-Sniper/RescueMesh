@@ -268,8 +268,8 @@ impl Directory for DirectoryService {
     /// Contract, "Assignment updates to the cloud". Muted like every other call. P4 (D-29): stored
     /// in the node's assignment store (`assignments.rs`): the highest version per lease_id, in
     /// memory, backed up in the background. A lower or equal version is a late copy or a retry:
-    /// nothing changes, and the answer is still OK. Read back with Assignments.ActiveAssignments
-    /// (an owner's reload) and Assignments.AuditAssignments. Taken before the node has loaded its
+    /// nothing changes, and the answer is still OK. Read back with Assignments.AuditAssignments
+    /// (an owner's recovery) and Assignments.ActiveAssignments. Taken before the node has loaded its
     /// assignment backup too (only those two reads wait for it).
     async fn update_assignment(
         &self,

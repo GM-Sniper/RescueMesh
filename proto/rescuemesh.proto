@@ -646,7 +646,8 @@ message DigestReply {
 // cloud never judges expiry from these times. These two calls read it back. Served on the same
 // port as Node and Directory; muted like them.
 service Assignments {
-  // An owner reloading after a restart: the ACTIVE records it owns (AssignmentUpdate.owner).
+  // The ACTIVE records of one owner (AssignmentUpdate.owner), from this node's copy. Not for
+  // recovery: use AuditAssignments.
   rpc ActiveAssignments(ActiveAssignmentsRequest) returns (AssignmentRecords);
 
   // Every record held, in every state (the latest version of each lease_id): of one owner, or all.

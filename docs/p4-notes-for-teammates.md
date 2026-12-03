@@ -35,10 +35,11 @@ several people is repeated under each of them.
   lease change (grant, renew, release, expire), send `Directory.UpdateAssignment` to all 3 nodes
   with `owner` = the owner's own client_id and a `version` that rises per lease_id (from 1); an
   update without `owner` is refused (`InvalidArgument`). After the owner restarts, call
-  `Assignments.ActiveAssignments(owner)` to reload its active leases; nothing calls it yet.
+  `Assignments.AuditAssignments(owner)` on all 3 nodes, use the OK replies only (at least 2),
+  merge by lease_id (highest version) and keep the ACTIVE ones; nothing calls it yet.
   - Why: each node keeps the highest version per lease_id and finds an owner's records by
     `owner`, so without it the owner cannot get its leases back after a restart. Details:
-    `docs/p4-directory.md`, "Assignment records".
+    `docs/p4-directory.md`, "Assignment records", "Contract for owners".
 
 - **The S3 backend never sees resources that clients offer in Phase 2.** It loads resource
   definitions only at start-up, and `reload()` re-reads only the ids it already knows.
