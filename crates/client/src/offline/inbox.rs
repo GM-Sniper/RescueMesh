@@ -24,6 +24,10 @@ use common::pb;
 
 use super::held::HeldLeases;
 
+/// The lease a NEED_RESOURCE note asks for: the Contract's default lease length. The owner still
+/// caps it at its offer's `lease_ms`.
+const DEFAULT_LEASE_MS: u64 = 10_000;
+
 // FLAG(P2 Laila): your owner logic implements this so a NEED_RESOURCE note reaches it.
 /// The owner side, as the inbox needs it.
 #[tonic::async_trait]
@@ -152,8 +156,9 @@ fn request_from(note: &pb::Note) -> pb::ResourceRequest {
         // FLAG(P1 Ramy): the Note has no quantity in the Contract; 1 until it gets one.
         quantity: 1,
         urgency: note.urgency,
-        // FLAG(P2 Laila): the Note has no wanted duration; 0 here means "the owner's default lease length".
-        duration_ms: 0,
+        // FLAG(P2 Laila): the Note has no wanted duration, so it asks for the default lease (a
+        // request for 0 ms is not a valid candidate in the owner's choice).
+        duration_ms: DEFAULT_LEASE_MS,
         // The cloud node's clock when the note was stored. Only used to break urgency ties.
         created_at_ms: note.created_at_ms,
         incident_id: None,
@@ -250,6 +255,7 @@ mod tests {
             (got[0].message_id.as_str(), got[0].from, got[0].resource_id, got[0].urgency, got[0].created_at_ms),
             ("n1", 30003, 5, 9, 1_000)
         );
+        assert_eq!((got[0].quantity, got[0].duration_ms), (1, 10_000), "one unit for the default lease");
     }
 
     #[tokio::test]
