@@ -102,8 +102,8 @@ struct Args {
     /// per plan, 900000 about 0.3 s and 9000000 about 3 s.
     #[arg(long)]
     planner_iterations: Option<usize>,
-    /// How many resources the system starts with (default 10). Start ALL nodes with the same
-    /// value. With the S3 backend the first node to write seeds the bucket, so change it only on
+    /// How many resources the system starts with (default 10; 0 = none, so every resource comes
+    /// from a client's offer: the final system). Start ALL nodes with the same value. With the S3 backend the first node to write seeds the bucket, so change it only on
     /// an empty bucket (wipe SeaweedFS first).
     #[arg(long)]
     resource_count: Option<usize>,
@@ -134,7 +134,6 @@ async fn main() -> anyhow::Result<()> {
 
     // 3. Load and check the config (plus this node's own planner load), then find ourselves in it.
     if let Some(n) = args.resource_count {
-        anyhow::ensure!(n > 0, "--resource-count must be at least 1");
         store::set_resource_count(n);
     }
     let mut config = ClusterConfig::load(&args.config)?;

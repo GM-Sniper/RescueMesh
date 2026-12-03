@@ -212,6 +212,18 @@ mod tests {
         assert!(store.pending(10).await.unwrap().is_empty());
     }
 
+    /// `--resource-count 0`: the cloud owns nothing, so a request is queued and a round changes
+    /// nothing (and does not fail).
+    #[tokio::test]
+    async fn with_no_resources_a_request_is_queued_and_waits() {
+        let (state, store) = node(0);
+        assert!(store.snapshot().await.unwrap().resources.is_empty());
+        assert_eq!(submit(&state, "r1", incident(1, 600)).await, CommitOutcome::Pending);
+        assert_eq!(run_once(&state, NOW).await.unwrap(), Round::default());
+        assert_eq!(store.pending(10).await.unwrap().len(), 1);
+        assert!(store.snapshot().await.unwrap().assignments.is_empty());
+    }
+
     #[tokio::test]
     async fn the_oldest_is_served_first_and_younger_ones_keep_waiting() {
         let (state, store) = node(1);
