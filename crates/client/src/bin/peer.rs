@@ -10,6 +10,17 @@
 //! offline). Requests from other clients are answered by `owner::TempOwner` until P2's lease
 //! manager replaces it behind the same calls.
 //!
+//! Zone subscriptions (spec: "a peer can subscribe to incident updates for one or more zones";
+//! Contract, "Zone subscriptions and incident updates"): after registering, the client asks the
+//! directory who else is registered in its zone and subscribes at each of them (P5's
+//! `SubscribeZones`). Every 30 s it subscribes again at everyone there (newcomers, and clients that
+//! restarted and lost their subscriber table). A zone move moves the
+//! subscription; a reconnect renews it; `quit` ends it. `incident <text>` starts an incident
+//! summary with P6's dissemination: to this client's own subscribers (none: up to fan-out clients
+//! of the zone), and every client that receives one passes it on
+//! under the hop limit and fan-out (P6's dissemination), so it also reaches clients the owner
+//! does not know.
+//!
 //! Then it reads one command per line (typed, or piped in by a script) and prints one result
 //! line per command. Lines starting with `EVENT` happen on their own (a note, a lease that
 //! ended, a reconnect). Commands:
@@ -21,6 +32,7 @@
 //! | `renew [lease]` / `release [lease]` | with the version check |
 //! | `revoke [lease]` | as owner: take a lent resource back (REVOKED push + RETURN_RESOURCE note) |
 //! | `query [type]` | who is online, optionally offering `type` |
+//! | `incident <text>` | push an incident summary to this zone's subscribers (they pass it on) |
 //! | `move <x> <y>` | zone move: new epoch, registered at once |
 //! | `disconnect [secs]` / `reconnect` | cut this client off from the cloud and its peers |
 //! | `status` | epoch, zone, held and lent leases, offline log |
@@ -34,12 +46,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use client::acquire::{Acquired, Answer, Attempt, Need, acquire};
+use client::dissemination::{self, Dissemination, DisseminationLog, Peer, PeerSource, WithDissemination};
 use client::offline::{
     LeaseChecker, NotUsable, Offline, OfflineCsv, OfflineSettings, OwnerInbox, OwnerView, ReconnectReport,
     return_note,
 };
 use client::owner::TempOwner;
-use client::peer::{CallResult, PeerConfig, PeerHandler, PeerLog, PeerNode, new_message_id};
+use client::peer::{CallResult, PeerConfig, PeerHandler, PeerLog, PeerNode, new_message_id, zone_key};
 use client::presence::{DirectoryResolver, NoteHandler, Presence};
 use common::config::{ClusterConfig, OfferConfig, load_client_file};
 use common::domain::Zone;
@@ -65,9 +78,16 @@ async fn main() -> Result<(), Error> {
     let offers: Vec<pb::Offer> = offer_cfgs.iter().map(|o| offer(me, identity.zone, o)).collect();
     let owner = Arc::new(TempOwner::new(&offers));
     let handler = Arc::new(Handler { owner: owner.clone(), offline: OnceLock::new() });
+    // P6's dissemination answers `Forward` (incident summaries), passing each new one on under
+    // the hop limit and fan-out to clients in its zone; every other call goes to `handler`.
+    let diss_log = Arc::new(DisseminationLog::open(format!("{log_dir}/dissemination-{me}.csv"), &run_id)?);
+    let zone_peers = Arc::new(ZonePeers { me, presence: OnceLock::new() });
+    let (diss, mut delivered) = Dissemination::new(me, dissemination::Config::default(), zone_peers.clone(), diss_log);
+    let node_handler: Arc<dyn PeerHandler> = Arc::new(WithDissemination::new(handler.clone(), diss.clone()));
     let resolver = DirectoryResolver::new();
     let listen = identity.listen_addr.parse()?;
-    let node = PeerNode::start(PeerConfig::from_settings(me, listen, &cluster.peer), handler.clone(), resolver.clone(), log.clone()).await?;
+    let node = PeerNode::start(PeerConfig::from_settings(me, listen, &cluster.peer), node_handler, resolver.clone(), log.clone()).await?;
+    diss.attach_node(node.clone(), resolver.clone()); // with zone subscriptions: `incident` reaches every subscriber
     let faults = node.faults().clone();
 
     // P3's offline behaviour: what notes mean, held leases, offline log, reconnect check.
@@ -84,6 +104,20 @@ async fn main() -> Result<(), Error> {
     presence.set_log(log.clone());
     presence.set_offers(offers.clone());
     resolver.set(presence.clone());
+    let _ = zone_peers.presence.set(presence.clone());
+    tokio::spawn(async move {
+        while let Some(m) = delivered.recv().await {
+            let z = m.zone_scope.unwrap_or_default();
+            println!(
+                "EVENT INCIDENT_SUMMARY from={} zone=({},{}) hops_left={} text={:?}",
+                m.origin,
+                z.x,
+                z.y,
+                m.hops_left,
+                String::from_utf8_lossy(&m.payload)
+            );
+        }
+    });
 
     let checker = Arc::new(RenewChecker {
         presence: presence.clone(),
@@ -104,7 +138,9 @@ async fn main() -> Result<(), Error> {
         ),
         Err(e) => println!("ERR register: {e}"),
     }
+    subscribe_in_zone(&presence, &node, true).await;
     presence.spawn_heartbeats();
+    spawn_zone_refresh(presence.clone(), node.clone());
     {
         let (offline, checker, gate, node, presence) = (offline.clone(), checker.clone(), gate.clone(), node.clone(), presence.clone());
         presence.clone().spawn_reconnect_watch(move |done| {
@@ -121,6 +157,9 @@ async fn main() -> Result<(), Error> {
                     offline.held().on_renewed_at(lease, *sent_at);
                 }
                 send_releases(&presence, &node, &report, &renewed).await;
+                // While offline, the clients we subscribed at may have dropped us (2 failed
+                // pushes): subscribe again at everyone in the zone.
+                subscribe_in_zone(&presence, &node, true).await;
             });
         });
     }
@@ -139,7 +178,8 @@ async fn main() -> Result<(), Error> {
             "release" => release(&presence, &node, &offline, rest).await,
             "revoke" => revoke(&presence, &node, &owner, rest).await,
             "query" => query(&presence, rest).await,
-            "move" => move_to(&presence, &offer_cfgs, rest).await,
+            "incident" => incident(&presence, &node, &diss, rest).await,
+            "move" => move_to(&presence, &node, &offer_cfgs, rest).await,
             "disconnect" => {
                 match rest.first().and_then(|s| s.parse::<u64>().ok()) {
                     Some(secs) => node.disconnect_for(Duration::from_secs(secs)),
@@ -151,15 +191,17 @@ async fn main() -> Result<(), Error> {
                 faults.reconnect();
                 "RECONNECTING".into()
             }
-            "status" => status(&presence, &owner, &offline),
+            "status" => status(&presence, &node, &owner, &offline),
             "quit" | "exit" => break,
-            "help" => "need <type> [qty] [urgency] [ms] | use | renew | release | revoke | query [type] | move x y | disconnect [s] | reconnect | status | quit".into(),
+            "help" => "need <type> [qty] [urgency] [ms] | use | renew | release | revoke | query [type] | incident <text> | move x y | disconnect [s] | reconnect | status | quit".into(),
             other => format!("ERR unknown command {other:?} (try help)"),
         };
         println!("{out}");
     }
 
-    // Clean exit: leave the directory at once instead of waiting for the lease to run out.
+    // Clean exit: end the zone subscriptions ("a subscription lasts as long as the subscriber's
+    // registration"), then leave the directory at once instead of waiting for the lease to run out.
+    node.unsubscribe_from_all_zones().await;
     match presence.deregister().await {
         Ok(()) => println!("DEREGISTERED"),
         Err(e) => println!("ERR deregister: {e}"),
@@ -282,7 +324,7 @@ async fn query(presence: &Arc<Presence>, args: &[&str]) -> String {
     }
 }
 
-async fn move_to(presence: &Arc<Presence>, offer_cfgs: &[OfferConfig], args: &[&str]) -> String {
+async fn move_to(presence: &Arc<Presence>, node: &Arc<PeerNode>, offer_cfgs: &[OfferConfig], args: &[&str]) -> String {
     let (Some(x), Some(y)) = (args.first().and_then(|s| s.parse::<u8>().ok()), args.get(1).and_then(|s| s.parse::<u8>().ok())) else {
         return "ERR move <x> <y>".into();
     };
@@ -290,17 +332,26 @@ async fn move_to(presence: &Arc<Presence>, offer_cfgs: &[OfferConfig], args: &[&
         return format!("ERR zone ({x},{y}) is off the grid");
     }
     let zone = Zone { x, y };
+    let old = pb_zone(presence.zone());
     // The offers move with the client.
     presence.set_offers(offer_cfgs.iter().map(|o| offer(presence.client_id(), zone, o)).collect());
-    match presence.move_to(zone).await {
+    let moved = match presence.move_to(zone).await {
         Ok(done) => format!("MOVED zone=({x},{y}) epoch={}", done.epoch),
         Err(e) => format!("MOVED zone=({x},{y}) registered=later ({e})"),
-    }
+    };
+    // The subscription moves too: unsubscribe in the old zone, subscribe in the new one.
+    let new = pb_zone(zone);
+    let targets = zone_targets(presence, &new).await;
+    let at = node.move_zone_subscriptions(&[old], &[new], &targets).await;
+    format!("{moved} subscribed_at={at:?}")
 }
 
-fn status(presence: &Arc<Presence>, owner: &Arc<TempOwner>, offline: &Arc<Offline>) -> String {
+fn status(presence: &Arc<Presence>, node: &Arc<PeerNode>, owner: &Arc<TempOwner>, offline: &Arc<Offline>) -> String {
     let now = Instant::now();
     let z = presence.zone();
+    let key = zone_key(&pb_zone(z));
+    let subscribed_at: Vec<u32> = node.my_zone_subscriptions().peers(key).into_iter().collect();
+    let subscribers = node.zone_subscriptions().subscribers(key);
     let held: Vec<String> = offline
         .held()
         .all()
@@ -313,7 +364,7 @@ fn status(presence: &Arc<Presence>, owner: &Arc<TempOwner>, offline: &Arc<Offlin
         .map(|l| format!("{}(v{} to {} {}ms)", l.lease_id, l.version, l.holder, (l.until - now).as_millis()))
         .collect();
     format!(
-        "STATUS client={} epoch={} zone=({},{}) held=[{}] lent=[{}] offline_pending={}",
+        "STATUS client={} epoch={} zone=({},{}) held=[{}] lent=[{}] offline_pending={} subscribed_at={subscribed_at:?} subscribers={subscribers:?}",
         presence.client_id(),
         presence.epoch(),
         z.x,
@@ -322,6 +373,102 @@ fn status(presence: &Arc<Presence>, owner: &Arc<TempOwner>, offline: &Arc<Offlin
         lent.join(" "),
         offline.log().pending().len()
     )
+}
+
+/// `incident <text>`: an incident summary for this client's zone, started by P6's dissemination:
+/// it goes to every client subscribed to the zone here (with none, to up to fan-out clients of
+/// the zone), and each receiver passes it on under the hop limit. Started there, not with P5's
+/// `push_incident`, so the message is logged as `originate` and its ID is known to the
+/// forwarding rules (a copy that comes back is a duplicate). Sending is in the background:
+/// `to` names the targets, and each receiver prints `EVENT INCIDENT_SUMMARY`.
+async fn incident(presence: &Arc<Presence>, node: &Arc<PeerNode>, diss: &Arc<Dissemination>, args: &[&str]) -> String {
+    if args.is_empty() {
+        return "ERR incident <text>".into();
+    }
+    let z = pb_zone(presence.zone());
+    let me = presence.client_id();
+    let mut subscribers = node.zone_subscriptions().subscribers(zone_key(&z));
+    subscribers.retain(|&c| c != me);
+    let msg = diss.originate(pb::ForwardKind::IncidentSummary, z, args.join(" ").into_bytes()).await;
+    let to = if subscribers.is_empty() { "zone_fanout".to_string() } else { format!("{subscribers:?}") };
+    format!("PUSHED message={} zone=({},{}) to={to}", msg.message_id, z.x, z.y)
+}
+
+// ---- zone subscriptions ----
+
+/// The other clients registered in `zone`, with their endpoints (a zone Query).
+async fn zone_targets(presence: &Arc<Presence>, zone: &pb::Zone) -> Vec<(u32, String)> {
+    let req = pb::QueryRequest { zone: Some(*zone), ..Default::default() };
+    match presence.query(req).await {
+        Ok(found) => found
+            .registrations
+            .into_iter()
+            .filter(|r| r.client_id != presence.client_id() && !r.endpoint.is_empty())
+            .map(|r| (r.client_id, r.endpoint))
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Subscribes to this client's zone at every other client registered there. Always at all of
+/// them, the 30 s refresh too: a client that restarted lost its subscriber table, and only a new
+/// SubscribeZones puts us back in it (a repeat is harmless). Prints the subscriptions: all of them
+/// after a register or a reconnect (`all`), only the new ones on a refresh.
+async fn subscribe_in_zone(presence: &Arc<Presence>, node: &Arc<PeerNode>, all: bool) {
+    if node.faults().is_disconnected() {
+        return;
+    }
+    let zone = pb_zone(presence.zone());
+    let targets = zone_targets(presence, &zone).await;
+    if targets.is_empty() {
+        return;
+    }
+    let known = node.my_zone_subscriptions().peers(zone_key(&zone));
+    let mut at = node.subscribe_to_zones(&[zone], &targets).await;
+    if !all {
+        at.retain(|id| !known.contains(id));
+    }
+    if !at.is_empty() {
+        println!("EVENT SUBSCRIBED zone=({},{}) at={at:?}", zone.x, zone.y);
+    }
+}
+
+/// Every 30 s: subscribe again at every client in this zone (newcomers, and restarted ones).
+fn spawn_zone_refresh(presence: Arc<Presence>, node: Arc<PeerNode>) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            subscribe_in_zone(&presence, &node, false).await;
+        }
+    });
+}
+
+/// P6's `PeerSource`: who an incident summary about a zone may be passed on to, from the
+/// directory (the clients registered in that zone, not this one).
+struct ZonePeers {
+    me: u32,
+    presence: OnceLock<Arc<Presence>>,
+}
+
+#[tonic::async_trait]
+impl PeerSource for ZonePeers {
+    async fn candidates(&self, zone: Option<&pb::Zone>) -> Vec<Peer> {
+        let Some(presence) = self.presence.get() else { return Vec::new() };
+        let req = pb::QueryRequest { zone: zone.copied(), ..Default::default() };
+        match presence.query(req).await {
+            Ok(found) => found
+                .registrations
+                .into_iter()
+                .filter(|r| r.client_id != self.me && !r.endpoint.is_empty())
+                .map(|r| Peer { client_id: r.client_id, endpoint: r.endpoint })
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+fn pb_zone(z: Zone) -> pb::Zone {
+    pb::Zone { x: z.x as u32, y: z.y as u32 }
 }
 
 // ---- the pieces plugged together ----
