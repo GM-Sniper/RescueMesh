@@ -55,7 +55,8 @@ max_gap_ms = 30000
 [shared_state]          # P5, Step C. See DESIGN_LOG.md, "P5: Shared-state backend"
 backend = "s3"          # the lab runs on SeaweedFS: every node shares one state
 # Fallback ONLY if SeaweedFS will not start: backend = "memory" (each node keeps its own copy,
-# nothing shared, results not comparable). See docs/lab-bringup.md, "Fallback".endpoint = "http://127.0.0.1:8333"  # this machine's own S3 gateway (one per machine)
+# nothing shared, results not comparable). See docs/lab-bringup.md, "Fallback".
+endpoint = "http://127.0.0.1:8333"  # this machine's own S3 gateway (one per machine)
 bucket = "rescuemesh"   # reset between runs = DELETE this bucket, never a new name per run
 lease_ms = 10000        # a resource claim frees itself after this if its request never commits
 request_timeout_ms = 2500  # per gateway call; racing writers can wait ~1 s on the gateway's lock

@@ -75,7 +75,7 @@ terminal. Run it again on each PC and in each new terminal.
 
 **7. Put the IPs into the node config:**
 ```bash
-awk -v a="$IP1" -v b="$IP2" -v c="$IP3" '/REPLACE-ME/{n++; sub(/REPLACE-ME/, n==1?a:n==2?b:c)} 1' \
+awk -v a="$IP1" -v b="$IP2" -v c="$IP3" '/^addr = .*REPLACE-ME/{n++; sub(/REPLACE-ME/, n==1?a:n==2?b:c)} 1' \
   config/nodes.lab.toml > /tmp/lab.toml && mv /tmp/lab.toml config/nodes.lab.toml
 grep -n -B1 "addr" config/nodes.lab.toml
 ```
@@ -290,7 +290,9 @@ to memory instead of step 15, then continue from step 16:
 sed -i 's/^backend = "s3"/backend = "memory"/' config/nodes.lab.toml
 grep -n '^backend' config/nodes.lab.toml          # must show: backend = "memory"
 ```
-Switch back to `s3` (step 15) once SeaweedFS works. Everything
+Switch back to `s3` (step 15) once SeaweedFS works. On `memory` everything runs, but each node keeps
+its own private copy of the state: a client retry on another node does not see the first plan. Tell
+the team, so the report says which runs used `memory`.
 
 ## Do not demo: a PC switched fully off
 

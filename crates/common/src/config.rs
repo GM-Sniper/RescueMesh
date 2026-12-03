@@ -652,6 +652,13 @@ mod tests {
         let cfg = ClusterConfig::parse(&text).unwrap();
         assert_eq!(cfg.nodes.len(), 3);
         assert_eq!(cfg.shared_state.backend, StateBackend::S3);
+        // The gateway is set in the file itself, on its own line (not swallowed by a comment,
+        // which would silently fall back to the built-in default).
+        assert!(
+            text.lines().any(|l| l.trim_start().starts_with("endpoint = \"http://")),
+            "the lab file must set shared_state.endpoint on its own line"
+        );
+        assert_eq!(cfg.shared_state.endpoint, "http://127.0.0.1:8333");
     }
 
     #[test]
