@@ -46,6 +46,7 @@ fn ambulance(id: u64, x: u8, y: u8) -> Resource {
         available: true,
         location: Zone::new(x, y),
         lease_expiry: 0,
+        owner: 0, // NOTE(P4 -> P1/P3): #97 added Resource.owner (0 = cloud); #98 may replace it
     }
 }
 
