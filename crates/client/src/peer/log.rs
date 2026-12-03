@@ -12,7 +12,9 @@
 //!   `in`/`out` `peer_addr` is a client listener or client socket, never a cloud node: this is
 //!   the evidence that the cloud is off the data path.
 //! * `result`: the reply status (`GRANTED`, `REFUSED_BUSY`, `STALE`, `OK`, ...; for `cloud`
-//!   LeaveNote, AckNotes and ReportSuspect, `OK_DUPLICATE` when the node had it already) or, for `out`,
+//!   LeaveNote and AckNotes, `OK_DUPLICATE` when the node had the call already; for `cloud`
+//!   ReportSuspect, `OK_UNCHANGED` when it changed nothing, often a peer another client reported
+//!   first; a resend is a `cloud` row with `repeat` = 1) or, for `out`,
 //!   `SILENT`, `DISCONNECTED`, `FAILED:<code>`; for `in`, `HANDLER_FAILED` if the handler crashed.
 //! * `repeat`: 1 if the message_id had been seen before (the stored reply was returned).
 //!   For `Forward` rows this is the duplicate count P6 needs.
