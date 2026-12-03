@@ -1206,8 +1206,12 @@ class Actions(phase2.Phase2Actions):
                 "weed": shlex.quote(s["paths"]["weed"]), "run": shlex.quote(s["cluster"]["run_id"])}
 
     def res_arg(self):
-        n = int(self.hub.settings["cluster"].get("resource_count") or 0)
-        return "--resource-count %d" % n if n > 0 else ""
+        # 0 = no cloud resources (design B, the final system: every resource is a client's offer).
+        # Only a missing value falls back to the node's default.
+        v = self.hub.settings["cluster"].get("resource_count")
+        if v is None or v == "":
+            return ""
+        return "--resource-count %d" % max(0, int(v))
 
     def weed_env(self):
         s = self.hub.settings

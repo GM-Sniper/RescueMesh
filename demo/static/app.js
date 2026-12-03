@@ -119,7 +119,7 @@ $("#auto-toggle").addEventListener("click", e => runAction("apply_faults", { ena
 $("#slow-go").addEventListener("click", e => runAction("node_restart", { node: +$("#slow-node").value, iterations: +$("#slow-it").value }, e.target));
 $("#slow-undo").addEventListener("click", e => runAction("node_restart", { node: +$("#slow-node").value, iterations: 0 }, e.target));
 $("#res-apply").addEventListener("click", async e => {
-  const n = Math.max(1, +$("#res-count").value || 0);
+  const n = Math.max(0, +$("#res-count").value || 0); // 0 = no cloud resources (design B)
   if (!confirm("Start with " + n + " resources? This DELETES all shared storage and restarts the 3 nodes.")) return;
   try {
     const s = JSON.parse(JSON.stringify(S.settings)); s.cluster.resource_count = n;
@@ -577,7 +577,7 @@ async function loadSettings() {
     $("#ld-rate").value = L.rate; $("#ld-clients").value = L.clients; $("#ld-req").value = L.requests;
     $("#ld-stages").value = L.stages; $("#ld-ss").value = L.stage_secs;
     $("#mute-secs").value = S.settings.demo.mute_secs; $("#mute-secs-v").textContent = S.settings.demo.mute_secs;
-    $("#res-count").value = S.settings.cluster.resource_count || 100;
+    $("#res-count").value = S.settings.cluster.resource_count ?? 100;
     S.loadFormInit = true;
   }
 }
