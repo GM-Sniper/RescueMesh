@@ -321,7 +321,7 @@ def _analyze(run):
             continue
         call = r.get("call", "")
         cloud_n[call] += 1
-        if r.get("result") == "OK":
+        if (r.get("result") or "").startswith("OK"):  # OK, OK_DUPLICATE, OK_UNCHANGED (#94): all answered
             lat = to_int(r.get("latency_us"))
             if lat is not None:
                 cloud[call].append(lat)
