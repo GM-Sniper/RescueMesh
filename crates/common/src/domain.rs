@@ -102,6 +102,20 @@ pub struct Assignment {
     pub incident_id: IncidentId,
     pub resource_id: ResourceId,
     pub score: f64,
+    /// Design B (#103): the client_id that owns the resource (copied from `Resource.owner`);
+    /// 0 = a cloud resource (the Phase 1 seeded set). The cloud claims only owner-0 resources.
+    /// An owned one is a recommendation: the client asks the owner directly, and the owner's
+    /// lease is the real claim. Missing in records stored before this: read as 0, which is
+    /// what they were.
+    #[serde(default)]
+    pub owner: u32,
+}
+
+impl Assignment {
+    /// A cloud resource (owner 0): the only kind the cloud's stores check and claim.
+    pub fn is_cloud(&self) -> bool {
+        self.owner == 0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
