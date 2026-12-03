@@ -310,7 +310,6 @@ impl MemoryFirstStore {
         self.ready.load(Ordering::Acquire)
     }
 
-    #[allow(dead_code)] // tests and logs
     /// #97 (planner offers): the registrations live on THIS node at `now_ms` and not suspected,
     /// sorted by client_id. Live = this node's own presence view for the stored epoch, until
     /// after `now_ms` (as `DirectoryRules::expiry`); never the stored `expires_at_ms` (another
@@ -331,6 +330,7 @@ impl MemoryFirstStore {
         out
     }
 
+    #[allow(dead_code)] // tests and logs
     pub fn has_backup(&self) -> bool {
         self.backup.is_some()
     }
