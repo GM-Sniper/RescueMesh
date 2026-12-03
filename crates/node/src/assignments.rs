@@ -10,20 +10,23 @@
 //! `assignments/<lease_id>` in the storage, moving forward only by version (a stored record is
 //! replaced only by a higher version), in the background: the owner never waits on the storage.
 //! With the storage down the queue keeps one pending write per lease and retries every second.
-//! At start the node loads the storage copy (no peer sync: owners send to all three nodes).
+//! At start the node loads the storage copy (no peer sync: owners send to all three nodes),
+//! retrying until it succeeds. Until then the two read calls answer UNAVAILABLE, so an empty OK
+//! always means "loaded, and nothing there". UpdateAssignment is taken meanwhile (memory and the
+//! backup queue); the load never replaces a record with a lower or equal version.
+//!
+//! No record is ever deleted, in memory or in the storage, whatever its state: it is only
+//! replaced by a higher version.
 //!
 //! It is a record, not a decision: nothing here looks at `expires_at_ms`. "Active" means the
 //! owner's last update said ACTIVE.
-//!
-//! Limit (docs/p4-directory.md, "Guarantees and limits"): a node that restarts while the storage
-//! is down misses the records until each owner's next update.
 
 // NOTE(P4 -> P2): the cloud side is done; your lease manager (#58) still has to wire two things.
 // (a) On every lease change (grant, renew, release, expire), send Directory.UpdateAssignment to
 //     all 3 nodes, with owner = the owner's own client_id and a version that rises per lease_id
 //     (starting at 1). An update without owner is refused (InvalidArgument).
-// (b) After the owner restarts, call Assignments.ActiveAssignments(owner) to reload its active
-//     leases. Nothing calls it yet.
+// (b) After the owner restarts, call Assignments.ActiveAssignments(owner) on all 3 nodes, use only
+//     the OK replies, merge them by lease_id (highest version), and retry if none is OK.
 // Details: docs/p4-directory.md, "Assignment records".
 
 use std::collections::HashMap;
@@ -41,9 +44,13 @@ use tonic::{Request, Response, Status};
 use crate::s3_store::{Cond, Put, S3Store};
 
 const BACKUP_IN_FLIGHT: usize = 16;
+const PREFIX: &str = "assignments/";
+/// The pause before the load's second try, doubled each time up to the cap.
+pub const LOAD_RETRY_FIRST: Duration = Duration::from_millis(200);
+pub const LOAD_RETRY_CAP: Duration = Duration::from_secs(5);
 
 fn key(lease_id: &str) -> String {
-    let mut k = String::from("assignments/");
+    let mut k = String::from(PREFIX);
     for b in lease_id.bytes() {
         if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' {
             k.push(b as char);
@@ -54,8 +61,47 @@ fn key(lease_id: &str) -> String {
     k
 }
 
+/// A key as the storage lists it, made safe to put in a URL again: `%`, `?` and `#` in a
+/// lease_id come back as themselves in a listing.
+fn url_path(listed: &str) -> String {
+    listed.replace('%', "%25").replace('?', "%3F").replace('#', "%23")
+}
+
+/// One stored object, as the load judges it.
+enum Stored {
+    Good(pb::AssignmentUpdate),
+    /// Not a record this node can serve: (lease_id, reason).
+    Bad(String, String),
+}
+
+/// Reads the object listed as `listed`. `Err`: the storage did not answer, so the load is not
+/// complete. A body that cannot be served is `Bad`: retrying would not change it.
+async fn read(s3: &S3Store, listed: &str) -> Result<Stored, String> {
+    let path = url_path(listed);
+    let from_key = || listed.trim_start_matches(PREFIX).to_string();
+    let value = match s3.get::<serde_json::Value>(&path).await {
+        Ok(Some((v, _))) => v,
+        Ok(None) => return Ok(Stored::Bad(from_key(), "listed, but not found".into())),
+        // `S3Store::get`'s wording for a body that arrived but is not JSON.
+        Err(e) if e.reason.starts_with(&format!("{path}: unreadable JSON")) => return Ok(Stored::Bad(from_key(), e.reason)),
+        Err(e) => return Err(e.reason),
+    };
+    let lease_id = value.get("lease_id").and_then(|v| v.as_str()).map_or_else(from_key, str::to_string);
+    Ok(match serde_json::from_value::<AssignmentRecord>(value) {
+        Err(e) => Stored::Bad(lease_id, format!("malformed record: {e}")),
+        Ok(rec) => {
+            let u = rec.to_pb();
+            // The same rules as for an update, so an unknown state or an old format (no owner) fails.
+            match check(&u) {
+                Ok(()) => Stored::Good(u),
+                Err(e) => Stored::Bad(lease_id, e.message().to_string()),
+            }
+        }
+    })
+}
+
 /// The stored body: the Contract's fields. `owner` is new with D-29: a copy written before it
-/// reads back as owner 0 (found by the audit, not by an owner's reload).
+/// reads as owner 0, which the load refuses (no owner could reload it).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct AssignmentRecord {
     request_id: String,
@@ -107,47 +153,44 @@ pub struct AssignmentStore {
     s3: Option<Arc<S3Store>>,
     queue: Mutex<HashMap<String, pb::AssignmentUpdate>>,
     wake: Notify,
-    ready: AtomicBool,
+    /// The storage copy has been read in full (at once without a storage). Nothing to do with
+    /// the node's or the directory's readiness.
+    loaded: AtomicBool,
 }
 
 impl AssignmentStore {
-    /// Not ready until `load_backup` ran (`set_ready`); without a storage, call `set_ready` at once.
+    /// Not loaded until `load_backup` succeeded (`spawn_load`).
     pub fn new(s3: Option<Arc<S3Store>>) -> Self {
         AssignmentStore {
             map: Mutex::new(HashMap::new()),
             s3,
             queue: Mutex::new(HashMap::new()),
             wake: Notify::new(),
-            ready: AtomicBool::new(false),
+            loaded: AtomicBool::new(false),
         }
     }
 
-    pub fn set_ready(&self) {
-        self.ready.store(true, Ordering::Release);
-    }
-
-    pub(crate) fn check_ready(&self) -> Result<(), Status> {
-        if self.ready.load(Ordering::Acquire) { Ok(()) } else { Err(Status::unavailable("assignments: still loading")) }
+    fn check_loaded(&self) -> Result<(), Status> {
+        if self.loaded.load(Ordering::Acquire) { Ok(()) } else { Err(Status::unavailable("assignment backup not loaded")) }
     }
 
     /// Keeps `u` if its version is higher than the one held. Returns (taken, version now held).
+    /// Taken before the backup is loaded too: the load keeps the higher version of the two.
     pub fn record(&self, u: pb::AssignmentUpdate) -> (bool, u64) {
-        let taken = {
-            let mut m = self.map.lock().unwrap();
-            match m.get(&u.lease_id) {
-                Some(cur) if cur.version >= u.version => return (false, cur.version), // same version = a retry
-                _ => {
-                    m.insert(u.lease_id.clone(), u.clone());
-                    true
-                }
+        let mut m = self.map.lock().unwrap();
+        match m.get(&u.lease_id) {
+            Some(cur) if cur.version >= u.version => return (false, cur.version), // same version = a retry
+            _ => {
+                m.insert(u.lease_id.clone(), u.clone());
             }
-        };
+        }
         let v = u.version;
         if self.s3.is_some() {
+            // Still under the map's lock, so a lower version cannot replace a higher one in the queue.
             self.queue.lock().unwrap().insert(u.lease_id.clone(), u);
             self.wake.notify_one();
         }
-        (taken, v)
+        (true, v)
     }
 
     /// The records an owner reloads: state ACTIVE (as the owner last said), owned by `owner`.
@@ -171,27 +214,58 @@ impl AssignmentStore {
         out
     }
 
-    /// Loads the storage copy (keeps the higher version if one arrived meanwhile).
-    pub async fn load_backup(&self) -> Result<usize, String> {
-        let Some(s3) = &self.s3 else { return Ok(0) };
-        let keys = s3.list_keys("assignments/").await.map_err(|e| e.reason)?;
-        let reads = stream::iter(keys)
-            .map(|k| async move { s3.get::<AssignmentRecord>(&k).await })
-            .buffer_unordered(32)
-            .collect::<Vec<_>>()
-            .await;
-        let mut n = 0;
-        let mut m = self.map.lock().unwrap();
-        for r in reads {
-            if let Some((rec, _)) = r.map_err(|e| e.reason)? {
-                let u = rec.to_pb();
-                if m.get(&u.lease_id).is_none_or(|cur| cur.version < u.version) {
-                    m.insert(u.lease_id.clone(), u);
-                    n += 1;
+    /// Runs `load_backup` in the background until it succeeds: the first retry after `first`,
+    /// the pause doubled each time, at most `cap`.
+    pub fn spawn_load(self: &Arc<Self>, first: Duration, cap: Duration) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut pause = first;
+            loop {
+                match me.load_backup().await {
+                    Ok((loaded, skipped)) => {
+                        tracing::info!(loaded, skipped, "assignments: loaded {loaded}, skipped {skipped}");
+                        return;
+                    }
+                    Err(e) => tracing::warn!(%e, retry_in_ms = pause.as_millis() as u64,
+                        "assignments: backup not loaded; the reads answer UNAVAILABLE until it is"),
+                }
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(cap);
+            }
+        });
+    }
+
+    /// Loads the storage copy, keeping the higher version where one is already held, and marks the
+    /// store loaded. All or nothing: any storage error leaves it not loaded. A record that cannot
+    /// be served is skipped with a warning and left in the storage. Returns (loaded, skipped).
+    pub async fn load_backup(&self) -> Result<(usize, usize), String> {
+        let (mut loaded, mut skipped) = (0, 0);
+        if let Some(s3) = &self.s3 {
+            let keys = s3.list_keys(PREFIX).await.map_err(|e| e.reason)?;
+            let reads = stream::iter(keys)
+                .map(|k| async move { read(s3, &k).await })
+                .buffer_unordered(32)
+                .collect::<Vec<_>>()
+                .await;
+            let reads = reads.into_iter().collect::<Result<Vec<_>, _>>()?;
+            let mut m = self.map.lock().unwrap();
+            for r in reads {
+                match r {
+                    Stored::Good(u) => {
+                        loaded += 1;
+                        if m.get(&u.lease_id).is_none_or(|cur| cur.version < u.version) {
+                            m.insert(u.lease_id.clone(), u);
+                        }
+                    }
+                    Stored::Bad(lease_id, reason) => {
+                        skipped += 1;
+                        tracing::warn!(%lease_id, %reason, "assignments: skipped a stored record");
+                    }
                 }
             }
         }
-        Ok(n)
+        self.loaded.store(true, Ordering::Release);
+        Ok((loaded, skipped))
     }
 
     /// Moving forward only: writes `u` unless the stored copy has this or a higher version.
@@ -320,7 +394,7 @@ impl pb::assignments_server::Assignments for AssignmentService {
     // ActiveAssignments(owner = its own client_id).
     async fn active_assignments(&self, r: Request<pb::ActiveAssignmentsRequest>) -> Result<Response<pb::AssignmentRecords>, Status> {
         self.gate().await?;
-        self.store.check_ready()?;
+        self.store.check_loaded()?;
         let start = std::time::Instant::now();
         let owner = r.into_inner().owner;
         if owner == 0 {
@@ -333,7 +407,7 @@ impl pb::assignments_server::Assignments for AssignmentService {
 
     async fn audit_assignments(&self, _r: Request<pb::AuditAssignmentsRequest>) -> Result<Response<pb::AssignmentRecords>, Status> {
         self.gate().await?;
-        self.store.check_ready()?;
+        self.store.check_loaded()?;
         let start = std::time::Instant::now();
         let records = self.store.audit();
         self.log("audit_assignments", "", 0, None, &format!("found:{}", records.len()), start.elapsed());

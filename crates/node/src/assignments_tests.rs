@@ -98,13 +98,11 @@ async fn the_backup_moves_forward_only_and_a_restarted_node_reloads_it() {
     use pb::LeaseState::*;
     let fake = FakeS3::start().await;
     let a = Arc::new(AssignmentStore::new(Some(s3(&fake, "asg").await)));
-    a.set_ready();
     a.spawn_backup();
     a.record(update("L1", 501, 2, Active));
     a.record(update("L2", 502, 1, Active));
     // Another node writes a higher version of L1 to the storage directly.
     let b = Arc::new(AssignmentStore::new(Some(s3(&fake, "asg").await)));
-    b.set_ready();
     b.spawn_backup();
     b.record(update("L1", 501, 4, Released));
     // A late lower version through a: must not move the stored copy back.
@@ -122,31 +120,12 @@ async fn the_backup_moves_forward_only_and_a_restarted_node_reloads_it() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     tokio::time::sleep(Duration::from_millis(300)).await; // let a's late write run
-    assert_eq!(fresh.load_backup().await.unwrap(), 2);
+    assert_eq!(fresh.load_backup().await.unwrap(), (2, 0));
     let all = fresh.audit();
     assert_eq!((all[0].lease_id.as_str(), all[0].version, all[0].state), ("L1", 4, Released as i32));
     assert_eq!((all[0].owner, all[0].holder, all[0].incident_id), (10_001, 10_009, 7), "fields survive the backup");
     assert!(fresh.active(10_001).is_empty(), "L1 was released");
     assert_eq!(fresh.active(10_002).len(), 1, "only L2 is active");
-}
-
-/// D-29: a record backed up before `owner` existed (and with no incident) still loads: owner 0
-/// (the audit shows it; no owner's reload does), incident 0.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_backup_written_before_the_owner_field_still_loads() {
-    let fake = FakeS3::start().await;
-    let s3 = s3(&fake, "asg-old").await;
-    let old = serde_json::json!({
-        "request_id": "u-old", "lease_id": "L9", "resource_id": 501, "holder": 10_009,
-        "incident_id": null, "version": 3, "state": pb::LeaseState::Active as i32,
-        "created_at_ms": 1_000, "expires_at_ms": 2_000
-    });
-    assert!(matches!(s3.put(&key("L9"), &old, Cond::IfAbsent).await.unwrap(), Put::Done(_)));
-    let f = AssignmentStore::new(Some(s3));
-    assert_eq!(f.load_backup().await.unwrap(), 1);
-    let all = f.audit();
-    assert_eq!((all[0].owner, all[0].incident_id, all[0].version), (0, 0, 3));
-    assert!(f.active(10_001).is_empty());
 }
 
 #[test]
@@ -155,4 +134,175 @@ fn an_update_needs_its_owner() {
     assert!(check(&u).is_ok());
     u.owner = 0;
     assert_eq!(check(&u).unwrap_err().code(), tonic::Code::InvalidArgument);
+}
+
+const NOT_LOADED: &str = "assignment backup not loaded";
+const FIRST: Duration = Duration::from_millis(20);
+const CAP: Duration = Duration::from_millis(100);
+
+type Reply = Result<Vec<pb::AssignmentUpdate>, Status>;
+
+async fn audit_call(store: &Arc<AssignmentStore>) -> Reply {
+    use pb::assignments_server::Assignments;
+    let svc = AssignmentService::new(store.clone());
+    svc.audit_assignments(Request::new(pb::AuditAssignmentsRequest {})).await.map(|r| r.into_inner().records)
+}
+
+async fn active_call(store: &Arc<AssignmentStore>, owner: u32) -> Reply {
+    use pb::assignments_server::Assignments;
+    let svc = AssignmentService::new(store.clone());
+    svc.active_assignments(Request::new(pb::ActiveAssignmentsRequest { owner })).await.map(|r| r.into_inner().records)
+}
+
+fn assert_not_loaded(r: Reply) {
+    let e = r.expect_err("a node that has not loaded its backup must not answer");
+    assert_eq!((e.code(), e.message()), (tonic::Code::Unavailable, NOT_LOADED));
+}
+
+/// Waits for the first OK audit.
+async fn audit_when_loaded(store: &Arc<AssignmentStore>) -> Vec<pb::AssignmentUpdate> {
+    let t = Instant::now();
+    loop {
+        match audit_call(store).await {
+            Ok(r) => return r,
+            Err(e) => assert!(t.elapsed() < Duration::from_secs(10), "never loaded: {e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Writes `u` to the storage as a node would, without a node.
+async fn store_copy(s3: &S3Store, u: &pb::AssignmentUpdate) {
+    AssignmentStore::write(s3, u).await.unwrap();
+}
+
+/// Writes any bytes at `assignments/<name>`.
+async fn store_bytes(fake: &FakeS3, bucket: &str, name: &str, body: &str) {
+    let url = format!("{}/{bucket}/assignments/{name}", fake.endpoint);
+    assert!(fake.client.put(url).header("if-none-match", "*").body(body.to_string()).send().await.unwrap().status().is_success());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_the_storage_down_at_start_the_reads_are_unavailable_until_the_backup_loads() {
+    use pb::LeaseState::*;
+    let fake = FakeS3::start().await;
+    let gw = s3(&fake, "asg-down").await;
+    store_copy(&gw, &update("L1", 501, 3, Active)).await;
+    fake.set_down(true);
+    let node = Arc::new(AssignmentStore::new(Some(gw)));
+    node.spawn_load(FIRST, CAP);
+    // Long enough for several failed tries.
+    for _ in 0..10 {
+        assert_not_loaded(audit_call(&node).await);
+        assert_not_loaded(active_call(&node, 10_001).await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    fake.set_down(false);
+    assert_eq!(audit_when_loaded(&node).await, vec![update("L1", 501, 3, Active)]);
+    assert_eq!(active_call(&node, 10_001).await.unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_empty_storage_loads_as_ok_and_empty() {
+    let fake = FakeS3::start().await;
+    let node = Arc::new(AssignmentStore::new(Some(s3(&fake, "asg-empty").await)));
+    assert_not_loaded(audit_call(&node).await);
+    node.spawn_load(FIRST, CAP);
+    assert!(audit_when_loaded(&node).await.is_empty());
+    assert!(active_call(&node, 10_001).await.unwrap().is_empty());
+    // Without a storage there is nothing to load.
+    let memory = Arc::new(AssignmentStore::new(None));
+    memory.spawn_load(FIRST, CAP);
+    assert!(audit_when_loaded(&memory).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bad_records_are_skipped_the_others_load_and_all_stay_in_the_storage() {
+    use pb::LeaseState::*;
+    let fake = FakeS3::start().await;
+    let gw = s3(&fake, "asg-bad").await;
+    store_copy(&gw, &update("L1", 501, 1, Active)).await;
+    store_copy(&gw, &update("L2", 502, 2, Released)).await;
+    let mut unknown = update("B-status", 501, 4, Active);
+    unknown.state = 99;
+    store_copy(&gw, &unknown).await;
+    let mut unspecified = update("B-unspecified", 501, 4, Active);
+    unspecified.state = 0;
+    store_copy(&gw, &unspecified).await;
+    let mut zero = update("B-version", 501, 1, Active);
+    zero.version = 0;
+    store_copy(&gw, &zero).await;
+    store_bytes(&fake, "asg-bad", "B-notjson", "not json {").await;
+    store_bytes(&fake, "asg-bad", "B-fields", r#"{"lease_id":"B-fields","version":2}"#).await;
+    // The format before D-29: no owner, so no owner could ever reload it.
+    store_bytes(
+        &fake,
+        "asg-bad",
+        "B-old",
+        r#"{"request_id":"u-old","lease_id":"B-old","resource_id":501,"holder":10009,"incident_id":null,"version":3,"state":1,"created_at_ms":1000,"expires_at_ms":2000}"#,
+    )
+    .await;
+    let before = fake.objects("asg-bad", "assignments/");
+    assert_eq!(before.len(), 8);
+
+    let node = Arc::new(AssignmentStore::new(Some(gw.clone())));
+    node.spawn_load(FIRST, CAP);
+    let ids: Vec<String> = audit_when_loaded(&node).await.into_iter().map(|u| u.lease_id).collect();
+    assert_eq!(ids, vec!["L1", "L2"]);
+    assert_eq!(AssignmentStore::new(Some(gw)).load_backup().await.unwrap(), (2, 6), "loaded, skipped");
+    assert_eq!(fake.objects("asg-bad", "assignments/"), before, "skipped, never deleted or rewritten");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_update_before_the_load_is_not_overwritten_by_an_older_stored_version() {
+    use pb::LeaseState::*;
+    let fake = FakeS3::start().await;
+    let gw = s3(&fake, "asg-early").await;
+    store_copy(&gw, &update("L1", 501, 2, Active)).await;
+    store_copy(&gw, &update("L2", 502, 5, Released)).await;
+    fake.set_down(true);
+    let node = Arc::new(AssignmentStore::new(Some(gw)));
+    // No spawn_backup: the storage keeps the old copies, so the load's merge decides.
+    node.spawn_load(FIRST, CAP);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(node.record(update("L1", 501, 3, Released)), (true, 3), "newer than stored");
+    assert_eq!(node.record(update("L2", 502, 1, Active)), (true, 1), "older than stored: not known yet");
+    assert_not_loaded(audit_call(&node).await);
+    fake.set_down(false);
+    let got: Vec<(String, u64, i32)> = audit_when_loaded(&node).await.into_iter().map(|u| (u.lease_id, u.version, u.state)).collect();
+    assert_eq!(got, vec![("L1".into(), 3, Released as i32), ("L2".into(), 5, Released as i32)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_audit_keeps_released_and_expired_leases_after_a_restart() {
+    use pb::LeaseState::*;
+    let fake = FakeS3::start().await;
+    let first = Arc::new(AssignmentStore::new(Some(s3(&fake, "asg-audit").await)));
+    first.spawn_load(FIRST, CAP);
+    audit_when_loaded(&first).await;
+    first.spawn_backup();
+    // A lease_id with characters that mean something in a URL still comes back.
+    let odd = "L ?#%&+/x";
+    first.record(update("L1", 501, 1, Active));
+    first.record(update("L1", 501, 2, Released));
+    first.record(update("L2", 502, 1, Active));
+    first.record(update("L2", 502, 2, Expired));
+    first.record(update(odd, 501, 1, Revoked));
+    let want = vec![(odd.to_string(), 1, Revoked as i32), ("L1".into(), 2, Released as i32), ("L2".into(), 2, Expired as i32)];
+    let brief = |v: Vec<pb::AssignmentUpdate>| v.into_iter().map(|u| (u.lease_id, u.version, u.state)).collect::<Vec<_>>();
+    assert_eq!(brief(audit_call(&first).await.unwrap()), want, "every status");
+    // Restart: a new node on the same storage.
+    let t = Instant::now();
+    loop {
+        let node = Arc::new(AssignmentStore::new(Some(s3(&fake, "asg-audit").await)));
+        node.spawn_load(FIRST, CAP);
+        let got = brief(audit_when_loaded(&node).await);
+        if got == want {
+            assert!(active_call(&node, 10_001).await.unwrap().is_empty(), "none of them is active");
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "after a restart: {got:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(fake.objects("asg-audit", "assignments/").len(), 3, "one object per lease, none removed");
 }

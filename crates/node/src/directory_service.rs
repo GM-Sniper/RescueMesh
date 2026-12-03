@@ -269,7 +269,8 @@ impl Directory for DirectoryService {
     /// in the node's assignment store (`assignments.rs`): the highest version per lease_id, in
     /// memory, backed up in the background. A lower or equal version is a late copy or a retry:
     /// nothing changes, and the answer is still OK. Read back with Assignments.ActiveAssignments
-    /// (an owner's reload) and Assignments.AuditAssignments.
+    /// (an owner's reload) and Assignments.AuditAssignments. Taken before the node has loaded its
+    /// assignment backup too (only those two reads wait for it).
     async fn update_assignment(
         &self,
         request: Request<pb::AssignmentUpdate>,
@@ -278,7 +279,6 @@ impl Directory for DirectoryService {
         let Some(store) = &self.assignments else {
             return Err(Status::unimplemented("UpdateAssignment: no assignment store on this node"));
         };
-        store.check_ready()?;
         let start = Instant::now();
         let u = request.into_inner();
         let (request_id, owner, version) = (u.request_id.clone(), u.owner, u.version);
@@ -368,8 +368,8 @@ mod tests {
             tonic::Code::Unimplemented,
             "no store"
         );
+        // Never loaded: an update is taken before the backup load, too.
         let store = Arc::new(AssignmentStore::new(None));
-        store.set_ready();
         let svc = service().with_assignments(store.clone());
         svc.update_assignment(Request::new(u(2, Active))).await.unwrap();
         svc.update_assignment(Request::new(u(1, Released))).await.unwrap(); // a late copy: OK
