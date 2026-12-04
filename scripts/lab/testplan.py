@@ -399,6 +399,7 @@ if kill -0 $! 2>/dev/null; then echo "loadgen started (pid $!), run @@rid@@"; el
 '''
 
 E2E = r'''
+[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"   # cargo is not on PATH in a non-interactive SSH shell
 P=$(pgrep -f "target/release/(simulator|loadgen) " | head -1)
 [ -z "$P" ] || { echo "ERROR: a simulator or loadgen is running here"; exit 5; }
 mkdir -p results/@@rid@@
@@ -415,6 +416,11 @@ def run_once(lab, test, rep, args):
     if os.path.exists(os.path.join(dest, "DONE")) and not args.redo:
         log("%s: already done (results/%s/DONE), skipped" % (rid, rid))
         return True
+    if os.path.exists(dest):  # an earlier attempt that did not finish: keep it, but not mixed in
+        old = os.path.join(RESULTS, "invalid-attempts", "%s-%s" % (rid, time.strftime("%Y%m%d-%H%M%S")))
+        os.makedirs(os.path.dirname(old), exist_ok=True)
+        os.rename(dest, old)
+        log("%s: an earlier attempt's folder moved to %s" % (rid, os.path.relpath(old, REPO)))
     os.makedirs(dest, exist_ok=True)
     meta = {"run_id": rid, "test": test["id"], "rep": rep, "seed": rep, "what": test["what"], "tier": test["tier"],
             "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "control_pc_commit": git("rev-parse", "--short", "HEAD"),
@@ -437,6 +443,11 @@ def run_once(lab, test, rep, args):
     if test.get("auto_faults"):
         meta["events"].append({"event": "auto_faults_on", "wall_ts_us": int(time.time() * 1e6)})
 
+    # A repeated run (after a stopped or failed attempt) must not add to the old attempt's client
+    # logs: the simulator appends to results/<run>/logs, and collect would copy both attempts.
+    lab.par("move any earlier attempt of %s aside on the client PCs" % rid, lab.clients,
+            lambda m: fill('if [ -d results/@@rid@@ ]; then mkdir -p results-invalid && mv results/@@rid@@ results-invalid/@@rid@@-$(date +%Y%m%d-%H%M%S) && echo "moved an earlier attempt aside"; fi; exit 0\n',
+                           rid=shlex.quote(rid)), timeout=30, quiet=True)
     clock(lab, rid, "before")
     meta["load_start_us"] = int(time.time() * 1e6)
     if test["kind"] == "p1":

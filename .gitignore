@@ -7,3 +7,7 @@
 /config/lab.toml
 # Build output of the lab's directory tool (its own cargo workspace)
 /scripts/lab/dirtool/target
+# Python caches (scripts/lab)
+__pycache__/
+# Earlier result sets moved aside (results-<commit>, results-invalid on the client PCs)
+/results-*

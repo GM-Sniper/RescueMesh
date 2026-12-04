@@ -87,7 +87,9 @@ echo "clock $(date +%s%3N)"
 P=$(pgrep -f "target/release/simulator " | head -1)
 if [ -n "$P" ]; then echo "ERROR: a simulator is already running here (pid $P): stop it first"; exit 5; fi
 mkdir -p results/@@rid@@/logs
-ulimit -n 65536 2>/dev/null || ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
+# Each simulated client keeps a connection to every peer it has called, and up to 200 share this
+# process: at 600 clients that passes 65536 open files (EMFILE). Take the PC's full hard limit.
+ulimit -n "$(ulimit -Hn)" 2>/dev/null || ulimit -n 65536 2>/dev/null || true
 nohup ./target/release/simulator --config @@cfg@@ --clients @@clients@@ --first-id @@first@@ --host @@ip@@ --base-port @@port@@ --secs @@secs@@ --seed @@seed@@ --owner-share @@owner@@ --need-every-ms @@need@@ --offline-every-ms @@offline@@ --kill-share @@kill@@ --disseminate @@dis@@ --pc @@pc@@ --run-id @@rid@@ --out results @@extra@@ </dev/null >results/@@rid@@/simulator.out 2>&1 &
 sleep 2
 if kill -0 $! 2>/dev/null; then echo "simulator started (pid $!): @@clients@@ clients, @@secs@@ s, run @@rid@@"; else echo "ERROR: the simulator stopped right away:"; tail -n 20 results/@@rid@@/simulator.out; exit 1; fi
