@@ -291,6 +291,9 @@ type StillWanted = Arc<dyn Fn() -> bool + Send + Sync>;
 /// What to do with an OK that arrives after the first one, in the background.
 type LateOk<R> = Arc<dyn Fn(NodeId, R) + Send + Sync>;
 
+/// Phase 2 fix 4: how long a peer that did not answer is tried last by this client.
+pub const SILENT_FOR: Duration = Duration::from_secs(10);
+
 pub struct Presence {
     /// Who the client is. Its `zone` is only the starting zone: the current one is `zone` below.
     identity: ClientIdentity,
@@ -317,6 +320,9 @@ pub struct Presence {
     /// Other clients' endpoints from Query replies, kept for `ENDPOINT_TTL`, so contacting a
     /// peer again does not ask the cloud (and still works when the cloud cannot be reached).
     endpoints: Mutex<HashMap<ClientId, (String, Instant)>>,
+    /// Phase 2 fix 4 (docs/phase2-fixes-after-run.md): peers that did not answer this client
+    /// (`report_suspect`), and when. For `SILENT_FOR` they are tried last (`recently_silent`).
+    silent: Mutex<HashMap<ClientId, Instant>>,
     cache_hits: AtomicU64,
     cache_misses: AtomicU64,
 }
@@ -367,6 +373,7 @@ impl Presence {
             heartbeat_seq: AtomicU64::new(0),
             departed: AtomicBool::new(false),
             endpoints: Mutex::new(HashMap::new()),
+            silent: Mutex::new(HashMap::new()),
             cache_hits: AtomicU64::new(0),
             cache_misses: AtomicU64::new(0),
         }))
@@ -542,6 +549,7 @@ impl Presence {
     /// not flagged. 0 = whatever entry is current.
     pub fn report_suspect(self: &Arc<Self>, target: ClientId, epoch: u64) {
         self.forget_endpoint(target); // it was silent: ask the directory again next time
+        self.note_silent(target); // fix 4: and try it last for a while
         let request = pb::ReportSuspectRequest {
             request_id: Uuid::new_v4().to_string(),
             reporter: self.identity.client_id,
@@ -549,6 +557,22 @@ impl Presence {
             epoch,
         };
         self.in_background(request);
+    }
+
+    /// Fix 4: `target` did not answer this client just now.
+    pub fn note_silent(&self, target: ClientId) {
+        let mut silent = self.silent.lock().unwrap();
+        let now = Instant::now();
+        silent.retain(|_, at| now.duration_since(*at) < SILENT_FOR); // keep the map small
+        silent.insert(target, now);
+    }
+
+    /// Fix 4: `target` did not answer this client in the last `SILENT_FOR`. The directory's
+    /// registration lease (30 s) is how long the cloud takes to drop a crashed client; this is
+    /// the client's own, shorter memory of it. Only the order changes: a silent peer is still
+    /// tried, after the others.
+    pub fn recently_silent(&self, target: ClientId) -> bool {
+        self.silent.lock().unwrap().get(&target).is_some_and(|at| at.elapsed() < SILENT_FOR)
     }
 
     /// LeaveNote: a note for a client that is offline, delivered in its next Register reply.

@@ -20,9 +20,17 @@
 //! Ranking (until meeting point 3.1 decides whether the cloud's planner ranks owners instead):
 //! offers marked available first (the flag is only a hint from the owner's last registration,
 //! meeting point 4.16), then owners nobody reported silent, then the nearest offer to the
-//! incident (grid distance), then client_id and resource_id, so the same directory always gives
-//! the same order and a run can be repeated. Finding and trying are separate, so a ranked list
-//! from somewhere else (the planner) can be tried the same way.
+//! incident (grid distance). Finding and trying are separate, so a ranked list from somewhere
+//! else (the planner) can be tried the same way.
+//!
+//! Phase 2 fixes (docs/phase2-fixes-after-run.md):
+//! - Fix 4: an owner that did not answer THIS client in the last `SILENT_FOR` (10 s) counts as
+//!   suspected here too, so it is tried last, even before the directory has the report (and
+//!   whatever the directory says: a suspect mark there is only cleared by a new registration).
+//! - Fix 5: among offers equal on the three rules above, the order is a seeded shuffle (the
+//!   client, the incident and the resource type), not the lowest client_id. Before, every
+//!   client tried the same owner first (a "thundering herd"): it refused nearly everyone while
+//!   equally good owners sat idle. The same seed gives the same order, so a run is repeatable.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -121,7 +129,10 @@ pub async fn acquire_preferred(
     match find_candidates(presence, need).await {
         Ok(mut candidates) => {
             if let Some((owner, resource_id)) = preferred {
-                prefer(&mut candidates, owner, resource_id);
+                // Fix 4: an owner that just stayed silent for this client is not asked first.
+                if !presence.recently_silent(owner) {
+                    prefer(&mut candidates, owner, resource_id);
+                }
             }
             try_candidates(presence, caller, need, &candidates).await
         }
@@ -150,17 +161,39 @@ pub async fn find_candidates(presence: &Presence, need: &Need) -> Result<Vec<Can
                 owner: reg.client_id,
                 endpoint: reg.endpoint.clone(),
                 offer: offer.clone(),
-                suspect: reg.suspect.is_some(),
+                suspect: reg.suspect.is_some() || presence.recently_silent(reg.client_id), // fix 4
                 distance,
                 epoch: reg.epoch,
             });
         }
     }
-    rank(&mut candidates);
+    // Fix 5: the seed makes the shuffle differ per client and incident, and repeat per run.
+    let seed = (u64::from(me) << 32) ^ need.incident_id.unwrap_or_else(next_call) ^ ((need.resource_type as u64) << 56);
+    rank_spread(&mut candidates, seed);
     Ok(candidates)
 }
 
-/// Available first, then not suspected, then nearest, then client_id and resource_id.
+/// A per-process count, the seed of a search with no incident (`--flow direct`).
+fn next_call() -> u64 {
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Fix 5: available first, then not suspected, then nearest; ties in a seeded shuffled order.
+pub fn rank_spread(candidates: &mut [Candidate], seed: u64) {
+    candidates.sort_by_key(|c| (!c.offer.available, c.suspect, c.distance, mix(seed, c.owner, c.offer.resource_id)));
+}
+
+/// A well-mixed 64-bit value of (seed, owner, resource) (SplitMix64's finalizer): the shuffle key.
+fn mix(seed: u64, owner: ClientId, resource_id: u64) -> u64 {
+    let mut z = seed ^ (u64::from(owner)).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ resource_id.rotate_left(17);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Available first, then not suspected, then nearest, then client_id and resource_id (a fixed
+/// order, for a list from elsewhere and the tests; the search itself uses `rank_spread`).
 pub fn rank(candidates: &mut [Candidate]) {
     candidates.sort_by_key(|c| (!c.offer.available, c.suspect, c.distance, c.owner, c.offer.resource_id));
 }
@@ -370,6 +403,40 @@ pub(crate) mod tests {
         rank(&mut list);
         let order: Vec<ClientId> = list.iter().map(|c| c.owner).collect();
         assert_eq!(order, vec![10_002, 10_003, 10_004, 10_005, 10_006]);
+    }
+
+    /// Fix 5: the search keeps the three rules, but equal offers are shuffled per seed, so
+    /// different clients start at different owners; the same seed gives the same order.
+    #[test]
+    fn equal_offers_are_spread_over_owners_and_the_rules_still_hold() {
+        let c = |owner: ClientId, available, suspect, distance| Candidate {
+            owner,
+            endpoint: String::new(),
+            offer: offer(owner, owner as u64, pb::ResourceType::Ambulance, available, 0, 0),
+            suspect,
+            distance,
+            epoch: 1,
+        };
+        let list = || {
+            let mut v: Vec<Candidate> = (0..20).map(|i| c(20_000 + i, true, false, 1)).collect();
+            v.push(c(10_001, true, false, 0)); // nearest: always first
+            v.push(c(10_002, true, true, 0)); // suspect: after every healthy one
+            v.push(c(10_003, false, false, 0)); // not available: last
+            v
+        };
+        let mut firsts_after_nearest = std::collections::HashSet::new();
+        for seed in 0..50u64 {
+            let mut v = list();
+            rank_spread(&mut v, seed);
+            let order: Vec<ClientId> = v.iter().map(|c| c.owner).collect();
+            assert_eq!(order[0], 10_001);
+            assert_eq!(&order[21..], &[10_002, 10_003]);
+            firsts_after_nearest.insert(order[1]);
+            let mut again = list();
+            rank_spread(&mut again, seed);
+            assert_eq!(again, v, "same seed, same order");
+        }
+        assert!(firsts_after_nearest.len() >= 10, "the tie is spread: {} different owners asked first", firsts_after_nearest.len());
     }
 
     #[tokio::test]
