@@ -49,6 +49,9 @@ mod s3_race_tests;
 // Design B (#103): plans naming client-owned resources, on both stores.
 #[cfg(test)]
 mod owned_tests;
+// Design B (#100): Submit and the dispatcher plan over client offers.
+#[cfg(test)]
+mod client_offers_tests;
 // P1, Phase 2: Discovery/Presence directory: the rules and the in-memory store, its gRPC
 // service (served next to Node on the same port) and its CSV log.
 mod directory;

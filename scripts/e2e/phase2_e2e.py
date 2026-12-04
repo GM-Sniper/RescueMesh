@@ -34,7 +34,10 @@ Steps:
     11 node muted         a muted node does not block a client, and catches up after the mute
     12 clean exit         Deregister removes the client from every node at once
     13 crash              a killed client (no Deregister) is dropped after the 30 s lease
-    14 incident           report to the cloud, get its plan, tell the zone, resolve (#101)
+    14 incident           report to the cloud; with no cloud resources (--resource-count 0, the
+                          final system) its plan names the hospital, which lends directly (#100, #101)
+    15 owner refuses      a second incident is recommended the lent ambulance: the owner says
+                          busy and the client falls back to a search (none left); resolve gives it back (#101)
 
 Exit code 0 = every step passed.
 """
@@ -350,12 +353,33 @@ def scenario(run, p, dt):
     dropped, seen = dt.every_node(lambda v: 10004 not in v, 50)
     run.step(13, "crash -> lease expiry", dropped, f"dropped from every node after {time.time() - t0:.0f} s")
 
-    # 14. the spec's workflow (#101): report to the cloud, get its plan, tell the zone, resolve.
-    # These nodes hold the cloud's own resources, so the plan names no owner.
+    # 14. the spec's workflow (#100, #101): report to the cloud, get its plan, ask the owner it
+    # names, tell the zone. The nodes hold no resources of their own, so the plan can only name
+    # a client's offer: the hospital's ambulance (the clinic left in step 12).
     line = p[10003].ask("incident medical 3", r"^(INCIDENT|OFFLINE|ERR)", 30)
-    ok = bool(line) and line.startswith("INCIDENT") and "via=cloud" in line and "->cloud" in line and "PUSHED" in line
-    done = p[10003].ask("resolve", r"^(RESOLVED|OFFLINE|ERR)", 30)
-    run.step(14, "incident -> cloud plan -> resolve", ok and bool(done) and done.startswith("RESOLVED"), f"{line} | {done}")
+    lent = "10001/101->10001/101:lease=" in (line or "")
+    ok = bool(line) and "via=cloud" in line and lent and ":fallback" not in line and "PUSHED" in line
+    run.step(14, "incident -> plan names the owner -> owner lends", ok, line)
+    first = re.search(r"INCIDENT id=(\d+)", line or "")
+
+    # 15. the recommended owner refuses: the ambulance is still lent, the cloud recommends it
+    # again (the owner's lease decides, not the plan), the hospital says busy, and the client
+    # falls back to a search, which finds no other ambulance ("->none"; ":fallback" would mark
+    # a grant from another owner). Then both are resolved, and the first one's lease goes back
+    # to the hospital.
+    since = p[10001].mark()
+    again = p[10003].ask("incident medical 3", r"^(INCIDENT|OFFLINE|ERR)", 30)
+    said_busy = p[10001].wait_for(r"EVENT REFUSED resource=101 to=10003", since, 5)
+    refused = bool(again) and "via=cloud" in again and "10001/101->none" in again and bool(said_busy)
+    second = re.search(r"INCIDENT id=(\d+)", again or "")
+    if second:
+        p[10003].ask(f"resolve {second.group(1)}", r"^(RESOLVED|OFFLINE|ERR)", 30)
+    since = p[10001].mark()
+    done = p[10003].ask(f"resolve {first.group(1)}", r"^(RESOLVED|OFFLINE|ERR)", 30) if first else None
+    returned = p[10001].wait_for(r"EVENT RETURNED", since, 5)
+    back = bool(done) and done.startswith("RESOLVED") and "released=1" in done and bool(returned)
+    run.step(15, "owner refuses -> fallback; resolve returns the lease", refused and back,
+             f"{again} | owner said busy: {bool(said_busy)} | {done} | owner got it back: {bool(returned)}")
 
 
 def main():
@@ -389,7 +413,7 @@ def main():
         for i, _ in nodes:
             out = open(os.path.join(run_dir, f"node{i}.out"), "w", encoding="utf-8")
             started.append(subprocess.Popen([os.path.join(REPO, "target", "debug", "node" + EXE), "--id", str(i),
-                                             "--config", CLUSTER], cwd=REPO, stdout=out, stderr=subprocess.STDOUT))
+                                             "--config", CLUSTER, "--resource-count", "0"], cwd=REPO, stdout=out, stderr=subprocess.STDOUT))
         dt = DirTool(nodes, run_dir)
         ready, _ = dt.every_node(lambda v: True, 30)
         if not ready:
