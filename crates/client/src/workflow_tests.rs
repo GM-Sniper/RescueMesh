@@ -114,6 +114,7 @@ async fn a_queued_incident_is_asked_again_with_the_same_id_until_it_has_a_plan()
     let report = run_incident(&cloud, &presence, me.caller(), FIRE, fast()).await;
     assert_eq!(report.via, Via::Cloud);
     assert!(report.queued_ms >= 100, "{}", report.queued_ms);
+    assert_eq!(report.expires_at.duration_since(report.submitted_at), Duration::from_secs(1));
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 3);
     assert!(seen.iter().all(|id| *id == report.request_id), "one request_id");

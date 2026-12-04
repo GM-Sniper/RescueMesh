@@ -91,6 +91,10 @@ pub struct IncidentReport {
     pub incident_id: u64,
     pub request_id: String,
     pub via: Via,
+    /// Holder-local monotonic time when this incident was first submitted.
+    pub submitted_at: Instant,
+    /// Holder-local deadline matching the TTL sent to the cloud.
+    pub expires_at: Instant,
     /// The first `Submit` that brought an answer.
     pub plan_us: u64,
     /// Time spent waiting for a queued incident's plan.
@@ -134,6 +138,8 @@ pub async fn run_incident(
     settings: WorkflowSettings,
 ) -> IncidentReport {
     let me = presence.client_id();
+    let ttl_secs = settings.queue_wait.as_secs().max(1);
+    let submitted_at = Instant::now();
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     // Unique enough across clients: the time, then the client.
     let incident_id = now_ms * 100_000 + u64::from(me % 100_000);
@@ -142,6 +148,8 @@ pub async fn run_incident(
         incident_id,
         request_id: request_id.clone(),
         via: Via::Offline,
+        submitted_at,
+        expires_at: submitted_at + Duration::from_secs(ttl_secs),
         plan_us: 0,
         queued_ms: 0,
         responders: Vec::new(),
@@ -157,7 +165,7 @@ pub async fn run_incident(
         severity: what.severity,
         timestamp: now_ms,
         status: IncidentStatus::Open,
-        ttl_secs: settings.queue_wait.as_secs().max(1),
+        ttl_secs,
     });
     let need = |resource_type| Need {
         resource_type: pb_type(resource_type),
@@ -169,7 +177,7 @@ pub async fn run_incident(
     };
 
     // Steps 1-3.
-    let started = Instant::now();
+    let started = submitted_at;
     let (mut first, mut resent) = (true, false);
     let plan = loop {
         let outcome = cloud.submit_with_id(request_id.clone(), incident.clone()).await;

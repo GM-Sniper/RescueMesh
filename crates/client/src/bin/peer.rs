@@ -4,8 +4,9 @@
 //!   cargo run -p client --bin peer -- --me config/clients/hospital.toml
 //!   cargo run -p client --bin peer -- --me config/clients/hospital.toml --cluster config/nodes.lab.toml
 //!
-//! At start: open the peer listener (P5), register on the three nodes with the client's zone,
-//! endpoint and offers (notes first, handled by P3's `Offline`), start the 10 s heartbeats, and
+//! At start: open the peer listener (P5), then recover leases in the background. Until recovery
+//! succeeds the owner refuses new grants. Register with the client's zone, endpoint and offers (notes first,
+//! handled by P3's `Offline`), start the 10 s heartbeats, and
 //! watch for reconnects (register again with a new epoch, then P3's check of what was done
 //! offline). Requests from other clients are answered by `owner::TempOwner` until P2's lease
 //! manager replaces it behind the same calls.
@@ -48,6 +49,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use client::acquire::{Acquired, Answer, Attempt, Need, acquire};
+use client::cloud_assign;
 use client::dissemination::{self, Dissemination, DisseminationLog, Peer, PeerSource, WithDissemination};
 use client::offline::{
     LeaseChecker, NotUsable, Offline, OfflineCsv, OfflineSettings, OwnerInbox, OwnerView, ReconnectReport,
@@ -78,9 +80,13 @@ async fn main() -> Result<(), Error> {
     // The call log: one row per peer call and per directory call (direction `cloud`).
     let log = Arc::new(PeerLog::open(format!("{log_dir}/peer-{me}.csv"), &run_id)?);
 
-    // Owner side (temporary), and the peer handler that answers other clients.
     let offers: Vec<pb::Offer> = offer_cfgs.iter().map(|o| offer(me, identity.zone, o)).collect();
     let owner = Arc::new(TempOwner::new(&offers));
+    owner.set_recovery_ready(false);
+    let cloud: Vec<String> = cluster.nodes.iter().map(|n| n.addr.clone()).collect();
+    let assignment_sender = cloud_assign::AssignmentSender::new(&cloud)?;
+
+    // Owner side and the peer handler that answers other clients.
     let handler = Arc::new(Handler { owner: owner.clone(), offline: OnceLock::new() });
     // P6's dissemination answers `Forward` (incident summaries), passing each new one on under
     // the hop limit and fan-out to clients in its zone; every other call goes to `handler`.
@@ -93,6 +99,7 @@ async fn main() -> Result<(), Error> {
     let node = PeerNode::start(PeerConfig::from_settings(me, listen, &cluster.peer), node_handler, resolver.clone(), log.clone()).await?;
     diss.attach_node(node.clone(), resolver.clone()); // with zone subscriptions: `incident` reaches every subscriber
     let faults = node.faults().clone();
+    spawn_recovery(owner.clone(), cloud, me);
 
     // P3's offline behaviour: what notes mean, held leases, offline log, reconnect check.
     let offline = Arc::new(Offline::new(me, OfflineSettings::default(), faults.clone(), Arc::new(Inbox(owner.clone()))));
@@ -122,7 +129,6 @@ async fn main() -> Result<(), Error> {
             );
         }
     });
-
     let checker = Arc::new(RenewChecker {
         presence: presence.clone(),
         node: node.clone(),
@@ -130,24 +136,47 @@ async fn main() -> Result<(), Error> {
         renewed: Mutex::new(HashMap::new()),
     });
     let gate = Arc::new(RwLock::new(())); // a reconnect's notes-then-check runs before any command
+    let presence_tasks_started = Arc::new(OnceLock::new());
 
-    // Start: register (notes first), then heartbeats and the reconnect watch.
-    match presence.register_until_ok().await {
-        Ok(done) => println!(
-            "READY client={me} epoch={} endpoint={} answered_by=node{} notes={}",
-            done.epoch,
-            node.endpoint(),
-            done.answered_by,
-            done.notes.len()
-        ),
-        Err(e) => println!("ERR register: {e}"),
-    }
-    subscribe_in_zone(&presence, &node, true).await;
-    presence.spawn_heartbeats();
-    spawn_zone_refresh(presence.clone(), node.clone());
+    // Registration may retry indefinitely while the cloud is down; keep the listener and
+    // command loop available while it runs.
     {
-        let (offline, checker, gate, node, presence) = (offline.clone(), checker.clone(), gate.clone(), node.clone(), presence.clone());
+        let (presence, node, started) = (presence.clone(), node.clone(), presence_tasks_started.clone());
+        tokio::spawn(async move {
+            match presence.register_until_ok().await {
+                Ok(done) => println!(
+                    "READY client={me} epoch={} endpoint={} answered_by=node{} notes={}",
+                    done.epoch,
+                    node.endpoint(),
+                    done.answered_by,
+                    done.notes.len()
+                ),
+                Err(e) => {
+                    println!("ERR register: {e}");
+                    return;
+                }
+            }
+            if started.set(()).is_ok() {
+                presence.spawn_heartbeats();
+                spawn_zone_refresh(presence.clone(), node.clone());
+            }
+            subscribe_in_zone(&presence, &node, true).await;
+        });
+    }
+    {
+        let (offline, checker, gate, node, presence, started) = (
+            offline.clone(),
+            checker.clone(),
+            gate.clone(),
+            node.clone(),
+            presence.clone(),
+            presence_tasks_started.clone(),
+        );
         presence.clone().spawn_reconnect_watch(move |done| {
+            if started.set(()).is_ok() {
+                presence.spawn_heartbeats();
+                spawn_zone_refresh(presence.clone(), node.clone());
+            }
             let (offline, checker, gate, node, presence) = (offline.clone(), checker.clone(), gate.clone(), node.clone(), presence.clone());
             tokio::spawn(async move {
                 let _hold = gate.write().await;
@@ -167,7 +196,7 @@ async fn main() -> Result<(), Error> {
             });
         });
     }
-    spawn_expiry(owner.clone(), node.clone());
+    spawn_expiry(owner.clone(), node.clone(), assignment_sender);
 
     // A PENDING_UPDATE note's incident update goes to dissemination, as if forwarded (#80).
     offline.set_update_sink(diss.clone());
@@ -177,7 +206,8 @@ async fn main() -> Result<(), Error> {
         cloud: ClientMiddleware::for_nodes(&nodes, workflow::submit_policy())?,
         log: format!("{log_dir}/incidents-{me}.csv"),
         run_id: run_id.clone(),
-        open: HashMap::new(),
+        open: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        gate: gate.clone(),
     };
 
     // Commands, one per line.
@@ -275,8 +305,14 @@ fn use_lease(offline: &Arc<Offline>, args: &[&str]) -> String {
 
 async fn renew(presence: &Arc<Presence>, node: &Arc<PeerNode>, offline: &Arc<Offline>, args: &[&str]) -> String {
     let Some(id) = pick(offline, args) else { return "ERR no such lease held".into() };
+    if offline.log().pending().iter().any(|action| action.terminal && action.lease_id == id) {
+        return format!("REFUSED lease={id} incident TTL expired");
+    }
     let Some(copy) = offline.held().get(&id) else { return "ERR no such lease held".into() };
     let Some(endpoint) = presence.endpoint_of(copy.owner).await else { return format!("SILENT owner={} not in the directory", copy.owner) };
+    if offline.log().pending().iter().any(|action| action.terminal && action.lease_id == id) {
+        return format!("REFUSED lease={id} incident TTL expired");
+    }
     let req = pb::RenewRequest { message_id: new_message_id(), lease_id: id.clone(), version: copy.version, duration_ms: 0 };
     match node.caller().renew(&endpoint, copy.owner, req).await {
         CallResult::Replied(r) => match pb::RenewStatus::try_from(r.status) {
@@ -437,8 +473,41 @@ struct Incidents {
     /// stay what they were).
     log: String,
     run_id: String,
-    /// incident_id -> the lease IDs it was given.
-    open: HashMap<u64, Vec<String>>,
+    /// Incident lease sets shared with their holder-local TTL tasks.
+    open: Arc<tokio::sync::Mutex<HashMap<u64, Arc<tokio::sync::Mutex<TrackedIncident>>>>>,
+    gate: Arc<RwLock<()>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IncidentState {
+    Active,
+    Resolving,
+    Expired,
+    Closed,
+}
+
+struct TrackedIncident {
+    leases: Vec<String>,
+    state: IncidentState,
+}
+
+enum ExpiryAttempt {
+    Claimed(Vec<String>),
+    WaitingForResolve,
+    AlreadyHandled,
+}
+
+impl TrackedIncident {
+    fn begin_expiry(&mut self) -> ExpiryAttempt {
+        match self.state {
+            IncidentState::Active => {
+                self.state = IncidentState::Expired;
+                ExpiryAttempt::Claimed(self.leases.clone())
+            }
+            IncidentState::Resolving => ExpiryAttempt::WaitingForResolve,
+            IncidentState::Expired | IncidentState::Closed => ExpiryAttempt::AlreadyHandled,
+        }
+    }
 }
 
 impl Incidents {
@@ -454,7 +523,7 @@ impl Incidents {
         if report.via == Via::Offline {
             return "OFFLINE incident not reported".into();
         }
-        let leases = self.open.entry(report.incident_id).or_default();
+        let mut leases = Vec::new();
         let mut parts = Vec::new();
         for r in &report.responders {
             let rec = r.recommended.map_or("-".to_string(), |(o, id)| format!("{o}/{id}"));
@@ -462,7 +531,9 @@ impl Incidents {
                 None => "cloud".to_string(),
                 Some(Acquired::Granted { candidate, lease, .. }) => {
                     offline.held().on_grant(candidate.owner, lease);
-                    leases.push(lease.lease_id.clone());
+                    if !leases.iter().any(|id| id == &lease.lease_id) {
+                        leases.push(lease.lease_id.clone());
+                    }
                     format!("{}/{}:lease={}", candidate.owner, lease.resource_id, lease.lease_id)
                 }
                 Some(_) => "none".to_string(),
@@ -480,7 +551,19 @@ impl Incidents {
         if report.via == Via::QueuedTooLong {
             // Nobody needs it any more: do not leave it open in the cloud.
             self.cloud.resolve(report.incident_id).await;
-            self.open.remove(&report.incident_id);
+        } else {
+            let tracked = Arc::new(tokio::sync::Mutex::new(TrackedIncident { leases, state: IncidentState::Active }));
+            self.open.lock().await.insert(report.incident_id, tracked.clone());
+            spawn_incident_expiry(
+                report.incident_id,
+                report.expires_at,
+                tracked,
+                self.open.clone(),
+                presence.clone(),
+                node.clone(),
+                offline.clone(),
+                self.gate.clone(),
+            );
         }
         // Tell the zone (the P2P summary), as the free-text `incident` does.
         let text = format!("incident {} {:?} severity {}", report.incident_id, what.category, what.severity);
@@ -495,17 +578,30 @@ impl Incidents {
     }
 
     async fn resolve(&mut self, presence: &Arc<Presence>, node: &Arc<PeerNode>, offline: &Arc<Offline>, args: &[&str]) -> String {
+        let open = self.open.lock().await;
         let id = match args.first() {
-            Some(a) => a.parse::<u64>().ok().filter(|id| self.open.contains_key(id)),
-            None if self.open.len() == 1 => self.open.keys().next().copied(),
+            Some(a) => a.parse::<u64>().ok().filter(|id| open.contains_key(id)),
+            None if open.len() == 1 => open.keys().next().copied(),
             None => None,
         };
         let Some(id) = id else { return "ERR no such open incident (name it if there are several)".into() };
         if node.faults().is_disconnected() {
             return format!("OFFLINE incident={id} still open");
         }
+        let Some(tracked) = open.get(&id).cloned() else {
+            return format!("ERR incident={id} is no longer open");
+        };
+        drop(open);
+        let leases = {
+            let mut incident = tracked.lock().await;
+            if incident.state != IncidentState::Active {
+                return format!("ERR incident={id} is already resolving or expired");
+            }
+            incident.state = IncidentState::Resolving;
+            incident.leases.clone()
+        };
         let mut released = 0;
-        for lease in &self.open[&id] {
+        for lease in &leases {
             if offline.held().get(lease).is_some() {
                 release(presence, node, offline, &[lease.as_str()]).await;
                 released += 1;
@@ -513,9 +609,11 @@ impl Incidents {
         }
         let done = self.cloud.resolve(id).await;
         if !done.ok {
+            tracked.lock().await.state = IncidentState::Active;
             return format!("ERR resolve incident={id} released={released}: {}", done.error.unwrap_or_default());
         }
-        self.open.remove(&id);
+        tracked.lock().await.state = IncidentState::Closed;
+        self.open.lock().await.remove(&id);
         format!("RESOLVED incident={id} released={released}")
     }
 
@@ -561,6 +659,91 @@ impl Incidents {
                 r.took_us
             );
         }
+    }
+}
+
+fn spawn_incident_expiry(
+    incident_id: u64,
+    expires_at: Instant,
+    tracked: Arc<tokio::sync::Mutex<TrackedIncident>>,
+    open: Arc<tokio::sync::Mutex<HashMap<u64, Arc<tokio::sync::Mutex<TrackedIncident>>>>>,
+    presence: Arc<Presence>,
+    node: Arc<PeerNode>,
+    offline: Arc<Offline>,
+    gate: Arc<RwLock<()>>,
+) {
+    tokio::spawn(async move {
+        tokio::time::sleep_until(tokio::time::Instant::from_std(expires_at)).await;
+        let leases = loop {
+            match tracked.lock().await.begin_expiry() {
+                ExpiryAttempt::Claimed(leases) => break leases,
+                ExpiryAttempt::WaitingForResolve => {}
+                ExpiryAttempt::AlreadyHandled => return,
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+
+        let prepared: Vec<String> = leases
+            .into_iter()
+            .filter(|lease_id| offline.prepare_incident_release(lease_id).is_some())
+            .collect();
+        let _hold = gate.write().await;
+        for lease_id in prepared {
+            let Some(copy) = offline.expire_incident_lease(&lease_id) else { continue };
+            if node.faults().is_disconnected() {
+                println!("EVENT INCIDENT_TTL_RELEASE_QUEUED incident={incident_id} lease={lease_id}");
+                continue;
+            }
+            let Some(endpoint) = presence.endpoint_of(copy.owner).await else {
+                eprintln!("WARN incident TTL release owner={} unavailable lease={lease_id}", copy.owner);
+                continue;
+            };
+            let request = pb::ReleaseRequest { message_id: new_message_id(), lease_id: lease_id.clone(), version: copy.version };
+            match node.caller().release(&endpoint, copy.owner, request).await {
+                CallResult::Replied(_) => {
+                    offline.complete_incident_release(&lease_id);
+                    println!("EVENT INCIDENT_TTL_RELEASED incident={incident_id} lease={lease_id}");
+                }
+                other => eprintln!("WARN incident TTL release failed incident={incident_id} lease={lease_id}: {other:?}"),
+            }
+        }
+
+        let mut incidents = open.lock().await;
+        if incidents.get(&incident_id).is_some_and(|current| Arc::ptr_eq(current, &tracked)) {
+            incidents.remove(&incident_id);
+        }
+    });
+}
+
+#[cfg(test)]
+mod incident_ttl_tests {
+    use super::*;
+
+    #[test]
+    fn expiry_claims_only_its_incident_leases_once() {
+        let mut expired = TrackedIncident {
+            leases: vec!["L1".into(), "L2".into()],
+            state: IncidentState::Active,
+        };
+        let other = TrackedIncident {
+            leases: vec!["L3".into()],
+            state: IncidentState::Active,
+        };
+
+        match expired.begin_expiry() {
+            ExpiryAttempt::Claimed(leases) => assert_eq!(leases, vec!["L1", "L2"]),
+            _ => panic!("active incident should be claimed"),
+        }
+        assert!(matches!(expired.begin_expiry(), ExpiryAttempt::AlreadyHandled));
+        assert!(matches!(other.state, IncidentState::Active));
+    }
+
+    #[test]
+    fn expiry_waits_for_a_resolve_to_finish() {
+        let mut incident = TrackedIncident { leases: vec!["L1".into()], state: IncidentState::Resolving };
+        assert!(matches!(incident.begin_expiry(), ExpiryAttempt::WaitingForResolve));
+        incident.state = IncidentState::Active;
+        assert!(matches!(incident.begin_expiry(), ExpiryAttempt::Claimed(_)));
     }
 }
 
@@ -653,17 +836,14 @@ struct Handler {
 impl PeerHandler for Handler {
     async fn request_resource(&self, req: pb::ResourceRequest) -> pb::ResourceReply {
         let reply = self.owner.request(&req, Instant::now());
-        match (pb::ResourceStatus::try_from(reply.status), &reply.lease) {
-            (Ok(pb::ResourceStatus::Granted), Some(l)) => {
-                println!("EVENT LENT lease={} resource={} to={} ms={}", l.lease_id, l.resource_id, req.from, l.duration_ms)
-            }
-            _ => println!("EVENT REFUSED resource={} to={} busy_for_ms={}", req.resource_id, req.from, reply.busy_for_ms),
-        }
+        show_grant(&self.owner, req.from, req.resource_id, &reply);
         reply
     }
 
     async fn renew(&self, req: pb::RenewRequest) -> pb::RenewReply {
-        self.owner.renew(&req, Instant::now())
+        let reply = self.owner.renew(&req, Instant::now());
+        show_reconciliation(&self.owner);
+        reply
     }
 
     async fn release(&self, req: pb::ReleaseRequest) -> pb::ReleaseReply {
@@ -671,6 +851,7 @@ impl PeerHandler for Handler {
         if reply.status == pb::ReleaseStatus::Ok as i32 {
             println!("EVENT RETURNED lease={}", req.lease_id);
         }
+        show_reconciliation(&self.owner);
         reply
     }
 
@@ -687,8 +868,7 @@ impl PeerHandler for Handler {
     }
 }
 
-/// P3's `OwnerInbox`: a NEED_RESOURCE note is shown; the requester left it and moved on, so the
-/// owner grants it when that client asks again (no call is waiting for this answer).
+/// P3's `OwnerInbox`: NEED_RESOURCE notes are shown, not granted asynchronously.
 struct Inbox(Arc<TempOwner>);
 
 #[tonic::async_trait]
@@ -697,14 +877,8 @@ impl OwnerInbox for Inbox {
         self.0.owns(resource_id)
     }
 
-    async fn incoming_request(&self, req: pb::ResourceRequest) {
-        println!(
-            "EVENT NEED_NOTE from={} resource={} urgency={} free={}",
-            req.from,
-            req.resource_id,
-            req.urgency,
-            self.0.free(req.resource_id, Instant::now())
-        );
+    async fn need_resource_note(&self, from: u32, resource_id: u64) {
+        println!("EVENT NEED_NOTE from={from} resource={resource_id}");
     }
 }
 
@@ -794,8 +968,46 @@ async fn send_releases(
     }
 }
 
-/// Every 200 ms: end the leases whose time is up (this owner's clock) and push EXPIRED.
-fn spawn_expiry(owner: Arc<TempOwner>, node: Arc<PeerNode>) {
+fn spawn_recovery(owner: Arc<TempOwner>, cloud: Vec<String>, me: u32) {
+    tokio::spawn(async move {
+        loop {
+            match cloud_assign::load_for_recovery(&cloud, me).await {
+                Ok(recovery) if recovery.conflicting_leases.is_empty() => {
+                    for failure in &recovery.failed_nodes {
+                        eprintln!(
+                            "WARN assignment recovery using quorum; node={} failed: {}",
+                            failure.address, failure.reason
+                        );
+                    }
+                    owner.reload(&recovery.active_assignments, Instant::now());
+                    owner.set_recovery_ready(true);
+                    println!("EVENT RELOADED leases={}", owner.live(Instant::now()).len());
+                    break;
+                }
+                Ok(recovery) => eprintln!(
+                    "WARN assignment recovery found conflicting records; refusing to lend: {}",
+                    recovery.conflicting_leases.join(", ")
+                ),
+                Err(error) => {
+                    for failure in &error.failed_nodes {
+                        eprintln!(
+                            "WARN assignment recovery node={} failed: {}",
+                            failure.address, failure.reason
+                        );
+                    }
+                    eprintln!(
+                        "WARN assignment recovery has {}/{} successful nodes; refusing to lend and retrying in 1s",
+                        error.answered_nodes, error.required_nodes
+                    );
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+}
+
+/// Every 200 ms: expire owner-clock leases, notify holders and send queued assignment updates.
+fn spawn_expiry(owner: Arc<TempOwner>, node: Arc<PeerNode>, sender: cloud_assign::AssignmentSender) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -803,8 +1015,60 @@ fn spawn_expiry(owner: Arc<TempOwner>, node: Arc<PeerNode>) {
                 println!("EVENT EXPIRED lease={} holder={}", e.lease_id, e.holder);
                 node.push_update(e.resource_id, &e.lease_id, e.version, pb::UpdateState::Expired).await;
             }
+            show_reconciliation(&owner);
+            for update in owner.take_updates() {
+                let result = sender.push_assignment(update.clone()).await;
+                if result.superseded {
+                    continue;
+                }
+                if result.quorum_reached {
+                    eprintln!(
+                        "INFO assignment update quorum lease={} v{} acknowledgements={}/3",
+                        update.lease_id, update.version, result.successful_acknowledgements
+                    );
+                } else {
+                    eprintln!(
+                        "WARN assignment update quorum not reached lease={} v{} acknowledgements={} configured={} distinct={}",
+                        update.lease_id,
+                        update.version,
+                        result.successful_acknowledgements,
+                        result.configured_destinations,
+                        result.distinct_destinations
+                    );
+                }
+                for failure in &result.failed_destinations {
+                    eprintln!(
+                        "WARN assignment update lease={} v{} node={} failed: {}",
+                        update.lease_id, update.version, failure.address, failure.reason
+                    );
+                }
+                let lease_id = update.lease_id.clone();
+                let owner_for_retry = owner.clone();
+                cloud_assign::spawn_retries(sender.clone(), result, update, move || {
+                    owner_for_retry.live(Instant::now()).iter().any(|lease| lease.lease_id == lease_id)
+                });
+            }
         }
     });
+}
+
+fn show_grant(owner: &TempOwner, from: u32, resource_id: u64, reply: &pb::ResourceReply) {
+    match (pb::ResourceStatus::try_from(reply.status), &reply.lease) {
+        (Ok(pb::ResourceStatus::Granted), Some(l)) => {
+            println!("EVENT LENT lease={} resource={} to={} ms={}", l.lease_id, l.resource_id, from, l.duration_ms)
+        }
+        _ => println!("EVENT REFUSED resource={} to={} busy_for_ms={}", resource_id, from, reply.busy_for_ms),
+    }
+    show_reconciliation(owner);
+}
+
+fn show_reconciliation(owner: &TempOwner) {
+    for action in owner.take_reconciliation() {
+        println!(
+            "EVENT IN_RECONCILIATION lease={} action={} attempted_v{} current_v{} at_ms={}",
+            action.lease_id, action.action, action.attempted_version, action.current_version, action.recorded_at_ms
+        );
+    }
 }
 
 fn print_report(report: &ReconnectReport) {
