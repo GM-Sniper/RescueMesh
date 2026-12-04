@@ -148,6 +148,7 @@ pub async fn reconnect_check(
     let pending = log.pending();
     let obsolete: HashMap<u64, String> = pending
         .iter()
+        .filter(|action| !action.terminal)
         .filter_map(|a| obsolete_reason(a, &pending, now_ms, obsolete_after_ms).map(|why| (a.seq, why)))
         .collect();
 
@@ -156,6 +157,11 @@ pub async fn reconnect_check(
     let mut report = ReconnectReport::default();
     let mut ask: HashMap<String, (u32, u64)> = HashMap::new();
     for copy in held.all() {
+        if pending.iter().any(|action| action.terminal && action.lease_id == copy.lease_id) {
+            held.drop_lease(&copy.lease_id);
+            report.copies_dropped.push((copy.lease_id, "terminal TTL release pending".into()));
+            continue;
+        }
         let acted_on = pending.iter().any(|a| a.lease_id == copy.lease_id);
         if copy.timer_ended(now) && !acted_on {
             held.drop_lease(&copy.lease_id);
@@ -165,7 +171,9 @@ pub async fn reconnect_check(
         ask.insert(copy.lease_id, (copy.owner, copy.version));
     }
     for a in pending.iter().filter(|a| !obsolete.contains_key(&a.seq)) {
-        ask.entry(a.lease_id.clone()).or_insert((a.owner, a.version));
+        if !a.terminal {
+            ask.entry(a.lease_id.clone()).or_insert((a.owner, a.version));
+        }
     }
 
     let mut calls = JoinSet::new();
@@ -201,6 +209,7 @@ pub async fn reconnect_check(
     for action in pending {
         let verdict = match obsolete.get(&action.seq) {
             Some(why) => Verdict::Dropped(why.clone()),
+            None if action.terminal => Verdict::Kept,
             None => {
                 let view = views.get(&action.lease_id).unwrap_or(&OwnerView::Silent);
                 // Only a note from the lease's own owner counts.
@@ -265,6 +274,7 @@ pub(crate) mod tests {
             lease_until: Instant::now() + Duration::from_secs(10),
             what: String::new(),
             speculative: true,
+            terminal: false,
         }
     }
 
@@ -285,6 +295,22 @@ pub(crate) mod tests {
         assert_eq!(d(&released, &OwnerView::Current { version: 2 }), Verdict::Kept);
         assert!(matches!(d(&released, &OwnerView::Gone), Verdict::Dropped(_)));
         assert_eq!(d(&released, &OwnerView::Silent), Verdict::StillPending);
+    }
+
+    #[tokio::test]
+    async fn terminal_ttl_release_is_sent_without_a_renew_check() {
+        let (log, held) = (OfflineLog::new(50), HeldLeases::new());
+        held.on_grant(7, &lease("ttl", 3, 10_000));
+        let copy = held.get("ttl").unwrap();
+        log.record_terminal_release(&copy, "incident TTL expired", 1_000);
+        let checker = FakeChecker::with(&[]);
+
+        let report = reconnect_check(10_001, &log, &held, checker.clone(), &HashSet::new(), 120_000, 2_000).await;
+
+        assert!(checker.asked.lock().unwrap().is_empty(), "terminal release must not Renew");
+        assert!(held.get("ttl").is_none(), "the expired copy is dropped before reconnect work");
+        assert_eq!(report.releases_to_send.len(), 1);
+        assert!(report.releases_to_send[0].terminal);
     }
 
     #[test]

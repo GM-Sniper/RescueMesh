@@ -8,7 +8,7 @@
 //! | RETURN_RESOURCE from the lease's owner | the lease copy is dropped, so the client stops using the resource |
 //! | RETURN_RESOURCE for a lease no longer held | nothing to do (it ended or was given back already) |
 //! | RETURN_RESOURCE from anyone else | ignored: only the owner can take its resource back |
-//! | NEED_RESOURCE for a resource this client still owns | passed to the owner logic (P2) as an incoming request |
+//! | NEED_RESOURCE for a resource this client still owns | shown as a note; the requester asks again when online |
 //! | NEED_RESOURCE for a resource it no longer owns | no longer relevant: dropped |
 //! | PENDING_UPDATE newer than any from the same sender about the same incident | passed on to dissemination, as if it had arrived by Forward |
 //! | PENDING_UPDATE not newer than one already passed on (same sender, same incident) | obsolete: dropped |
@@ -29,24 +29,14 @@ use common::pb;
 
 use super::held::HeldLeases;
 
-/// The lease a NEED_RESOURCE note asks for: the Contract's default lease length. The owner still
-/// caps it at its offer's `lease_ms`.
-const DEFAULT_LEASE_MS: u64 = 10_000;
-
-// FLAG(P2 Laila): your owner logic implements this so a NEED_RESOURCE note reaches it.
 /// The owner side, as the inbox needs it.
 #[tonic::async_trait]
 pub trait OwnerInbox: Send + Sync + 'static {
     /// Does this client still own (offer) this resource?
     fn owns(&self, resource_id: u64) -> bool;
 
-    // FLAG(P2 Laila, P5 Ziad): this request has no open call waiting for a reply: the requester
-    // left the note while this owner was offline and moved on. If the owner grants it, the grant
-    // has to reach the requester another way (for example an AVAILABLE push, or the requester's
-    // next direct request). Decide which, and P3 will adapt the note handling if needed.
-    /// A NEED_RESOURCE note, turned into a request that arrives now. Treat it like a
-    /// RequestResource (it goes through the same decision window).
-    async fn incoming_request(&self, req: pb::ResourceRequest);
+    /// Shows a NEED_RESOURCE note. The requester will retry with a direct request when online.
+    async fn need_resource_note(&self, from: u32, resource_id: u64);
 }
 
 // FLAG(P1 Ramy, P6 Habiba): connect this with `Offline::set_update_sink(diss.clone())`; the
@@ -73,7 +63,7 @@ impl OwnerInbox for NoOwner {
         false
     }
 
-    async fn incoming_request(&self, _req: pb::ResourceRequest) {}
+    async fn need_resource_note(&self, _from: u32, _resource_id: u64) {}
 }
 
 /// What happened to one note.
@@ -85,8 +75,8 @@ pub enum NoteOutcome {
     LeaseAlreadyGone { lease_id: String },
     /// RETURN_RESOURCE from a client that is not the lease's owner: ignored.
     NotFromOwner { lease_id: String, owner: u32 },
-    /// NEED_RESOURCE passed to the owner logic as an incoming request.
-    PassedToOwner { resource_id: u64 },
+    /// NEED_RESOURCE for a resource this client still owns: shown to its owner.
+    NeedResourceShown { resource_id: u64 },
     /// NEED_RESOURCE for a resource this client does not own (any more): no longer relevant.
     NotMine { resource_id: u64 },
     /// PENDING_UPDATE: newer than any from this origin about this incident, passed on.
@@ -178,8 +168,8 @@ impl Inbox {
                 if !self.owner.owns(note.resource_id) {
                     return NoteOutcome::NotMine { resource_id: note.resource_id };
                 }
-                self.owner.incoming_request(request_from(note)).await;
-                NoteOutcome::PassedToOwner { resource_id: note.resource_id }
+                self.owner.need_resource_note(note.from, note.resource_id).await;
+                NoteOutcome::NeedResourceShown { resource_id: note.resource_id }
             }
             Ok(pb::NoteKind::PendingUpdate) => self.pending_update(note).await,
             _ => NoteOutcome::Ignored(format!("unknown kind {}", note.kind)),
@@ -215,26 +205,6 @@ impl Inbox {
     }
 }
 
-/// A NEED_RESOURCE note as the request the owner logic already understands.
-fn request_from(note: &pb::Note) -> pb::ResourceRequest {
-    pb::ResourceRequest {
-        // The note's ID: if the same note reaches the owner twice, the owner's
-        // one-reply-per-message_id rule treats it as one request.
-        message_id: note.note_id.clone(),
-        from: note.from,
-        resource_id: note.resource_id,
-        // FLAG(P1 Ramy): the Note has no quantity in the Contract; 1 until it gets one.
-        quantity: 1,
-        urgency: note.urgency,
-        // FLAG(P2 Laila): the Note has no wanted duration, so it asks for the default lease (a
-        // request for 0 ms is not a valid candidate in the owner's choice).
-        duration_ms: DEFAULT_LEASE_MS,
-        // The cloud node's clock when the note was stored. Only used to break urgency ties.
-        created_at_ms: note.created_at_ms,
-        incident_id: None,
-    }
-}
-
 pub(super) fn kind_name(kind: i32) -> &'static str {
     match pb::NoteKind::try_from(kind) {
         Ok(pb::NoteKind::NeedResource) => "NEED_RESOURCE",
@@ -250,10 +220,10 @@ mod tests {
 
     const ME: u32 = 10001;
 
-    /// Owns resource 5 and records the requests it gets.
+    /// Owns resource 5 and records the notes it gets.
     #[derive(Default)]
     struct FakeOwner {
-        got: Mutex<Vec<pb::ResourceRequest>>,
+        got: Mutex<Vec<(u32, u64)>>,
     }
 
     #[tonic::async_trait]
@@ -261,8 +231,8 @@ mod tests {
         fn owns(&self, resource_id: u64) -> bool {
             resource_id == 5
         }
-        async fn incoming_request(&self, req: pb::ResourceRequest) {
-            self.got.lock().unwrap().push(req);
+        async fn need_resource_note(&self, from: u32, resource_id: u64) {
+            self.got.lock().unwrap().push((from, resource_id));
         }
     }
 
@@ -342,19 +312,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn need_resource_reaches_the_owner_only_if_it_still_owns_it() {
+    async fn need_resource_is_only_shown_to_the_owner_and_never_grants_a_lease() {
         let (_, owner, inbox) = setup();
         let mine = inbox.handle(note("n1", 30003, pb::NoteKind::NeedResource, 5, "")).await;
         let not_mine = inbox.handle(note("n2", 30003, pb::NoteKind::NeedResource, 6, "")).await;
-        assert_eq!(mine.outcome, NoteOutcome::PassedToOwner { resource_id: 5 });
+        assert_eq!(mine.outcome, NoteOutcome::NeedResourceShown { resource_id: 5 });
         assert_eq!(not_mine.outcome, NoteOutcome::NotMine { resource_id: 6 });
-        let got = owner.got.lock().unwrap().clone();
-        assert_eq!(got.len(), 1);
-        assert_eq!(
-            (got[0].message_id.as_str(), got[0].from, got[0].resource_id, got[0].urgency, got[0].created_at_ms),
-            ("n1", 30003, 5, 9, 1_000)
-        );
-        assert_eq!((got[0].quantity, got[0].duration_ms), (1, 10_000), "one unit for the default lease");
+        assert_eq!(*owner.got.lock().unwrap(), vec![(30003, 5)]);
     }
 
     #[tokio::test]

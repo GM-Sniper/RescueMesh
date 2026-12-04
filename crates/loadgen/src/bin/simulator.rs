@@ -62,6 +62,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, bail};
 use clap::Parser;
 use client::acquire::{Acquired, Answer, Need, acquire};
+use client::cloud_assign::{self, AssignmentSender};
 use client::dissemination::{self, Dissemination, DisseminationLog, Peer, PeerSource, WithDissemination};
 use client::offline::{LeaseChecker, Offline, OfflineCsv, OfflineSettings, OwnerInbox, OwnerView, ReconnectReport};
 use client::owner::TempOwner;
@@ -191,6 +192,10 @@ async fn main() -> anyhow::Result<()> {
     }
     let cluster = ClusterConfig::load(&args.config)?;
     let nodes: Vec<(u32, String)> = cluster.nodes.iter().map(|n| (n.id, n.addr.clone())).collect();
+    let cloud_addresses: Vec<String> = nodes.iter().map(|(_, address)| address.clone()).collect();
+    let assignment_sender = Arc::new(
+        AssignmentSender::new(&cloud_addresses).map_err(|error| anyhow::anyhow!(error.to_string()))?,
+    );
     let run_id = args.run_id.clone().unwrap_or_else(|| format!("sim-{}", unix_ms() / 1000));
     let run_dir = args.out.join(&run_id);
     let logs = run_dir.join("logs");
@@ -270,7 +275,7 @@ async fn main() -> anyhow::Result<()> {
             let c = back.clone();
             tokio::spawn(async move { after_reconnect(&c).await });
         });
-        spawn_expiry(c.owner.clone(), c.node.clone());
+        spawn_expiry(c.owner.clone(), c.node.clone(), assignment_sender.clone());
         let flow = Serve { cloud: cloud.clone(), incident_log: incident_log.clone() };
         tasks.spawn(workload(c.clone(), args.seed, args.need_every_ms, args.disseminate, flow, stop_rx.clone(), sim_log.clone(), totals.clone()));
         if args.offline_every_ms > 0 {
@@ -411,7 +416,7 @@ impl OwnerInbox for SimInbox {
     fn owns(&self, resource_id: u64) -> bool {
         self.0.owns(resource_id)
     }
-    async fn incoming_request(&self, _req: pb::ResourceRequest) {}
+    async fn need_resource_note(&self, _from: u32, _resource_id: u64) {}
 }
 
 /// P3's reconnect check asks each owner about a lease with a Renew of the version this client holds
@@ -484,12 +489,44 @@ async fn subscribe_to_own_zone(c: &SimClient) -> usize {
 }
 
 /// Every 200 ms: the owner ends the leases whose time is up (its own clock) and pushes EXPIRED.
-fn spawn_expiry(owner: Arc<TempOwner>, node: Arc<PeerNode>) {
+fn spawn_expiry(owner: Arc<TempOwner>, node: Arc<PeerNode>, sender: Arc<AssignmentSender>) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_millis(200)).await;
             for e in owner.expire(Instant::now()) {
                 node.push_update(e.resource_id, &e.lease_id, e.version, pb::UpdateState::Expired).await;
+            }
+            for update in owner.take_updates() {
+                let result = sender.push_assignment(update.clone()).await;
+                if result.superseded {
+                    continue;
+                }
+                if result.quorum_reached {
+                    eprintln!(
+                        "INFO assignment update quorum lease={} v{} acknowledgements={}/3",
+                        update.lease_id, update.version, result.successful_acknowledgements
+                    );
+                } else {
+                    eprintln!(
+                        "WARN assignment update quorum not reached lease={} v{} acknowledgements={} configured={} distinct={}",
+                        update.lease_id,
+                        update.version,
+                        result.successful_acknowledgements,
+                        result.configured_destinations,
+                        result.distinct_destinations
+                    );
+                }
+                for failure in &result.failed_destinations {
+                    eprintln!(
+                        "WARN assignment update lease={} v{} node={} failed: {}",
+                        update.lease_id, update.version, failure.address, failure.reason
+                    );
+                }
+                let lease_id = update.lease_id.clone();
+                let owner_for_retry = owner.clone();
+                cloud_assign::spawn_retries(sender.as_ref().clone(), result, update, move || {
+                    owner_for_retry.live(Instant::now()).iter().any(|lease| lease.lease_id == lease_id)
+                });
             }
         }
     });
@@ -765,6 +802,11 @@ async fn serve_incident(
     let in_cloud = !matches!(report.via, Via::CloudUnreachable(_));
     let incident_id = report.incident_id;
     let hold_cloud = report.via == Via::Cloud && !report.responders.is_empty();
+    let ttl_leases: Vec<(u32, String, String)> = granted
+        .iter()
+        .map(|(candidate, lease)| (candidate.owner, candidate.endpoint.clone(), lease.lease_id.clone()))
+        .collect();
+    spawn_incident_expiry(c.clone(), report.expires_at, ttl_leases);
     tokio::spawn(async move {
         let mut missions = tokio::task::JoinSet::new();
         for (candidate, lease) in granted {
@@ -787,6 +829,28 @@ async fn serve_incident(
             }
             if !c.node.faults().is_disconnected() {
                 cloud.resolve(incident_id).await;
+            }
+        }
+    });
+}
+
+fn spawn_incident_expiry(c: SimClient, expires_at: Instant, leases: Vec<(u32, String, String)>) {
+    if leases.is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        tokio::time::sleep_until(tokio::time::Instant::from_std(expires_at)).await;
+        for (owner, endpoint, lease_id) in leases {
+            if c.offline.prepare_incident_release(&lease_id).is_none() {
+                continue;
+            }
+            let Some(copy) = c.offline.expire_incident_lease(&lease_id) else { continue };
+            if c.node.faults().is_disconnected() {
+                continue;
+            }
+            let request = pb::ReleaseRequest { message_id: new_message_id(), lease_id, version: copy.version };
+            if matches!(c.node.caller().release(&endpoint, owner, request).await, CallResult::Replied(_)) {
+                c.offline.complete_incident_release(&copy.lease_id);
             }
         }
     });
