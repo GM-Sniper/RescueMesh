@@ -15,9 +15,11 @@
 //! always means "loaded, and nothing there". UpdateAssignment is taken meanwhile (memory and the
 //! backup queue); the load never replaces a record with a lower or equal version.
 //!
-//! No record is ever deleted, in memory or in the storage, whatever its state: it is only
-//! replaced by a higher version (or, for a stored object that cannot be read as a valid record,
-//! by the next valid update of its lease).
+//! No record is ever deleted from the storage, whatever its state: it is only replaced by a
+//! higher version (or, for a stored object that cannot be read as a valid record, by the next
+//! valid update of its lease). Phase 2 fix 1 (docs/phase2-fixes-after-run.md): memory forgets a
+//! lease 10 minutes after it ended (`FORGET_ENDED_AFTER`), and the planner reads only the ACTIVE
+//! records, so a long run neither slows the planner down nor grows memory without bound.
 //!
 //! It is a record, not a decision: nothing here looks at `expires_at_ms`. "Active" means the
 //! owner's last update said ACTIVE.
@@ -181,10 +183,23 @@ fn counted_for(u: &pb::AssignmentUpdate) -> Duration {
     }
 }
 
+/// Phase 2 fix (docs/phase2-fixes-after-run.md, fix 1): a lease that ended (any state but
+/// ACTIVE), or an ACTIVE record whose lease must have ended (`counted_for`), leaves this node's
+/// memory this long after the node took its last version. The storage copy stays (the audit's
+/// history). Safe: an owner resends an update only while its lease is active
+/// (`cloud_assign::spawn_retries`), so no older version of a forgotten lease can arrive later.
+pub const FORGET_ENDED_AFTER: Duration = Duration::from_secs(600);
+/// How often the forgetting runs (`spawn_forget`).
+const FORGET_EVERY: Duration = Duration::from_secs(60);
+
 pub struct AssignmentStore {
     map: Mutex<HashMap<String, pb::AssignmentUpdate>>,
     /// lease_id -> when THIS node took the version in `map` (not stored: a reload restarts it).
     received: Mutex<HashMap<String, Instant>>,
+    /// Phase 2 fix 1: the lease_ids whose record in `map` is ACTIVE. The planner (`active_units`)
+    /// and the owner's reload (`active`) read only these, so their cost follows the leases lent
+    /// right now, not every lease the node has ever seen. Changed only under `map`'s lock.
+    active: Mutex<std::collections::HashSet<String>>,
     s3: Option<Arc<S3Store>>,
     queue: Mutex<HashMap<String, pb::AssignmentUpdate>>,
     wake: Notify,
@@ -199,6 +214,7 @@ impl AssignmentStore {
         AssignmentStore {
             map: Mutex::new(HashMap::new()),
             received: Mutex::new(HashMap::new()),
+            active: Mutex::new(std::collections::HashSet::new()),
             s3,
             queue: Mutex::new(HashMap::new()),
             wake: Notify::new(),
@@ -219,8 +235,7 @@ impl AssignmentStore {
         match m.get(&u.lease_id) {
             Some(cur) if cur.version >= u.version => return (false, cur.version), // same version = a retry
             _ => {
-                m.insert(u.lease_id.clone(), u.clone());
-                self.received.lock().unwrap().insert(u.lease_id.clone(), Instant::now());
+                self.keep(&mut m, u.clone(), Instant::now());
             }
         }
         let v = u.version;
@@ -232,16 +247,31 @@ impl AssignmentStore {
         (true, v)
     }
 
+    /// Stores `u` as the lease's record (the caller checked the version), stamps when this node
+    /// took it, and keeps the ACTIVE list in step. Called with `map`'s lock held.
+    fn keep(&self, m: &mut HashMap<String, pb::AssignmentUpdate>, u: pb::AssignmentUpdate, at: Instant) {
+        self.received.lock().unwrap().insert(u.lease_id.clone(), at);
+        let mut active = self.active.lock().unwrap();
+        if u.state == pb::LeaseState::Active as i32 {
+            active.insert(u.lease_id.clone());
+        } else {
+            active.remove(&u.lease_id);
+        }
+        m.insert(u.lease_id.clone(), u);
+    }
+
     /// The records an owner reloads: state ACTIVE (as the owner last said), owned by `owner`.
     pub fn active(&self, owner: u32) -> Vec<pb::AssignmentUpdate> {
-        let mut out: Vec<_> = self
-            .map
-            .lock()
-            .unwrap()
-            .values()
+        let map = self.map.lock().unwrap();
+        let active = self.active.lock().unwrap();
+        let mut out: Vec<_> = active
+            .iter()
+            .filter_map(|id| map.get(id))
             .filter(|u| u.state == pb::LeaseState::Active as i32 && u.owner == owner)
             .cloned()
             .collect();
+        drop(active);
+        drop(map);
         out.sort_by(|a, b| a.lease_id.cmp(&b.lease_id));
         out
     }
@@ -264,7 +294,8 @@ impl AssignmentStore {
         let mut out: HashMap<(u32, u64), u32> = HashMap::new();
         let map = self.map.lock().unwrap();
         let received = self.received.lock().unwrap();
-        for u in map.values() {
+        let active = self.active.lock().unwrap();
+        for u in active.iter().filter_map(|id| map.get(id)) {
             let live = received.get(&u.lease_id).is_none_or(|at| now.saturating_duration_since(*at) < counted_for(u));
             if live && u.state == pb::LeaseState::Active as i32 {
                 let n = out.entry((u.owner, u.resource_id)).or_default();
@@ -274,7 +305,52 @@ impl AssignmentStore {
         out
     }
 
-    /// Every record, whatever its state, sorted by lease_id (the audit).
+    /// Phase 2 fix 1: forgets (from memory only) every record whose lease is over and was last
+    /// updated on this node at least `FORGET_ENDED_AFTER` before `now`: any state but ACTIVE, or
+    /// an ACTIVE record past its `counted_for` (a lost release). Returns how many it forgot.
+    pub fn forget_ended_at(&self, now: Instant) -> usize {
+        let mut map = self.map.lock().unwrap();
+        let mut received = self.received.lock().unwrap();
+        let mut active = self.active.lock().unwrap();
+        let old: Vec<String> = map
+            .values()
+            .filter(|u| {
+                let Some(at) = received.get(&u.lease_id) else { return false };
+                // An ended lease: from its last update. An ACTIVE one: from when it must have ended.
+                let ended_for = if u.state == pb::LeaseState::Active as i32 { counted_for(u) } else { Duration::ZERO };
+                now.saturating_duration_since(*at) >= ended_for + FORGET_ENDED_AFTER
+            })
+            .map(|u| u.lease_id.clone())
+            .collect();
+        for id in &old {
+            map.remove(id);
+            received.remove(id);
+            active.remove(id);
+        }
+        old.len()
+    }
+
+    /// Runs `forget_ended_at` every `FORGET_EVERY`.
+    pub fn spawn_forget(self: &Arc<Self>) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(FORGET_EVERY).await;
+                let n = me.forget_ended_at(Instant::now());
+                if n > 0 {
+                    tracing::debug!(forgotten = n, "assignments: ended leases forgotten from memory (storage keeps them)");
+                }
+            }
+        });
+    }
+
+    /// Records held in memory right now (tests and the soak check).
+    pub fn len(&self) -> usize {
+        self.map.lock().unwrap().len()
+    }
+
+    /// Every record in memory, whatever its state, sorted by lease_id (the audit). Since fix 1,
+    /// leases that ended over `FORGET_ENDED_AFTER` ago are only in the storage copy.
     pub fn audit(&self) -> Vec<pb::AssignmentUpdate> {
         let mut out: Vec<_> = self.map.lock().unwrap().values().cloned().collect();
         out.sort_by(|a, b| a.lease_id.cmp(&b.lease_id));
@@ -327,8 +403,7 @@ impl AssignmentStore {
                     Stored::Good(u) => {
                         loaded += 1;
                         if m.get(&u.lease_id).is_none_or(|cur| cur.version < u.version) {
-                            self.received.lock().unwrap().insert(u.lease_id.clone(), Instant::now());
-                            m.insert(u.lease_id.clone(), u);
+                            self.keep(&mut m, u, Instant::now());
                         }
                     }
                     Stored::Bad(lease_id, reason) => {

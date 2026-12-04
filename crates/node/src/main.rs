@@ -272,7 +272,9 @@ async fn main() -> anyhow::Result<()> {
             .with_mute(state.clone())
             .with_log(sync_log),
     );
-    directory_metrics::spawn_digest_log(digest_log, memory_first.clone(), std::time::Duration::from_secs(5));
+    // Phase 2 fixes (docs/phase2-fixes-after-run.md): every 0.5 s (was 5 s), so presence
+    // convergence is measured to half a second, not to the sample period.
+    directory_metrics::spawn_digest_log(digest_log, memory_first.clone(), std::time::Duration::from_millis(500));
     {
         // D-19: rebuild before answering: the storage copy (one lease from now), then one round
         // with the first peer that answers within 2 s. Until then every directory call answers
@@ -302,6 +304,7 @@ async fn main() -> anyhow::Result<()> {
     // storage copy is loaded (retried until it is); the directory does not wait for it.
     let assignment_store = Arc::new(assignments::AssignmentStore::new(assignment_backup));
     assignment_store.spawn_backup();
+    assignment_store.spawn_forget(); // Phase 2 fix 1: ended leases leave memory after 10 min
     assignment_store.spawn_load(assignments::LOAD_RETRY_FIRST, assignments::LOAD_RETRY_CAP);
     let directory_rules = DirectoryRules::new(directory_store, state.config.directory);
     let directory = DirectoryService::new(state.clone(), Arc::new(directory_rules))

@@ -468,3 +468,50 @@ fn a_lost_release_stops_counting_after_the_lease_length() {
     store.record(renewed);
     assert_eq!(held(Instant::now() + Duration::from_secs(25)), Some(1), "the renewal counts again");
 }
+
+/// Phase 2 fix 1 (docs/phase2-fixes-after-run.md): the planner and the owner's reload read only
+/// ACTIVE leases, and memory forgets a lease 10 minutes after it ended (the storage keeps it).
+#[test]
+fn ended_leases_leave_memory_after_ten_minutes_and_only_active_ones_are_counted() {
+    use pb::LeaseState::*;
+    let store = AssignmentStore::new(None);
+    // 1000 leases that came and went, and one still lent.
+    for i in 0..1000 {
+        let id = format!("old-{i}");
+        store.record(update(&id, 501, 1, Active));
+        store.record(update(&id, 501, 2, Released));
+    }
+    store.record(update("live", 502, 1, Active)); // a 10 s lease
+    let t = Instant::now();
+    assert_eq!(store.active_units_at(t), HashMap::from([((10_002, 502), 1)]), "only the live lease counts");
+    assert_eq!(store.active(10_001).len(), 0);
+    assert_eq!(store.active(10_002).len(), 1);
+
+    // Nothing is forgotten before 10 minutes.
+    assert_eq!(store.forget_ended_at(t + FORGET_ENDED_AFTER - Duration::from_secs(5)), 0);
+    assert_eq!(store.len(), 1001);
+    // After them, the released leases go; the live lease stays (its lease and grace not over).
+    assert_eq!(store.forget_ended_at(t + FORGET_ENDED_AFTER + Duration::from_secs(1)), 1000);
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.active(10_002).len(), 1, "an ACTIVE lease within its time stays");
+    // An ACTIVE lease whose release was lost goes 10 minutes after it must have ended (15 s).
+    assert_eq!(store.forget_ended_at(t + FORGET_ENDED_AFTER + Duration::from_secs(16)), 1);
+    assert_eq!(store.len(), 0);
+    assert!(store.active_units_at(t).is_empty());
+}
+
+/// Fix 1: a lease that goes from ACTIVE to ended leaves the ACTIVE list at once, and a newer
+/// ACTIVE version after a reload puts it back.
+#[test]
+fn the_active_list_follows_every_state_change() {
+    use pb::LeaseState::*;
+    let store = AssignmentStore::new(None);
+    store.record(update("L1", 501, 1, Active));
+    assert_eq!(store.active(10_001).len(), 1);
+    store.record(update("L1", 501, 2, Expired));
+    assert!(store.active(10_001).is_empty());
+    assert!(store.active_units().is_empty());
+    store.record(update("L1", 501, 1, Active)); // an older version: ignored
+    assert!(store.active(10_001).is_empty());
+    assert_eq!(store.audit().len(), 1, "the ended record is still in memory for 10 minutes");
+}
