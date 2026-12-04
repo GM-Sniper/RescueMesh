@@ -102,11 +102,10 @@ pub struct Assignment {
     pub incident_id: IncidentId,
     pub resource_id: ResourceId,
     pub score: f64,
-    /// Design B (#103): the client_id that owns the resource (copied from `Resource.owner`);
-    /// 0 = a cloud resource (the Phase 1 seeded set). The cloud claims only owner-0 resources.
-    /// An owned one is a recommendation: the client asks the owner directly, and the owner's
-    /// lease is the real claim. Missing in records stored before this: read as 0, which is
-    /// what they were.
+    /// Who to contact (#98): the owner of the resource, copied from `Resource.owner`.
+    /// 0 = a cloud resource (Phase 1), claimed by the cloud. Any other value = a client's
+    /// offer: the plan only recommends it, and that client's lease decides.
+    /// serde(default): assignments stored as JSON before this field load as cloud ones.
     #[serde(default)]
     pub owner: u32,
 }
@@ -151,5 +150,26 @@ impl Default for Weights {
             capability: 0.7,
             distance: 0.3,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #98: resources and assignments stored as JSON before `owner` existed (the Phase 1
+    /// runs) still load, as cloud ones.
+    #[test]
+    fn json_stored_before_owner_existed_loads_as_cloud() {
+        let a: Assignment =
+            serde_json::from_str(r#"{"incident_id":9,"resource_id":1,"score":0.5}"#).unwrap();
+        assert_eq!(a.owner, 0);
+
+        let r: Resource = serde_json::from_str(
+            r#"{"id":1,"rtype":"Ambulance","quantity":1,"available":true,
+                "location":{"x":0,"y":0},"lease_expiry":0}"#,
+        )
+        .unwrap();
+        assert_eq!(r.owner, 0);
     }
 }

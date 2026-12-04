@@ -840,7 +840,7 @@ impl SharedState for S3Store {
                 incident_id: 0,
                 resource_id,
                 score: 0.0,
-                owner: 0, // a claim is always a cloud resource's
+                owner: 0,  // a claims/<id> object is always a cloud claim
             })
             .collect();
         Ok(Snapshot {
