@@ -582,7 +582,8 @@ impl S3Store {
                 let attempt_id = percent_decode(&att_seg);
                 if attempt_id == record.attempt_id {
                     let mut unconfirmed = false;
-                    for a in &record.plan.assignments {
+                    // Only cloud resources have claims (design B: owned ones are the owner's).
+                    for a in record.plan.assignments.iter().filter(|a| a.is_cloud()) {
                         if let Some((c, _)) = self.get::<Claim>(&claim_key(a.resource_id)).await? {
                             unconfirmed |= c.attempt_id == attempt_id && !c.confirmed;
                         }
@@ -707,7 +708,7 @@ impl S3Store {
         for _ in 0..3 {
             // 1. The request has its answer, which is final: only the answering attempt holds.
             if let Some((rec, _)) = self.get::<RequestRecord>(&request_key(&claim.request_id)).await? {
-                let uses = rec.plan.assignments.iter().any(|a| a.resource_id == resource);
+                let uses = rec.plan.assignments.iter().any(|a| a.is_cloud() && a.resource_id == resource);
                 return Ok(if rec.attempt_id == claim.attempt_id && uses {
                     Holder::Committed(rec.plan)
                 } else {
@@ -807,7 +808,7 @@ impl S3Store {
     /// Best effort: if it fails, `classify` + `committed_with` reach the same answer.
     async fn confirm(&self, request_id: &str, attempt_id: &str, plan: &Plan, held: &[(ResourceId, String)]) {
         join_all(held.iter().map(|(id, etag)| async move {
-            if let Some(a) = plan.assignments.iter().find(|a| a.resource_id == *id) {
+            if let Some(a) = plan.assignments.iter().find(|a| a.is_cloud() && a.resource_id == *id) {
                 let done = self.new_claim(request_id, attempt_id, a, true);
                 let _ = self.put(&claim_key(*id), &done, Cond::IfMatch(etag)).await;
             }
@@ -899,10 +900,15 @@ impl SharedState for S3Store {
         }
 
         // Same rule as the in-memory store: unknown or repeated resource = taken.
+        // Design B (#103): only cloud resources (owner 0) are checked and claimed. An owned one
+        // is a recommendation (the owner's lease is the real claim), so it gets no
+        // `claims/<id>` and never makes this commit ResourceTaken; it must only not be named
+        // twice in one plan (keyed by owner: resource IDs are per owner).
         let known: HashSet<ResourceId> = self.known_resources().iter().map(|r| r.id).collect();
         let mut seen = HashSet::new();
         for a in &plan.assignments {
-            if !known.contains(&a.resource_id) || !seen.insert(a.resource_id) {
+            let unknown = a.is_cloud() && !known.contains(&a.resource_id);
+            if unknown || !seen.insert((a.owner, a.resource_id)) {
                 return CommitOutcome::ResourceTaken {
                     resource_id: a.resource_id,
                 };
@@ -914,7 +920,9 @@ impl SharedState for S3Store {
         // D-13: the old "half the lease is gone, give up" guard is removed. A slow attempt is
         // safe: if someone aborted it meanwhile, its COMMITTED create below fails (412).
         let attempt_id = uuid::Uuid::new_v4().to_string();
-        let mut order: Vec<&Assignment> = plan.assignments.iter().collect();
+        // Cloud resources only (design B). A plan of owned resources alone claims nothing and
+        // goes straight to the commit point below.
+        let mut order: Vec<&Assignment> = plan.assignments.iter().filter(|a| a.is_cloud()).collect();
         order.sort_by_key(|a| a.resource_id);
         let mut held: Vec<(ResourceId, String)> = Vec::new();
         for a in order {
