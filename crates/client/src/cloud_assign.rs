@@ -5,10 +5,14 @@
 //! so a newer release or expiry record can defeat a stale active copy.
 
 use std::future::Future;
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use common::pb::{self, assignments_client::AssignmentsClient, directory_client::DirectoryClient};
-use tonic::transport::Endpoint;
+use tonic::transport::{Channel, Endpoint};
 
 const MIN_RECOVERY_RESPONSES: usize = 2;
 
@@ -25,6 +29,7 @@ pub struct PushResult {
     pub successful_acknowledgements: usize,
     pub failed_destinations: Vec<PushFailure>,
     pub quorum_reached: bool,
+    pub superseded: bool,
 }
 
 impl PushResult {
@@ -33,6 +38,172 @@ impl PushResult {
             && self.distinct_destinations == 3
             && self.successful_acknowledgements >= 2;
     }
+}
+
+#[derive(Clone, Copy)]
+struct LatestUpdate {
+    version: u64,
+    active: bool,
+}
+
+#[derive(Default, Clone)]
+struct RetryState(Arc<Mutex<HashMap<String, LatestUpdate>>>);
+
+impl RetryState {
+    fn mark(&self, update: &pb::AssignmentUpdate) -> bool {
+        let mut latest = self.0.lock().unwrap();
+        if latest.get(&update.lease_id).is_some_and(|sent| sent.version > update.version) {
+            return false;
+        }
+        latest.insert(
+            update.lease_id.clone(),
+            LatestUpdate {
+                version: update.version,
+                active: update.state == pb::LeaseState::Active as i32,
+            },
+        );
+        true
+    }
+
+    fn can_retry(&self, update: &pb::AssignmentUpdate) -> bool {
+        self.0.lock().unwrap().get(&update.lease_id).is_some_and(|latest| {
+            latest.version == update.version && latest.active && update.state == pb::LeaseState::Active as i32
+        })
+    }
+}
+
+#[derive(Clone)]
+struct Destination {
+    address: String,
+    channel: Channel,
+}
+
+/// Reuses one lazy channel per configured cloud node for all lease reports.
+#[derive(Clone)]
+pub struct AssignmentSender {
+    addresses: Arc<Vec<String>>,
+    destinations: Arc<Vec<Destination>>,
+    retry_state: RetryState,
+    lease_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+}
+
+impl AssignmentSender {
+    pub fn new(addresses: &[String]) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let mut destinations = Vec::new();
+        for address in addresses {
+            if destinations.iter().any(|destination: &Destination| destination.address == *address) {
+                continue;
+            }
+            let endpoint = Endpoint::from_shared(format!("http://{address}"))?
+                .connect_timeout(Duration::from_millis(400))
+                .timeout(Duration::from_millis(800));
+            destinations.push(Destination { address: address.clone(), channel: endpoint.connect_lazy() });
+        }
+        Ok(Self {
+            addresses: Arc::new(addresses.to_vec()),
+            destinations: Arc::new(destinations),
+            retry_state: RetryState::default(),
+            lease_locks: Arc::new(Mutex::new(HashMap::new())),
+        })
+    }
+
+    pub async fn push_assignment(&self, update: pb::AssignmentUpdate) -> PushResult {
+        let lock = self.lease_lock(&update.lease_id);
+        let _guard = lock.lock().await;
+        if !self.retry_state.mark(&update) {
+            return PushResult {
+                configured_destinations: self.addresses.len(),
+                distinct_destinations: self.destinations.len(),
+                successful_acknowledgements: 0,
+                failed_destinations: Vec::new(),
+                quorum_reached: false,
+                superseded: true,
+            };
+        }
+
+        let destinations = self.destinations.clone();
+        push_assignment_with(&self.addresses, update, move |address, update| {
+            let destinations = destinations.clone();
+            async move { send_reused(&destinations, &address, update).await }
+        })
+        .await
+    }
+
+    /// Retries only failed nodes while this is still the newest active lease version.
+    pub async fn retry_assignment(&self, result: &mut PushResult, update: pb::AssignmentUpdate) -> bool {
+        let lock = self.lease_lock(&update.lease_id);
+        let _guard = lock.lock().await;
+        if !self.retry_state.can_retry(&update) {
+            result.failed_destinations.clear();
+            return false;
+        }
+
+        let destinations = self.destinations.clone();
+        retry_assignment_with(result, update.clone(), move |address, update| {
+            let destinations = destinations.clone();
+            async move { send_reused(&destinations, &address, update).await }
+        })
+        .await;
+        self.retry_state.can_retry(&update)
+    }
+
+    fn lease_lock(&self, lease_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.lease_locks.lock().unwrap();
+        locks.entry(lease_id.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+    }
+}
+
+pub fn spawn_retries<F>(
+    sender: AssignmentSender,
+    mut result: PushResult,
+    update: pb::AssignmentUpdate,
+    lease_is_active: F,
+) where
+    F: Fn() -> bool + Send + Sync + 'static,
+{
+    if result.superseded
+        || result.failed_destinations.is_empty()
+        || update.state != pb::LeaseState::Active as i32
+    {
+        return;
+    }
+    let lease_is_active = Arc::new(lease_is_active);
+    tokio::spawn(async move {
+        while !result.failed_destinations.is_empty() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if !lease_is_active() {
+                break;
+            }
+            let had_quorum = result.quorum_reached;
+            if !sender.retry_assignment(&mut result, update.clone()).await {
+                break;
+            }
+            if !had_quorum && result.quorum_reached {
+                eprintln!(
+                    "INFO assignment update quorum reached after retry lease={} v{} acknowledgements={}/3",
+                    update.lease_id, update.version, result.successful_acknowledgements
+                );
+            }
+            for failure in &result.failed_destinations {
+                eprintln!(
+                    "WARN assignment update retry lease={} v{} node={} failed: {}",
+                    update.lease_id, update.version, failure.address, failure.reason
+                );
+            }
+        }
+    });
+}
+
+async fn send_reused(destinations: &[Destination], address: &str, update: pb::AssignmentUpdate) -> Result<(), String> {
+    let Some(destination) = destinations.iter().find(|destination| destination.address == address) else {
+        return Err(format!("unconfigured assignment destination {address}"));
+    };
+    let mut client = DirectoryClient::new(destination.channel.clone());
+    tokio::time::timeout(Duration::from_millis(800), client.update_assignment(update))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +264,7 @@ where
         successful_acknowledgements: 0,
         failed_destinations: Vec::new(),
         quorum_reached: false,
+        superseded: false,
     };
     for addr in destinations {
         match send(addr.clone(), update.clone()).await {
@@ -121,6 +293,9 @@ async fn retry_assignment_with<F, Fut>(
     F: FnMut(String, pb::AssignmentUpdate) -> Fut,
     Fut: Future<Output = Result<(), String>>,
 {
+    if update.state != pb::LeaseState::Active as i32 {
+        return;
+    }
     let failures = std::mem::take(&mut result.failed_destinations);
     for failure in failures {
         match send(failure.address.clone(), update.clone()).await {
@@ -338,6 +513,24 @@ mod tests {
             units,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn retry_state_stops_old_versions_and_terminal_leases() {
+        let state = RetryState::default();
+        let active = record(1, pb::LeaseState::Active);
+        assert!(state.mark(&active));
+        assert!(state.can_retry(&active));
+
+        let newer = record(2, pb::LeaseState::Active);
+        assert!(state.mark(&newer));
+        assert!(!state.can_retry(&active), "a newer version supersedes the older retry");
+        assert!(state.can_retry(&newer));
+
+        let expired = record(3, pb::LeaseState::Expired);
+        assert!(state.mark(&expired));
+        assert!(!state.can_retry(&newer), "terminal state stops retries of the previous active version");
+        assert!(!state.can_retry(&expired), "ended leases are not retried");
     }
 
     #[test]
@@ -725,7 +918,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expired_assignment_sender_retries_the_same_expired_update() {
+    async fn expired_assignment_sender_does_not_retry_a_terminal_update() {
         let addrs = vec!["node1".into(), "node2".into(), "node3".into()];
         let observed = std::sync::Arc::new(Mutex::new(Vec::new()));
         let mut result = push_assignment_with(&addrs, record(2, pb::LeaseState::Expired), {
@@ -758,17 +951,14 @@ mod tests {
             }
         })
         .await;
-        assert_eq!(
-            *observed.lock().unwrap(),
-            vec![("node2".into(), pb::LeaseState::Expired as i32)]
-        );
-        assert_eq!(result.successful_acknowledgements, 3);
-        assert!(result.failed_destinations.is_empty());
+        assert!(observed.lock().unwrap().is_empty());
+        assert_eq!(result.successful_acknowledgements, 2);
+        assert_eq!(result.failed_destinations.len(), 1);
         assert!(result.quorum_reached);
     }
 
     #[tokio::test]
-    async fn owner_expiry_update_uses_the_assignment_sender_and_retries_failed_node() {
+    async fn owner_expiry_update_uses_the_sender_but_is_not_retried_after_lease_end() {
         use std::time::{Duration, Instant};
 
         let owner = crate::owner::TempOwner::new(&[pb::Offer {
@@ -838,11 +1028,8 @@ mod tests {
             }
         })
         .await;
-        assert_eq!(
-            *observed.lock().unwrap(),
-            vec![("node3".into(), pb::LeaseState::Expired as i32)]
-        );
-        assert_eq!(result.successful_acknowledgements, 3);
-        assert!(result.failed_destinations.is_empty());
+        assert!(observed.lock().unwrap().is_empty());
+        assert_eq!(result.successful_acknowledgements, 2);
+        assert_eq!(result.failed_destinations.len(), 1);
     }
 }

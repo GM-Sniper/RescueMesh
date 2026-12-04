@@ -6,7 +6,8 @@ is in `crates/client/src/leases.rs` and `crates/client/src/owner.rs`, with peer 
 
 ## Lease behavior
 
-- Direct `RequestResource` calls and P3 `NEED_RESOURCE` notes use the same owner request path.
+- Direct `RequestResource` calls reach the owner lease logic. A P3 `NEED_RESOURCE` note only
+  displays the request to the owner; the requester asks again when it reconnects.
 - Grants are immediate and first-come-first-served; there is no urgency decision window.
 - A request with `duration_ms = 0` uses the offer's lease length, or 10,000 ms if unset. A
   non-zero request is capped at that length.
@@ -29,11 +30,13 @@ destinations are retried. These retries are not durable across process restarts.
 
 ## Restart recovery
 
-Before the peer listener starts, the client queries all three nodes using an owner-scoped assignment
-audit. At least two complete, successful responses are required. The client merges records by
+The peer listener starts while an owner-scoped assignment audit runs in the background. Until
+recovery succeeds, the owner refuses new grants; recovery retries if fewer than two nodes are
+ready. The client queries all three nodes. At least two complete, successful responses are required.
+The client merges records by
 `lease_id` and highest version before selecting active records, so released and expired tombstones
-prevent older active records from being restored. Recovery failure keeps the listener closed and is
-retried.
+prevent older active records from being restored. Recovery failure is retried; the listener remains
+available for peer-to-peer traffic while grants stay disabled.
 
 `AssignmentUpdate.units` carries the lease quantity. A recovered value of zero is normalized to one
 for records written by older senders. Quantity is compared during same-version conflict detection,
@@ -41,16 +44,12 @@ but never affects highest-version selection.
 
 ## Incident TTL and duplicate requests
 
-`TempOwner::release_incident` ends the owner's live leases for an incident idempotently and queues
-released assignment records. The node-side incident TTL path currently expires the incident and
-releases planner assignments, but no production interface connects that event to
-`TempOwner::release_incident`. The P2 TTL integration therefore remains incomplete pending
-coordination on the owner notification/interface.
+The holder starts a monotonic TTL deadline when it submits an incident. At expiry it marks the
+incident expired once, stops using and renewing its associated held leases, and sends a Release for
+each. If disconnected, it records terminal Release actions so reconnect sends them without a
+preceding Renew check. A lost Release is bounded by the owner's independent lease-expiry timer.
+Incident TTL never compares clocks across machines and does not add a notification protocol.
 
 The P2 lease manager does not duplicate request caching. P5's peer reply cache returns the stored
 reply for repeated message ids; lease-version checks independently prevent old renew and release
 operations from mutating a lease again.
-
-Incident TTL cleanup remains incomplete: the node-side authoritative expiry does not yet notify the
-owning client's lease manager. The durable owner-directed event and its P1/P3/P4 routing are
-intentionally not implemented here pending agreement across those components.

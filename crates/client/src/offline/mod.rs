@@ -148,6 +148,33 @@ impl Offline {
         Some(copy)
     }
 
+    /// Marks a TTL release before reconnect can begin checking leases.
+    pub fn prepare_incident_release(&self, lease_id: &str) -> Option<HeldLease> {
+        let copy = self.held.get(lease_id)?;
+        let action = self.log.record_terminal_release(&copy, "incident TTL expired", now_ms());
+        if self.faults.is_disconnected() {
+            self.record(CsvRow::logged_offline(self.me, &action));
+        }
+        Some(copy)
+    }
+
+    /// Drops a TTL-expired held copy exactly once.
+    pub fn expire_incident_lease(&self, lease_id: &str) -> Option<HeldLease> {
+        self.held.drop_lease(lease_id)
+    }
+
+    /// Settles a TTL marker only after the owner has acknowledged Release.
+    pub fn complete_incident_release(&self, lease_id: &str) {
+        let decisions: Vec<_> = self
+            .log
+            .pending()
+            .into_iter()
+            .filter(|action| action.terminal && action.lease_id == lease_id)
+            .map(|action| (action, Verdict::Kept))
+            .collect();
+        self.log.settle(&decisions);
+    }
+
     // FLAG(P1 Ramy): pass this `Offline` (as `Arc<dyn NoteHandler>`) to `Presence::new`, so the
     // notes are handled before `register` returns. Then call this right after every successful
     // Register (start and reconnect) and let nothing else run until it returns. In
@@ -233,6 +260,25 @@ mod tests {
             vec![("logged_offline", "USED"), ("logged_offline", "RELEASED")],
             "only the actions taken while disconnected are in the CSV"
         );
+    }
+
+    #[test]
+    fn ttl_expiry_drops_a_lease_once_and_queues_a_terminal_release_offline() {
+        let faults = Arc::new(FaultSwitch::new());
+        let off = offline(&faults);
+        off.held().on_grant(OWNER, &lease("L1"));
+        off.held().on_grant(OWNER, &lease("L2"));
+        faults.disconnect();
+
+        assert!(off.prepare_incident_release("L1").is_some());
+        assert!(off.expire_incident_lease("L1").is_some());
+        assert!(off.expire_incident_lease("L1").is_none());
+        assert!(off.held().get("L2").is_some(), "a different incident's lease is untouched");
+        let pending = off.log().pending();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].lease_id, "L1");
+        assert_eq!(pending[0].kind, ActionKind::Released);
+        assert!(pending[0].terminal);
     }
 
     /// The unplugged-cable case, through P1's real Register path. The client keeps using a lease

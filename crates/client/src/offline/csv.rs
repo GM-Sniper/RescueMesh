@@ -66,7 +66,7 @@ impl CsvRow {
             NoteOutcome::LeaseDropped { .. } => "lease_dropped".to_string(),
             NoteOutcome::LeaseAlreadyGone { .. } => "lease_already_gone".to_string(),
             NoteOutcome::NotFromOwner { owner, .. } => format!("not_from_owner; owner {owner}"),
-            NoteOutcome::PassedToOwner { .. } => "passed_to_owner".to_string(),
+            NoteOutcome::NeedResourceShown { .. } => "need_resource_shown".to_string(),
             NoteOutcome::NotMine { .. } => "not_mine".to_string(),
             NoteOutcome::UpdatePassedOn { incident_id, origin } => {
                 format!("update_passed_on; incident {incident_id} origin {origin}")
@@ -222,6 +222,7 @@ mod tests {
             lease_until: Instant::now(),
             what: "sent to incident 42".into(),
             speculative: true,
+            terminal: false,
         }
     }
 

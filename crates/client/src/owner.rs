@@ -1,5 +1,5 @@
 //! Owner side of one client (P2). `peer` calls these methods for RequestResource, Renew,
-//! Release and expiry. A NEED_RESOURCE note uses `request` as well.
+//! Release and expiry.
 //!
 //! Rules:
 //! - Grant immediately, first come, first served. No urgency window.
@@ -12,7 +12,10 @@
 //! - Every grant, renewal, release and expiry is queued as an `AssignmentUpdate` for all
 //!   three cloud nodes. `reload` puts active records back after a restart.
 
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::pb;
@@ -54,6 +57,7 @@ struct State {
 /// The owner side of one client.
 pub struct TempOwner {
     state: Mutex<State>,
+    recovery_ready: AtomicBool,
 }
 
 impl TempOwner {
@@ -65,7 +69,13 @@ impl TempOwner {
         }
         TempOwner {
             state: Mutex::new(State { mgr, origin: Instant::now(), origin_ms: wall_ms() }),
+            recovery_ready: AtomicBool::new(true),
         }
+    }
+
+    /// Prevents new grants until the owner's durable assignment state has been recovered.
+    pub fn set_recovery_ready(&self, ready: bool) {
+        self.recovery_ready.store(ready, Ordering::Release);
     }
 
     pub fn client_id(&self) -> u32 {
@@ -84,8 +94,15 @@ impl TempOwner {
         s.mgr.free(resource_id, now_ms)
     }
 
-    /// RequestResource, and a NEED_RESOURCE note.
+    /// RequestResource.
     pub fn request(&self, req: &pb::ResourceRequest, now: Instant) -> pb::ResourceReply {
+        if !self.recovery_ready.load(Ordering::Acquire) {
+            return pb::ResourceReply {
+                status: pb::ResourceStatus::RefusedBusy as i32,
+                busy_for_ms: 1_000,
+                ..Default::default()
+            };
+        }
         let mut s = self.state.lock().unwrap();
         let now_ms = s.at(now);
         s.mgr.request(req, now_ms)
@@ -117,13 +134,6 @@ impl TempOwner {
         let mut s = self.state.lock().unwrap();
         let now_ms = s.at(now);
         s.mgr.revoke(lease_id, now_ms).map(ended)
-    }
-
-    /// Incident TTL for leases this owner granted for that incident.
-    pub fn release_incident(&self, incident_id: u64, now: Instant) -> Vec<Ended> {
-        let mut s = self.state.lock().unwrap();
-        let now_ms = s.at(now);
-        s.mgr.release_incident(incident_id, now_ms).into_iter().map(ended).collect()
     }
 
     /// After a restart: active records selected from `Assignments.AuditAssignments(owner)`.
@@ -214,6 +224,20 @@ mod tests {
     }
 
     #[test]
+    fn refuses_new_leases_until_assignment_recovery_is_ready() {
+        let o = owner();
+        o.set_recovery_ready(false);
+        let t = Instant::now();
+
+        let refused = o.request(&ask(10_002, 0), t);
+        assert_eq!(refused.status, pb::ResourceStatus::RefusedBusy as i32);
+        assert_eq!(o.free(7, t), 1);
+
+        o.set_recovery_ready(true);
+        assert_eq!(o.request(&ask(10_002, 0), t).status, pb::ResourceStatus::Granted as i32);
+    }
+
+    #[test]
     fn zero_means_the_offer_length_and_longer_asks_are_capped() {
         let o = owner();
         let t = Instant::now();
@@ -270,6 +294,18 @@ mod tests {
         let taken = o.revoke("", t).unwrap();
         assert_eq!((taken.lease_id, taken.holder, taken.version), (again.lease_id, 10_003, 2));
         assert!(o.revoke("", t).is_none(), "nothing left to take back");
+    }
+
+    #[test]
+    fn an_unreleased_default_lease_frees_its_resource_after_ten_seconds() {
+        let o = owner();
+        let t = Instant::now();
+        let lease = o.request(&ask(10_002, 0), t).lease.unwrap();
+        assert_eq!(lease.duration_ms, 10_000);
+        assert_eq!(o.free(7, t + Duration::from_millis(9_999)), 0);
+        assert!(o.expire(t + Duration::from_millis(9_999)).is_empty());
+        assert_eq!(o.expire(t + Duration::from_millis(10_000))[0].lease_id, lease.lease_id);
+        assert_eq!(o.free(7, t + Duration::from_millis(10_000)), 1);
     }
 
     #[test]

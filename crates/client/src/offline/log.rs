@@ -4,7 +4,8 @@
 //! about the current state: each entry is labelled **speculative**. On reconnect, after the notes,
 //! `reconnect.rs` decides for each entry: kept, dropped, or IN_RECONCILIATION.
 //!
-//! * Retention: at most `capacity` entries waiting (default 50); past that the oldest is dropped.
+//! * Retention: at most `capacity` ordinary entries waiting (default 50); terminal TTL releases
+//!   are retained even when this limit is reached.
 //! * Decided entries move to a short history (also `capacity` long) for the log and the panel.
 
 use std::collections::VecDeque;
@@ -42,6 +43,8 @@ pub struct LoggedAction {
     pub what: String,
     /// Always true here: done without being able to check with the owner.
     pub speculative: bool,
+    /// A TTL release is terminal and must not be preceded by a reconnect Renew check.
+    pub terminal: bool,
 }
 
 struct Inner {
@@ -73,6 +76,22 @@ impl OfflineLog {
 
     /// Adds a speculative entry about `lease`. Past the capacity, the oldest entry is dropped.
     pub fn record(&self, kind: ActionKind, lease: &HeldLease, what: &str, at_ms: u64) -> LoggedAction {
+        self.record_with_terminal(kind, lease, what, at_ms, false)
+    }
+
+    /// Records a terminal TTL release that reconnect must send without Renewing first.
+    pub fn record_terminal_release(&self, lease: &HeldLease, what: &str, at_ms: u64) -> LoggedAction {
+        self.record_with_terminal(ActionKind::Released, lease, what, at_ms, true)
+    }
+
+    fn record_with_terminal(
+        &self,
+        kind: ActionKind,
+        lease: &HeldLease,
+        what: &str,
+        at_ms: u64,
+        terminal: bool,
+    ) -> LoggedAction {
         let mut inner = self.inner.lock().unwrap();
         let action = LoggedAction {
             seq: inner.next_seq,
@@ -85,11 +104,22 @@ impl OfflineLog {
             lease_until: lease.until,
             what: what.to_string(),
             speculative: true,
+            terminal,
         };
         inner.next_seq += 1;
         if inner.pending.len() >= self.capacity {
-            inner.pending.pop_front();
-            inner.dropped_when_full += 1;
+            let evict = inner.pending.iter().position(|pending| !pending.terminal);
+            match evict {
+                Some(index) => {
+                    inner.pending.remove(index);
+                    inner.dropped_when_full += 1;
+                }
+                None if terminal => {}
+                None => {
+                    inner.dropped_when_full += 1;
+                    return action;
+                }
+            }
         }
         inner.pending.push_back(action.clone());
         action
@@ -142,9 +172,31 @@ mod tests {
         let a = log.record(ActionKind::Used, &copy("L1"), "sent to incident 42", 1_000);
         let b = log.record(ActionKind::Released, &copy("L1"), "done", 2_000);
         assert!(a.speculative && b.speculative);
+        assert!(!a.terminal && !b.terminal);
         assert!(b.seq > a.seq);
         assert_eq!((a.owner, a.resource_id, a.version), (7, 5, 1));
         assert_eq!(log.pending(), vec![a, b]);
+    }
+
+    #[test]
+    fn terminal_release_is_marked_for_reconnect() {
+        let log = OfflineLog::new(50);
+        let action = log.record_terminal_release(&copy("L1"), "incident TTL expired", 1_000);
+        assert_eq!(action.kind, ActionKind::Released);
+        assert!(action.terminal);
+    }
+
+    #[test]
+    fn terminal_ttl_releases_survive_capacity_pressure() {
+        let log = OfflineLog::new(1);
+        log.record_terminal_release(&copy("ttl"), "incident TTL expired", 1_000);
+        log.record(ActionKind::Used, &copy("ordinary"), "used", 1_001);
+        log.record_terminal_release(&copy("ttl-2"), "incident TTL expired", 1_002);
+
+        let pending = log.pending();
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().all(|action| action.terminal));
+        assert_eq!(log.dropped_when_full(), 1);
     }
 
     #[test]

@@ -251,36 +251,6 @@ impl LeaseManager {
         Some(ended)
     }
 
-    /// Incident TTL on this owner: end every live lease tied to the incident, same as a release.
-    /// Safe to call twice, and safe if the leases already expired or were released.
-    pub fn release_incident(&mut self, incident_id: u64, now_ms: u64) -> Vec<EndedLease> {
-        if incident_id == 0 {
-            return Vec::new();
-        }
-        let ids: Vec<String> = self
-            .leases
-            .values()
-            .filter(|l| l.incident_id == incident_id && l.holds(now_ms))
-            .map(|l| l.lease_id.clone())
-            .collect();
-        let mut ended = Vec::new();
-        for id in ids {
-            let Some(lease) = self.leases.get_mut(&id) else { continue };
-            lease.state = State::Released;
-            lease.version += 1;
-            ended.push(EndedLease {
-                resource_id: lease.resource_id,
-                lease_id: lease.lease_id.clone(),
-                holder: lease.holder,
-                quantity: lease.quantity,
-                version: lease.version,
-            });
-            let copy = lease.clone();
-            self.record(&copy);
-        }
-        ended
-    }
-
     /// Active records from `Assignments.AuditAssignments`. Records already expired on this
     /// owner's clock are recorded as expired at the next version instead of being restored.
     /// Older records with units = 0 represent one unit.
@@ -740,76 +710,4 @@ mod tests {
         assert_eq!(m.free(7, 20), 1);
     }
 
-    #[test]
-    fn releasing_an_incident_frees_only_its_leases() {
-        let mut m = manager();
-        let mut tied = ask(10_002, "a", 4_000);
-        tied.incident_id = Some(42);
-        m.request(&tied, 0);
-        m.request(&ask(10_003, "b", 4_000), 0);
-        // quantity 1: the second is busy. Use a second unit.
-        m.add_offer(8, 1, DEFAULT_LEASE_MS);
-        let mut other = ask(10_004, "c", 4_000);
-        other.resource_id = 8;
-        other.incident_id = Some(99);
-        m.request(&other, 0);
-        assert_eq!(m.release_incident(42, 10).len(), 1);
-        assert_eq!(m.free(7, 10), 1);
-        assert_eq!(m.free(8, 10), 0, "a different incident stays lent");
-        assert!(
-            m.release_incident(42, 10).is_empty(),
-            "a second TTL pass releases nothing"
-        );
-        let updates = m.take_updates();
-        let ended = updates
-            .iter()
-            .find(|update| {
-                update.incident_id == 42 && update.state == pb::LeaseState::Released as i32
-            })
-            .expect("incident release is propagated as a terminal assignment");
-        assert_eq!(ended.version, 2);
-        assert!(
-            m.take_updates().is_empty(),
-            "a repeated TTL pass emits no duplicate update"
-        );
-    }
-
-    #[test]
-    fn incident_release_and_lease_expiry_races_emit_one_terminal_update() {
-        let mut expired_first = manager();
-        let mut tied = ask(10_002, "expired-first", 1_000);
-        tied.incident_id = Some(42);
-        expired_first.request(&tied, 0);
-        assert_eq!(expired_first.expire(1_000).len(), 1);
-        assert!(expired_first.release_incident(42, 1_000).is_empty());
-        assert_eq!(
-            expired_first
-                .take_updates()
-                .iter()
-                .map(|update| update.state)
-                .collect::<Vec<_>>(),
-            vec![
-                pb::LeaseState::Active as i32,
-                pb::LeaseState::Expired as i32
-            ]
-        );
-
-        let mut incident_first = manager();
-        let mut tied = ask(10_002, "incident-first", 1_000);
-        tied.incident_id = Some(42);
-        incident_first.request(&tied, 0);
-        assert_eq!(incident_first.release_incident(42, 999).len(), 1);
-        assert!(incident_first.expire(1_000).is_empty());
-        assert_eq!(
-            incident_first
-                .take_updates()
-                .iter()
-                .map(|update| update.state)
-                .collect::<Vec<_>>(),
-            vec![
-                pb::LeaseState::Active as i32,
-                pb::LeaseState::Released as i32
-            ]
-        );
-    }
 }
