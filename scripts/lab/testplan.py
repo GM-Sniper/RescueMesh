@@ -428,6 +428,14 @@ def run_once(lab, test, rep, args):
     log("===== %s (%s)" % (rid, test["what"]))
     t_start = time.time()
 
+    # A repeated run (after a stopped or failed attempt, or the same run ID from an earlier plan)
+    # must not add to the old attempt's client files: the simulator appends to results/<run>/logs,
+    # the e2e writes into results/<run>/, and collect copies the whole folder. Done for every kind
+    # of run, the e2e included.
+    lab.par("move any earlier attempt of %s aside on the client PCs" % rid, lab.clients,
+            lambda m: fill('if [ -d results/@@rid@@ ]; then mkdir -p results-invalid && mv results/@@rid@@ results-invalid/@@rid@@-$(date +%Y%m%d-%H%M%S) && echo "moved an earlier attempt aside"; fi; exit 0\n',
+                           rid=shlex.quote(rid)), timeout=30, quiet=True)
+
     if test["kind"] == "e2e":
         a = lab.client("A")
         stop_load(lab)
@@ -443,11 +451,6 @@ def run_once(lab, test, rep, args):
     if test.get("auto_faults"):
         meta["events"].append({"event": "auto_faults_on", "wall_ts_us": int(time.time() * 1e6)})
 
-    # A repeated run (after a stopped or failed attempt) must not add to the old attempt's client
-    # logs: the simulator appends to results/<run>/logs, and collect would copy both attempts.
-    lab.par("move any earlier attempt of %s aside on the client PCs" % rid, lab.clients,
-            lambda m: fill('if [ -d results/@@rid@@ ]; then mkdir -p results-invalid && mv results/@@rid@@ results-invalid/@@rid@@-$(date +%Y%m%d-%H%M%S) && echo "moved an earlier attempt aside"; fi; exit 0\n',
-                           rid=shlex.quote(rid)), timeout=30, quiet=True)
     clock(lab, rid, "before")
     meta["load_start_us"] = int(time.time() * 1e6)
     if test["kind"] == "p1":
