@@ -12,6 +12,10 @@
 //! - `commit` re-checks inside the write lock that every planned resource is still free,
 //!   because `snapshot()` returns a copy that may be stale.
 //!
+//! Design B (#103): a plan may also name client-owned resources (`owner != 0`). Those are
+//! recommendations: the client asks the owner, whose lease is the real claim. So `commit`
+//! checks and assigns only cloud resources (owner 0) and stores owned ones in the plan only.
+//!
 //! The lock is a plain `std::sync::RwLock` and is never held across an `.await`, so it cannot
 //! stall the async runtime.
 
@@ -123,15 +127,19 @@ impl SharedState for InMemoryStore {
             return CommitOutcome::IncidentResolved;
         }
 
-        // Every planned resource must exist, be unassigned, and appear only once in the plan.
-        // An unknown resource is reported as "taken" too: from the caller's side the cure is
-        // the same (snapshot again and re-plan). Nothing is written before all checks pass.
+        // Every planned cloud resource must exist, be unassigned, and appear only once in the
+        // plan. An unknown resource is reported as "taken" too: from the caller's side the cure
+        // is the same (snapshot again and re-plan). Nothing is written before all checks pass.
+        // Design B: an owned resource is the owner's to lease, so it is never checked against
+        // the cloud's resources or claims here; it must only not be named twice in one plan.
+        // The key includes the owner: resource IDs are per owner.
         let mut seen_in_this_plan = HashSet::new();
         for assignment in &plan.assignments {
             let resource_id = assignment.resource_id;
-            let is_free = contents.resources.contains_key(&resource_id)
-                && !contents.assignments.contains_key(&resource_id);
-            if !is_free || !seen_in_this_plan.insert(resource_id) {
+            let is_free = !assignment.is_cloud()
+                || (contents.resources.contains_key(&resource_id)
+                    && !contents.assignments.contains_key(&resource_id));
+            if !is_free || !seen_in_this_plan.insert((assignment.owner, resource_id)) {
                 return CommitOutcome::ResourceTaken { resource_id };
             }
         }
@@ -153,7 +161,8 @@ impl SharedState for InMemoryStore {
         }
         incident.status = IncidentStatus::Assigned;
 
-        for assignment in &plan.assignments {
+        // Only cloud resources are claimed; owned ones stay in the stored plan only.
+        for assignment in plan.assignments.iter().filter(|a| a.is_cloud()) {
             contents
                 .assignments
                 .insert(assignment.resource_id, assignment.clone());
@@ -193,7 +202,8 @@ impl SharedState for InMemoryStore {
             incident.status = IncidentStatus::Resolved;
         }
 
-        // Release only resources assigned to this incident.
+        // Release only resources assigned to this incident (cloud claims: owned resources
+        // were never assigned here, so there is nothing of theirs to release).
         contents
             .assignments
             .retain(|_, assignment| assignment.incident_id != incident_id);

@@ -110,6 +110,13 @@ pub struct Assignment {
     pub owner: u32,
 }
 
+impl Assignment {
+    /// A cloud resource (owner 0): the only kind the cloud's stores check and claim.
+    pub fn is_cloud(&self) -> bool {
+        self.owner == 0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
     pub incident_id: IncidentId,
