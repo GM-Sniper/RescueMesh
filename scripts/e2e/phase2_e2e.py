@@ -8,6 +8,12 @@ call logs (CSV), and summary.md.
 
     python scripts/e2e/phase2_e2e.py              # builds first, then runs (about 3 minutes)
     python scripts/e2e/phase2_e2e.py --no-build   # skip the build
+    python scripts/e2e/phase2_e2e.py --out results/e2e-r1/e2e   # write into this folder
+
+Logs (Phase 2 fixes, docs/phase2-fixes-after-run.md): summary.md and steps.csv (each step's result
+and its start/end time since the run began), every program's output, the peers' call / lease /
+offline logs, and node-logs/ (this run's rows of the 3 nodes' CSVs: elections, requests,
+directory, sync, digests, faults), so every step can be checked against what each side logged.
 
 The clients:
     10001 hospital      zone (2,2)  lends 1 ambulance   (resource 101)
@@ -42,6 +48,8 @@ Steps:
 Exit code 0 = every step passed.
 """
 
+import csv
+import glob
 import argparse
 import json
 import os
@@ -205,10 +213,14 @@ class Run:
     def __init__(self, run_dir):
         self.dir = run_dir
         self.results = []
+        self.t0 = time.time()
+        self.last = self.t0  # the previous step's end: this step's start
 
     def step(self, number, name, ok, detail):
-        self.results.append((number, name, ok, detail))
-        print(f"  {'PASS' if ok else 'FAIL'}  {number:>2}. {name}: {detail}", flush=True)
+        now = time.time()
+        self.results.append((number, name, ok, detail, self.last - self.t0, now - self.t0))
+        self.last = now
+        print(f"  {'PASS' if ok else 'FAIL'}  {number:>2}. {name} ({now - self.t0:6.1f} s): {detail}", flush=True)
 
 
 def epoch_of(line):
@@ -382,13 +394,30 @@ def scenario(run, p, dt):
              f"{again} | owner said busy: {bool(said_busy)} | {done} | owner got it back: {bool(returned)}")
 
 
+def copy_node_logs(run_id, dest):
+    """This run's rows of the nodes' CSV logs (logs/*-node<N>.csv, the rows whose run_id is
+    this run's), so the run folder holds what each node saw. Files without run_id are skipped."""
+    os.makedirs(dest, exist_ok=True)
+    for path in sorted(glob.glob(os.path.join(REPO, "logs", "*-node[0-9]*.csv"))):
+        with open(path, newline="", encoding="utf-8", errors="replace") as f:
+            rows = list(csv.reader(f))
+        if not rows or "run_id" not in rows[0]:
+            continue
+        i = rows[0].index("run_id")
+        mine = [r for r in rows[1:] if len(r) > i and r[i] == run_id]
+        if mine:
+            with open(os.path.join(dest, os.path.basename(path)), "w", newline="", encoding="utf-8") as f:
+                csv.writer(f).writerows([rows[0]] + mine)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--no-build", action="store_true", help="skip cargo build")
+    ap.add_argument("--out", help="the run folder (default: results/e2e-<time>)")
     args = ap.parse_args()
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    run_dir = os.path.join(REPO, "results", f"e2e-{stamp}")
+    run_dir = os.path.abspath(args.out) if args.out else os.path.join(REPO, "results", f"e2e-{stamp}")
     os.makedirs(run_dir, exist_ok=True)
     print(f"Phase 2 E2E run, results in {run_dir}", flush=True)
 
@@ -413,7 +442,8 @@ def main():
         for i, _ in nodes:
             out = open(os.path.join(run_dir, f"node{i}.out"), "w", encoding="utf-8")
             started.append(subprocess.Popen([os.path.join(REPO, "target", "debug", "node" + EXE), "--id", str(i),
-                                             "--config", CLUSTER, "--resource-count", "0"], cwd=REPO, stdout=out, stderr=subprocess.STDOUT))
+                                             "--config", CLUSTER, "--resource-count", "0", "--run-id", os.path.basename(run_dir)],
+                                            cwd=REPO, stdout=out, stderr=subprocess.STDOUT))
         dt = DirTool(nodes, run_dir)
         ready, _ = dt.every_node(lambda v: True, 30)
         if not ready:
@@ -440,10 +470,19 @@ def main():
             if s.poll() is None:
                 s.kill()
 
+    copy_node_logs(os.path.basename(run_dir), os.path.join(run_dir, "node-logs"))
+    with open(os.path.join(run_dir, "steps.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["step", "name", "result", "start_s", "end_s", "detail"])
+        for n, name, ok, d, t1, t2 in run.results:
+            w.writerow([n, name, "PASS" if ok else "FAIL", f"{t1:.2f}", f"{t2:.2f}", d])
     passed = sum(1 for r in run.results if r[2])
-    lines = [f"# Phase 2 E2E run {stamp}", "", f"{passed} of {len(run.results)} steps passed.", "",
-             "| # | Step | Result | Detail |", "|---|---|---|---|"]
-    lines += [f"| {n} | {name} | {'PASS' if ok else 'FAIL'} | {d.replace('|', '/')} |" for n, name, ok, d in run.results]
+    commit = subprocess.run(["git", "describe", "--always", "--dirty"], cwd=REPO, capture_output=True, text=True).stdout.strip()
+    lines = [f"# Phase 2 E2E run {stamp}", "", f"Commit: {commit}. {passed} of {len(run.results)} steps passed "
+             f"in {time.time() - run.t0:.1f} s.", "",
+             "| # | Step | Result | Time (s) | Detail |", "|---|---|---|---|---|"]
+    lines += [f"| {n} | {name} | {'PASS' if ok else 'FAIL'} | {t1:.1f}-{t2:.1f} | {d.replace('|', '/')} |"
+              for n, name, ok, d, t1, t2 in run.results]
     open(os.path.join(run_dir, "summary.md"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
     print(f"\n{passed} of {len(run.results)} steps passed. Summary: {os.path.join(run_dir, 'summary.md')}", flush=True)
     sys.exit(0 if passed == len(run.results) and run.results else 1)

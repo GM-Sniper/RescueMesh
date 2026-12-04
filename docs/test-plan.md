@@ -30,23 +30,28 @@ On the control PC, once: `scripts/demo-up.sh <ssh-user>` (SSH keys and `demo/set
 all 6 lab PCs: `git pull && cargo build --release` on the `Phase2/unified-demo` branch.
 
 ```bash
-python3 scripts/lab/testplan.py list                  # the tests, tiers, time estimate
+python3 scripts/lab/testplan.py list                  # the tests (main, extra), time estimate
 python3 scripts/lab/testplan.py check                 # SSH, binaries, same commit everywhere
-nohup python3 scripts/lab/testplan.py run tier1 > results/testplan.out 2>&1 &
+nohup python3 scripts/lab/testplan.py run all > results/testplan.out 2>&1 &   # main first, then extra
 tail -f results/testplan.log                          # progress (also results/testplan.out)
-python3 scripts/lab/testplan.py analyze tier1         # results/analysis/<test>.txt per test
+python3 scripts/lab/testplan.py analyze all           # results/analysis/<test>.txt per test (rebuilds the tools first)
 python3 scripts/lab/testplan.py stop                  # stop the load and the nodes (--weed: SeaweedFS too)
 ```
 
-`run` takes `tier1`, `tier2`, `tier3`, `all` or test IDs, and `--reps`, `--first-rep`, `--secs`,
+`run` takes `main`, `extra`, `all` or test IDs, and `--reps`, `--first-rep`, `--secs`,
 `--retry-failed`. A finished run gets `results/<run>/DONE` and is skipped next time, so a stopped
 plan continues where it stopped (`--redo` to run one again). Each run folder holds `client-A/`,
 `client-B/`, `client-C/`, `node1/` to `node3/` and `testplan-run.json` (settings, fault times).
 
 ## The tests
 
-Tier 1 covers every required scenario and metric (about 2.5 h); tier 2 the comparisons (about
-3.4 h); tier 3 the extra evidence (about 2.5 h).
+**Updated after the Dec 4 run (docs/phase2-fixes-after-run.md):** two groups instead of three
+tiers. **Main** (3 runs each, run first, about 2.3 h): e2e, p1-ramp, p1-failrecover,
+p1-reliability, p1-imbalance, p2-base, p2-scale100/200, p2-churn, p2-conflict, p2-nodestop (now
+with churn), p2-nodemute, p2-storage. **Extra** (2 runs each, about 2.4 h): p2-scale400/500/600,
+hops and fan-out, p2-clientfreeze, p2-load5s/2s, p2-autofaults, the p1 weights, p1-ramp-plenty and
+a 15-minute soak. Phase 1 tests now resolve incidents after up to 1 s with 100 resources. The
+"Tier" column below is from the first plan.
 
 | ID | Tier | What it changes | What it proves | Evidence |
 |---|---|---|---|---|

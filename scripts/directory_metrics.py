@@ -4,7 +4,7 @@
 Reads, from one or more folders (each node's `logs/`, or one folder with all nodes' files):
   directory-node<ID>.csv         one row per Directory call (P1's log, plus AssignmentUpdate)
   directory-sync-node<ID>.csv    one row per anti-entropy round
-  directory-digest-node<ID>.csv  the digest every 5 s
+  directory-digest-node<ID>.csv  the digest every 0.5 s (5 s before the Phase 2 fixes)
 Columns are found by header name (P6's rule), so added columns do not break it. Only the
 standard library is used. Clocks: rows from different PCs are compared by wall_ts_us, so keep the
 lab clocks synced (as for P5's and P6's logs).
@@ -23,6 +23,10 @@ Prints:
    digests are equal and ready (resolution: the sample period). Also the share of samples where
    all nodes agree.
 4. Anti-entropy rounds per node: count, rounds that moved entries, pulled/pushed, duration.
+3b. Rejoin catch-up (Phase 2 fixes, docs/phase2-fixes-after-run.md): a node whose digest samples
+   stop for over 3 sample periods was down (stopped or muted). From its first sample after the
+   gap to the first sample at which all nodes' digests are equal and ready again: how long the
+   rejoined node took to match the others.
 """
 import argparse
 import csv
@@ -72,6 +76,8 @@ SELF_TEST_EXPECTED = [
     "Register -> all digests equal: n=3 p50 7999.50 ms, p95 9999.00 ms",   # 10 s minus 1 ms, 2.0005 s, 3 s
     "node 1: rounds 2 (ok 1, start 1), moved entries in 1, pulled 1, pushed 0",
     "query: n=30 p50 0.15 ms",
+    "(resolution: the 5 s sample period)",
+    "no node was down",
 ]
 
 
@@ -215,10 +221,30 @@ def analyze(dirs, run_id):
                 conv.append(agree_times[i] - t)
             else:
                 unconverged += 1
+        gaps = [b[0] - a[0] for v in per_node.values() for a, b in zip(v, v[1:])]
+        period = statistics.median(gaps) if gaps else 0
         if conv:
-            print(line("Register -> all digests equal", conv) + "  (resolution: the 5 s sample period)")
+            print(line("Register -> all digests equal", conv) + f"  (resolution: the {ms(period) / 1000:g} s sample period)")
         if unconverged:
             print(f"  registrations with no later agreeing sample: {unconverged}")
+
+        # 3b. Rejoin catch-up.
+        print("\n3b. Rejoin catch-up (a node's samples stop for over 3 periods: it was down)")
+        rejoins = 0
+        for n in dn:
+            v = per_node[n]
+            for a, b in zip(v, v[1:]):
+                if period and b[0] - a[0] > 3 * period:
+                    rejoins += 1
+                    back = b[0]
+                    i = bisect_right(agree_times, back - 1)
+                    if i < len(agree_times):
+                        print(f"  node {n}: down {ms(b[0] - a[0]) / 1000:.1f} s; back -> all digests equal: "
+                              f"{ms(agree_times[i] - back):.0f} ms (resolution {ms(period):.0f} ms)")
+                    else:
+                        print(f"  node {n}: down {ms(b[0] - a[0]) / 1000:.1f} s; never matched the others again in this log")
+        if not rejoins:
+            print("  no node was down")
 
     # 4. Anti-entropy rounds.
     print("\n4. Anti-entropy rounds")

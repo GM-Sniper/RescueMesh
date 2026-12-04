@@ -3,11 +3,11 @@
 the demo panel is not needed (this script reuses its SSH helpers and remote commands from
 demo/server.py and demo/phase2.py, so both drive the lab PCs the same way). Standard library only.
 
-    python3 scripts/lab/testplan.py list                        # every test, its tier and what it shows
+    python3 scripts/lab/testplan.py list                        # every test, main or extra, and what it shows
     python3 scripts/lab/testplan.py check                       # SSH, binaries, same commit on all 6 PCs
-    python3 scripts/lab/testplan.py run tier1                   # a tier, or test IDs: run p2-base p2-churn
-    python3 scripts/lab/testplan.py run all --reps 3            # everything, 3 runs each
-    python3 scripts/lab/testplan.py analyze tier1               # phase1 / phase2 / lease audit per test
+    python3 scripts/lab/testplan.py run main                    # main, extra, all, or test IDs: run p2-base p2-churn
+    python3 scripts/lab/testplan.py run all                     # main first (3 runs each), then extra (2 each)
+    python3 scripts/lab/testplan.py analyze all                 # phase1 / phase2 / lease audit / e2e steps per test
     python3 scripts/lab/testplan.py stop [--weed]               # stop simulators, loadgen, nodes (and SeaweedFS)
 
 In the background (keeps running if the terminal closes; follow it with tail -f):
@@ -66,67 +66,79 @@ CLIENTS = ("A", "B", "C")
 # faults: (kind, at, secs[, target]); at = seconds after the load starts (p1) or a fraction of the
 #       run (p2, < 1). Kinds: mute, node_stop, storage_stop, client_freeze.
 P1_RAMP = {"stages": "1,2,4,8,16", "stage_secs": 30}
+# Phase 1 load as in the Phase 1 report's ramps (docs/phase2-fixes-after-run.md, run-plan fix A):
+# every assigned incident is resolved after a mission of up to 1 s, so resources come back, and
+# the cloud has 100 resources (ramp-100). Without this the first incidents kept every resource.
+P1_RESOLVE_MS = 1000
+P1_RESOURCES = 100
 P2_BASE = {"clients_total": 300, "secs": 180, "owner_share": 0.3, "need_every_ms": 10000,
            "offline_every_ms": 0, "kill_share": 0.2, "extra": ""}
 
+# tier 1 = "main": every required scenario and metric, 3 runs each, run first.
+# tier 2 = "extra": comparisons and edge cases, 2 runs each, after the main tests.
 TESTS = [
-    # ---- A: every scenario works
-    dict(id="e2e", tier=1, kind="e2e", reps=3, what="A1: the scripted end-to-end check (all 9 scenarios step by step, "
-         "incl. the deliberate conflict with its version in the log), on client A against its own 3 local nodes"),
+    # ======== MAIN (tier 1)
+    # ---- A: the workflow, step by step
+    dict(id="e2e", tier=1, kind="e2e", reps=3, what="A1: the scripted end-to-end check (all 15 steps: register, "
+         "discover, zone update, lease, renew/release, owner down, offline note, conflict, reconnect, zone move, "
+         "node muted, clean exit, crash, incident -> plan -> owner, owner refuses -> fallback), on client A"),
     # ---- B: Phase 1 on the final build
     dict(id="p1-ramp", tier=1, kind="p1", load=P1_RAMP, what="B1: load ramp 1-16 clients: latency, throughput, "
          "elections, which node wins as load grows"),
     dict(id="p1-failrecover", tier=1, kind="p1", load={"stages": "1,2,4,8", "stage_secs": 15},
          faults=[("mute", 17, 8.4, 2), ("mute", 47, 8, 3)],
          what="B3: nodes 2 and 3 muted in turn under the ramp: detection, failover, recovery time"),
-    dict(id="p1-imbalance", tier=2, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30},
+    dict(id="p1-reliability", tier=1, kind="p1", load={"stages": "4", "stage_secs": 50},
+         faults=[("mute", 10, 10, 2), ("mute", 30, 8, 3)], what="B4: reliability with two nodes muted in turn"),
+    dict(id="p1-imbalance", tier=1, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30},
          node_extra={2: "--planner-iterations 30000"},
          what="B2: node 2 slowed (10x planner work): its win share drops"),
-    dict(id="p1-reliability", tier=3, kind="p1", load={"stages": "4", "stage_secs": 50},
-         faults=[("mute", 10, 10, 2), ("mute", 30, 8, 3)], what="B4: reliability with two nodes muted in turn"),
-    dict(id="p1-weights-queue", tier=3, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30},
-         node_extra={2: "--planner-iterations 30000"}, weights=(1.0, 0.0, 0.0),
-         what="B5 (N7): B2 with the load score = queue length only"),
-    dict(id="p1-weights-cpu", tier=3, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30},
-         node_extra={2: "--planner-iterations 30000"}, weights=(0.0, 1.0, 0.0),
-         what="B5 (N7): B2 with the load score = CPU only"),
-    dict(id="p1-weights-service", tier=3, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30},
-         node_extra={2: "--planner-iterations 30000"}, weights=(0.0, 0.0, 1.0),
-         what="B5 (N7): B2 with the load score = service time only"),
-    dict(id="p1-ramp-plenty", tier=3, kind="p1", load=P1_RAMP, resources=1000,
-         what="B6 (N9): the ramp with 1000 resources, so conflicts are rare: is the ceiling the storage or the conflicts?"),
-    # ---- D: Phase 2 scale and load (300 clients = the default; the cloud owns nothing)
+    # ---- D: Phase 2 baseline and scale (300 clients = the default; the cloud owns nothing)
     dict(id="p2-base", tier=1, kind="p2", what="D1: baseline, 300 clients: every Phase 2 metric"),
     dict(id="p2-scale100", tier=1, kind="p2", sim={"clients_total": 100}, what="D2: 100 clients"),
     dict(id="p2-scale200", tier=1, kind="p2", sim={"clients_total": 200}, what="D2: 200 clients"),
+    # ---- F, G: offline clients, conflicts, failures during Phase 2 activity
+    dict(id="p2-churn", tier=1, kind="p2", sim={"offline_every_ms": 60000},
+         what="F1: every client goes offline about once a minute (2-20 s, 20% killed): notes, reconciliation"),
+    dict(id="p2-conflict", tier=1, kind="p2", sim={"owner_share": 0.1, "need_every_ms": 3000, "offline_every_ms": 30000},
+         what="G1: few owners, frequent needs, frequent churn: conflicts by type, the no-double-hold audit"),
+    dict(id="p2-nodestop", tier=1, kind="p2", sim={"offline_every_ms": 60000}, faults=[("node_stop", 0.4, 30, 2)],
+         what="F2: node 2's program stopped at 40% for 30 s, then restarted, with clients coming and going "
+              "meanwhile: clients go on through nodes 1 and 3; how long node 2 takes to match them again"),
+    dict(id="p2-nodemute", tier=1, kind="p2", faults=[("mute", 0.4, 20, 1)],
+         what="F2b: node 1 muted 20 s (the spec's longest failure) mid-run"),
+    dict(id="p2-storage", tier=1, kind="p2", faults=[("storage_stop", 0.35, 60)],
+         what="F3: SeaweedFS stopped on all 3 node PCs for 60 s: the directory, notes and leases go on from memory"),
+    # ======== EXTRA (tier 2)
     dict(id="p2-scale400", tier=2, kind="p2", sim={"clients_total": 400}, what="D3: 400 clients (past the plan)"),
     dict(id="p2-scale500", tier=2, kind="p2", sim={"clients_total": 500}, what="D3: 500 clients"),
     dict(id="p2-scale600", tier=2, kind="p2", sim={"clients_total": 600}, what="D3: 600 clients (where does it bend?)"),
-    dict(id="p2-load5s", tier=3, kind="p2", sim={"need_every_ms": 5000}, what="D4: a need every 5 s per client (2x load)"),
-    dict(id="p2-load2s", tier=3, kind="p2", sim={"need_every_ms": 2000}, what="D4: a need every 2 s per client (5x load)"),
-    dict(id="p2-soak", tier=3, kind="p2", reps=1, sim={"secs": 1500}, what="D5: 25 minutes at 300 clients: stability, memory"),
-    # ---- E: dissemination
-    dict(id="p2-hops2", tier=2, kind="p2", sim={"extra": "--hop-limit 2"}, what="E1: hop limit 2 (3 = p2-base)"),
+    dict(id="p2-hops2", tier=2, kind="p2", sim={"extra": "--hop-limit 2"}, what="E1: hop limit 2 (3 = p2-base): coverage vs copies"),
     dict(id="p2-hops4", tier=2, kind="p2", sim={"extra": "--hop-limit 4"}, what="E1: hop limit 4"),
-    dict(id="p2-fanout2", tier=2, kind="p2", sim={"extra": "--fanout 2"}, what="E2: fan-out 2 (3 = p2-base)"),
+    dict(id="p2-fanout2", tier=2, kind="p2", sim={"extra": "--fanout 2"}, what="E2: fan-out 2 (3 = p2-base): coverage vs copies"),
     dict(id="p2-fanout4", tier=2, kind="p2", sim={"extra": "--fanout 4"}, what="E2: fan-out 4"),
-    # ---- F: failures during Phase 2 activity
-    dict(id="p2-churn", tier=1, kind="p2", sim={"offline_every_ms": 60000},
-         what="F1: every client goes offline about once a minute (2-20 s, 20% killed): notes, reconciliation"),
-    dict(id="p2-nodestop", tier=1, kind="p2", faults=[("node_stop", 0.4, 30, 2)],
-         what="F2: node 2's program stopped at 40% for 30 s, then restarted: clients go on through nodes 1 and 3"),
-    dict(id="p2-nodemute", tier=2, kind="p2", faults=[("mute", 0.4, 20, 1)],
-         what="F2b: node 1 muted 20 s (the spec's longest failure) mid-run"),
-    dict(id="p2-storage", tier=2, kind="p2", faults=[("storage_stop", 0.35, 60)],
-         what="F3: SeaweedFS stopped on all 3 node PCs for 60 s: the directory, notes and leases go on from memory"),
     dict(id="p2-clientfreeze", tier=2, kind="p2", faults=[("client_freeze", 0.4, 25, "B")],
          what="F6: client PC B frozen 25 s (its 100 clients stop answering, as if its cable were out), then back"),
-    dict(id="p2-autofaults", tier=3, kind="p2", auto_faults=True, sim={"secs": 300},
+    dict(id="p2-load5s", tier=2, kind="p2", sim={"need_every_ms": 5000}, what="D4: a need every 5 s per client (2x load)"),
+    dict(id="p2-load2s", tier=2, kind="p2", sim={"need_every_ms": 2000}, what="D4: a need every 2 s per client (5x load)"),
+    dict(id="p2-autofaults", tier=2, kind="p2", auto_faults=True, sim={"secs": 300},
          what="F4: the nodes' own elected random faults (up to 20 s) during a 5-minute Phase 2 run"),
-    # ---- G: conflicts and leases
-    dict(id="p2-conflict", tier=1, kind="p2", sim={"owner_share": 0.1, "need_every_ms": 3000, "offline_every_ms": 30000},
-         what="G1: few owners, frequent needs, frequent churn: conflicts by type, the no-double-hold audit"),
+    dict(id="p1-weights-queue", tier=2, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30},
+         node_extra={2: "--planner-iterations 30000"}, weights=(1.0, 0.0, 0.0),
+         what="B5 (N7): B2 with the load score = queue length only"),
+    dict(id="p1-weights-cpu", tier=2, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30},
+         node_extra={2: "--planner-iterations 30000"}, weights=(0.0, 1.0, 0.0),
+         what="B5 (N7): B2 with the load score = CPU only"),
+    dict(id="p1-weights-service", tier=2, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30},
+         node_extra={2: "--planner-iterations 30000"}, weights=(0.0, 0.0, 1.0),
+         what="B5 (N7): B2 with the load score = service time only"),
+    dict(id="p1-ramp-plenty", tier=2, kind="p1", load=P1_RAMP, resources=1000,
+         what="B6 (N9): the ramp with 1000 resources, so conflicts are rare: is the ceiling the storage or the conflicts?"),
+    dict(id="p2-soak", tier=2, kind="p2", reps=1, sim={"secs": 900},
+         what="D5: 15 minutes at 300 clients: memory and update latency stay flat (fix 1 forgets ended leases after 10 min)"),
 ]
+TIER_NAMES = {"main": 1, "extra": 2, "tier1": 1, "tier2": 2}
+DEFAULT_REPS = {1: 3, 2: 2}
 BY_ID = {t["id"]: t for t in TESTS}
 
 
@@ -135,8 +147,8 @@ def select(names):
     for n in names:
         if n == "all":
             out += TESTS
-        elif re.fullmatch(r"tier[123]", n):
-            out += [t for t in TESTS if t["tier"] == int(n[4])]
+        elif n in TIER_NAMES:
+            out += [t for t in TESTS if t["tier"] == TIER_NAMES[n]]
         elif n in BY_ID:
             out.append(BY_ID[n])
         else:
@@ -238,12 +250,12 @@ def push_config(lab, test):
 
 
 def node_extra(test, nid):
-    res = test.get("resources")
+    res = test.get("resources", P1_RESOURCES)
     parts = []
     if test["kind"] == "p2":
         parts.append("--resource-count 0")          # design B: every resource is a client's offer
-    elif res:
-        parts.append("--resource-count %d" % res)
+    elif test["kind"] == "p1":
+        parts.append("--resource-count %d" % res)   # Phase 1: 100 (ramp-plenty 1000), as in the Phase 1 report
     if test.get("node_extra", {}).get(nid):
         parts.append(test["node_extra"][nid])
     return " ".join(parts)
@@ -381,7 +393,7 @@ def schedule_faults(lab, test, rid, load_secs, notes):
 P1_LOAD = r'''
 [ -x target/release/loadgen ] || { echo "ERROR: target/release/loadgen is missing"; exit 4; }
 mkdir -p results/@@rid@@
-nohup ./target/release/loadgen --config @@cfg@@ --run-id @@rid@@ --out results/@@rid@@ --seed @@seed@@ --stages @@stages@@ --stage-secs @@stage_secs@@ --attempts 3 --attempt-timeout-ms 2000 </dev/null >results/@@rid@@/loadgen-pc1.out 2>&1 &
+nohup ./target/release/loadgen --config @@cfg@@ --run-id @@rid@@ --out results/@@rid@@ --seed @@seed@@ --stages @@stages@@ --stage-secs @@stage_secs@@ --attempts 3 --attempt-timeout-ms 2000 --resolve-after-ms @@resolve@@ </dev/null >results/@@rid@@/loadgen-pc1.out 2>&1 &
 sleep 1
 if kill -0 $! 2>/dev/null; then echo "loadgen started (pid $!), run @@rid@@"; else tail -n 20 results/@@rid@@/loadgen-pc1.out; exit 1; fi
 '''
@@ -390,10 +402,8 @@ E2E = r'''
 P=$(pgrep -f "target/release/(simulator|loadgen) " | head -1)
 [ -z "$P" ] || { echo "ERROR: a simulator or loadgen is running here"; exit 5; }
 mkdir -p results/@@rid@@
-@@py@@ scripts/e2e/phase2_e2e.py > results/@@rid@@/e2e.out 2>&1
+@@py@@ scripts/e2e/phase2_e2e.py --out results/@@rid@@/e2e > results/@@rid@@/e2e.out 2>&1
 rc=$?
-S=$(ls -td results/e2e-*/ 2>/dev/null | head -1)
-[ -n "$S" ] && cp -r "$S" results/@@rid@@/summary-folder
 tail -n 22 results/@@rid@@/e2e.out
 exit $rc
 '''
@@ -436,7 +446,7 @@ def run_once(lab, test, rep, args):
         a = lab.client("A")
         r = lab.par("loadgen on client A: stages %s x %d s" % (L["stages"], L["stage_secs"]), [a],
                     lambda m: fill(P1_LOAD, rid=shlex.quote(rid), cfg=lab.cfg, seed=rep, stages=L["stages"],
-                                   stage_secs=int(L["stage_secs"])), timeout=40)
+                                   stage_secs=int(L["stage_secs"]), resolve=P1_RESOLVE_MS), timeout=40)
         if not lab.ok(r):
             return finish(meta, dest, False, t_start, "loadgen did not start")
         load_ms, wait_script = [a], "loadgen_wait"
@@ -548,22 +558,28 @@ def git(*a):
 
 # ======================================================================== commands
 
+def reps_of(t, args=None):
+    """Runs of a test: --reps, else the test's own, else 3 for main and 2 for extra."""
+    return (args.reps if args is not None and getattr(args, "reps", None) else None) or t.get("reps") or DEFAULT_REPS[t["tier"]]
+
+
 def cmd_list(args):
-    for tier in (1, 2, 3):
-        print("tier%d:" % tier)
+    est = {1: 0, 2: 0}
+    for tier, name in ((1, "main (run first)"), (2, "extra")):
+        print("%s:" % name)
         for t in TESTS:
             if t["tier"] == tier:
-                print("  %-20s %-3s x%d  %s" % (t["id"], t["kind"], t.get("reps", 3), t["what"]))
-    est = {1: 0, 2: 0, 3: 0}
+                print("  %-20s %-3s x%d  %s" % (t["id"], t["kind"], reps_of(t, args), t["what"]))
     for t in TESTS:
+        # Measured on the lab (Dec 4): about 40 s around a Phase 1 load, 90 s around a Phase 2 one.
         if t["kind"] == "e2e":
-            one = 240
+            one = 90
         elif t["kind"] == "p1":
-            one = len(t["load"]["stages"].split(",")) * t["load"]["stage_secs"] + 120
+            one = len(t["load"]["stages"].split(",")) * t["load"]["stage_secs"] + 40
         else:
-            one = int((t.get("sim") or {}).get("secs", P2_BASE["secs"])) + 200
-        est[t["tier"]] += one * t.get("reps", 3)
-    print("estimated time with 3 runs each: tier1 %.1f h, tier2 %.1f h, tier3 %.1f h" % tuple(est[k] / 3600 for k in (1, 2, 3)))
+            one = int((t.get("sim") or {}).get("secs", P2_BASE["secs"])) + 90
+        est[t["tier"]] += one * reps_of(t, args)
+    print("estimated time: main %.1f h, extra %.1f h, all %.1f h" % (est[1] / 3600, est[2] / 3600, (est[1] + est[2]) / 3600))
 
 
 def cmd_check(lab, args):
@@ -594,7 +610,7 @@ def cmd_run(lab, args):
         return 1
     done = failed = 0
     for t in tests:
-        reps = args.reps or t.get("reps", 3)
+        reps = reps_of(t, args)
         for rep in range(args.first_rep, args.first_rep + reps):
             try:
                 ok = run_once(lab, t, rep, args)
@@ -627,10 +643,40 @@ def local_bin(name):
     return ["cargo", "run", "--quiet", "--release", "-p", "loadgen", "--bin", name, "--"]
 
 
+def build_analysis_tools():
+    """Phase 2 fixes (docs/phase2-fixes-after-run.md): build phase1 and phase2 from THIS checkout
+    before every analysis. Dec 4: an old phase2 binary left on the control PC printed no
+    client-workflow section, which looked like missing data."""
+    r = subprocess.run(["cargo", "build", "--release", "-p", "loadgen", "--bin", "phase1", "--bin", "phase2"],
+                       cwd=REPO, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit("cannot build the analysis tools (phase1, phase2) here:\n" + r.stderr[-2000:])
+    print("analysis tools built from commit %s" % git("describe", "--always", "--dirty"))
+
+
+# The e2e runs: every step of every run, with its time, from client-A/e2e/steps.csv.
+E2E_TABLE = r"""
+import csv, glob, os, sys
+for r in sys.argv[1:]:
+    name = os.path.basename(r)
+    steps = glob.glob(os.path.join(r, "client-A", "e2e", "steps.csv"))
+    out = glob.glob(os.path.join(r, "client-A", "e2e.out"))
+    last = open(out[0], encoding="utf-8", errors="replace").read().strip().splitlines()[-1:] if out else []
+    print("== %s: %s" % (name, last[0] if last else "no e2e.out"))
+    if steps:
+        for row in csv.DictReader(open(steps[0], encoding="utf-8")):
+            print("   %-4s %2s. %-42s %6s-%6s s  %s" % (row["result"], row["step"], row["name"], row["start_s"],
+                                                    row["end_s"], row["detail"][:160]))
+    else:
+        print("   (no steps.csv: a run from before the Phase 2 fixes)")
+"""
+
+
 def cmd_analyze(lab, args):
     tests = select(args.tests)
     outdir = os.path.join(RESULTS, "analysis")
     os.makedirs(outdir, exist_ok=True)
+    build_analysis_tools()
     for t in tests:
         runs = sorted(d for d in (os.path.join(RESULTS, "%s-r%d" % (t["id"], r)) for r in range(1, 11))
                       if os.path.exists(os.path.join(d, "DONE")))
@@ -643,11 +689,15 @@ def cmd_analyze(lab, args):
         elif t["kind"] == "p2":
             cmds.append(("phase2", local_bin("phase2") + runs))
             cmds.append(("lease audit", [sys.executable, os.path.join(HERE, "lease_audit.py")] + runs))
-            node_logs = [os.path.join(r, "node%d" % i, "logs") for r in runs[:1] for i in (1, 2, 3)]
-            cmds.append(("directory (first run)", [sys.executable, os.path.join(REPO, "scripts", "directory_metrics.py")] + node_logs))
+            # Every run's directory numbers (register spread, presence convergence, rejoin catch-up).
+            for run in runs:
+                node_logs = [os.path.join(run, "node%d" % i, "logs") for i in (1, 2, 3)]
+                cmds.append(("directory (%s)" % os.path.basename(run),
+                             [sys.executable, os.path.join(REPO, "scripts", "directory_metrics.py")] + node_logs))
         else:
-            cmds.append(("e2e", [sys.executable, "-c", "import sys,glob\nfor r in sys.argv[1:]:\n    t=open(glob.glob(r+'/client-A/e2e.out')[0],encoding='utf-8',errors='replace').read().strip().splitlines()\n    print(r, '|', t[-1] if t else 'empty')"] + runs))
-        text = ["# %s: %s\n# runs: %s\n" % (t["id"], t["what"], ", ".join(os.path.basename(r) for r in runs))]
+            cmds.append(("e2e steps", [sys.executable, "-c", E2E_TABLE] + runs))
+        text = ["# %s: %s\n# runs: %s\n# analysed with commit %s\n" % (t["id"], t["what"], ", ".join(os.path.basename(r) for r in runs),
+                                                                    git("describe", "--always", "--dirty"))]
         for title, cmd in cmds:
             r = subprocess.run(cmd, capture_output=True, text=True, cwd=REPO)
             text.append("## %s\n%s%s\n" % (title, r.stdout, ("\n[stderr]\n" + r.stderr[-3000:]) if r.returncode else ""))
@@ -669,8 +719,8 @@ def cmd_stop(lab, args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["list", "check", "run", "analyze", "stop"])
-    ap.add_argument("tests", nargs="*", default=["tier1"], help="tier1, tier2, tier3, all, or test IDs (default tier1)")
-    ap.add_argument("--reps", type=int, help="runs per test (default: 3; the soak test 1)")
+    ap.add_argument("tests", nargs="*", default=["main"], help="main, extra, all, or test IDs (default main)")
+    ap.add_argument("--reps", type=int, help="runs per test (default: 3 for main, 2 for extra; the soak test 1)")
     ap.add_argument("--first-rep", type=int, default=1, help="first run number (e.g. 4 to add r4, r5, ...)")
     ap.add_argument("--secs", type=int, help="Phase 2 load length per run (default 180 s)")
     ap.add_argument("--redo", action="store_true", help="run again even if results/<run>/DONE exists")
