@@ -45,6 +45,7 @@
 //!   peer-calls-<pc>.csv     every peer call and every cloud call (P5's and P1's rows)
 //!   dissemination-<pc>.csv  every message started or received (P6)
 //!   sim-<pc>.csv            one row per need: how getting the resource ended
+//!   clients-<pc>.csv        each client's zone (Phase 2 fixes: dissemination coverage)
 //!   incidents-<pc>.csv      --flow incident: one row per responder, the same columns as P1's peer program
 //!   client-faults-<pc>.csv  every fault the simulator applied
 //!   offline-<pc>.csv        P3's offline log: notes, actions while offline, reconnect verdicts
@@ -268,6 +269,14 @@ async fn main() -> anyhow::Result<()> {
     }
     while subscribing.join_next().await.is_some() {}
     println!("zone subscriptions: {}", totals.subscriptions.load(Ordering::Relaxed));
+    // Phase 2 fixes (docs/phase2-fixes-after-run.md): who is in which zone, so `phase2` can
+    // measure dissemination coverage (the share of a zone's other clients a message reached).
+    {
+        let zones = CsvLog::open(&logs.join(format!("clients-{}.csv", args.pc)), &run_id, CLIENTS_HEADER)?;
+        for c in &clients {
+            zones.write(&format!("{},{},{}", c.id, c.zone.x, c.zone.y));
+        }
+    }
 
     // 2. The workload and the churn, until --secs or Ctrl+C.
     let started = Instant::now();
@@ -310,6 +319,22 @@ async fn main() -> anyhow::Result<()> {
         });
     }
     while leaving.join_next().await.is_some() {}
+    // Phase 2 fix 2 (docs/phase2-fixes-after-run.md): the lease changes made in the last moment
+    // (a mission's release, an expiry) are still waiting in each owner's queue, which the expiry
+    // loop empties only every 200 ms. Send them now, so the cloud's record ends where the owner's
+    // does; at most 3 s, as a node may be down.
+    let mut sending = tokio::task::JoinSet::new();
+    for c in &clients {
+        for update in c.owner.take_updates() {
+            let sender = assignment_sender.clone();
+            sending.spawn(async move { sender.push_assignment(update).await });
+        }
+    }
+    let pending = sending.len();
+    let _ = tokio::time::timeout(Duration::from_secs(3), async { while sending.join_next().await.is_some() {} }).await;
+    if pending > 0 {
+        println!("sent {pending} lease update(s) still waiting at exit");
+    }
     peer_log.flush();
     lease_log.flush();
 
@@ -425,10 +450,12 @@ impl OwnerInbox for SimInbox {
     async fn need_resource_note(&self, _from: u32, _resource_id: u64) {}
 }
 
-/// P3's reconnect check asks each owner about a lease with a Renew of the version this client holds
-/// (the Contract has no read-only call), exactly as P1's `RenewChecker`: GRANTED or REFUSED = the
-/// owner still holds it, STALE = gone, no answer = silent. A Renew that got no answer is resent with
-/// the same message_id next time, and a granted renewal's new version is applied after the check.
+/// P3's reconnect check asks each owner about a lease with a Renew of the version this client holds,
+/// exactly as P1's `RenewChecker`: GRANTED or REFUSED = the owner still holds it, STALE = gone, no
+/// answer = silent. Phase 2 fix 3 (docs/phase2-fixes-after-run.md): the Renew is `check_only`, a
+/// read that changes nothing at the owner (before, every check raised the lease's version, and a
+/// release racing it was refused as stale). A check that got no answer is resent with the same
+/// message_id next time; a granted check's reply (same version, time left) resets the local timer.
 struct SimChecker {
     presence: Arc<Presence>,
     node: Arc<PeerNode>,
@@ -442,7 +469,7 @@ impl LeaseChecker for SimChecker {
         let Some(endpoint) = self.presence.endpoint_of(owner).await else { return OwnerView::Silent };
         let key = (lease_id.to_string(), version);
         let (message_id, sent_at) = self.asked.lock().unwrap().entry(key.clone()).or_insert_with(|| (new_message_id(), Instant::now())).clone();
-        let req = pb::RenewRequest { message_id, lease_id: lease_id.into(), version, duration_ms: 1 };
+        let req = pb::RenewRequest { message_id, lease_id: lease_id.into(), version, duration_ms: 0, check_only: true }; // fix 3: a read
         let CallResult::Replied(r) = self.node.caller().renew(&endpoint, owner, req).await else {
             return OwnerView::Silent; // the message_id is kept for the next check
         };
@@ -982,6 +1009,7 @@ async fn churn(
 
 const SIM_HEADER: &str = "run_id,client_id,incident_id,resource_type,urgency,outcome,owner,tried,silent,busy,latency_us,wall_ts_us";
 const INCIDENT_HEADER: &str = "run_id,client_id,incident_id,request_id,category,severity,via,plan_us,queued_ms,slot,recommended_owner,recommended_resource,outcome,granted_owner,granted_resource,fallback,plan_to_done_us,wall_ts_us";
+const CLIENTS_HEADER: &str = "run_id,client_id,zone_x,zone_y,wall_ts_us";
 const FAULT_HEADER: &str = "run_id,client_id,event,duration_ms,wall_ts_us";
 
 /// A small CSV log shared by every client in the process: `run_id` first, `wall_ts_us` last.

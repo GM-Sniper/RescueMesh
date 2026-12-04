@@ -168,6 +168,8 @@ struct Logs {
     /// P1's client workflow (#101): one row per responder of each incident, from the simulator
     /// (`incidents-<pc>.csv`) or the peer program (`incidents-<client>.csv`).
     incidents: Table,
+    /// Phase 2 fixes: each client's zone (`clients-<pc>.csv`), for dissemination coverage.
+    clients: Table,
     /// node_id -> that node's rows.
     nodes: BTreeMap<String, Table>,
     files: usize,
@@ -251,6 +253,8 @@ impl Logs {
                 &mut logs.offline
             } else if name.starts_with("incidents") {
                 &mut logs.incidents
+            } else if name.starts_with("clients-") {
+                &mut logs.clients
             } else if name.starts_with("node_metrics-node") && !name.contains(".old-") {
                 let text = fs::read_to_string(&p)?;
                 let t = Table::parse(&text).with_context(|| p.display().to_string())?;
@@ -265,7 +269,7 @@ impl Logs {
             slot.extend(Table::parse(&text).with_context(|| p.display().to_string())?);
             logs.files += 1;
         }
-        for t in [&mut logs.peer, &mut logs.diss, &mut logs.sim, &mut logs.leases, &mut logs.offline, &mut logs.incidents] {
+        for t in [&mut logs.peer, &mut logs.diss, &mut logs.sim, &mut logs.leases, &mut logs.offline, &mut logs.incidents, &mut logs.clients] {
             t.keep(|t, r| t.get(r, "run_id") == run_id);
         }
         // node_metrics has no run_id: keep its rows inside the run's time window (first to last
@@ -356,6 +360,12 @@ struct Metrics {
     messages: usize,
     copies_per_message: Option<f64>,
     copies_per_reached: Option<f64>,
+    /// Phase 2 fixes: per message, the share (%) of the origin zone's other clients it reached.
+    coverage: Option<Dist>,
+    /// Messages that reached every other client of their zone.
+    full_coverage: usize,
+    /// The 5th percentile of `coverage` (the worst-covered messages).
+    coverage_p5: Option<f64>,
     convergence: Option<Dist>,
     /// outcome -> count
     needs: BTreeMap<String, usize>,
@@ -488,6 +498,7 @@ fn compute(l: &Logs) -> Metrics {
         last_new: Option<f64>,
         copies: f64,
         reached: HashSet<String>,
+        origin: String,
     }
     let mut msgs: HashMap<String, Msg> = HashMap::new();
     for r in &d.rows {
@@ -495,7 +506,10 @@ fn compute(l: &Logs) -> Metrics {
         msg.copies += d.num(r, "forwarded_to").unwrap_or(0.0);
         let ts = d.num(r, "wall_ts_us");
         match (d.get(r, "event"), d.get(r, "result")) {
-            ("originate", _) => msg.origin_ts = ts,
+            ("originate", _) => {
+                msg.origin_ts = ts;
+                msg.origin = d.get(r, "client_id").to_string();
+            }
             ("receive", "new") => {
                 m.diss_receives += 1;
                 msg.reached.insert(d.get(r, "client_id").to_string());
@@ -520,6 +534,33 @@ fn compute(l: &Logs) -> Metrics {
             m.copies_per_reached = Some(started.iter().map(|x| x.copies).sum::<f64>() / reached as f64);
         }
     }
+    // Coverage: the origin's zone members (from clients-<pc>.csv) other than the origin.
+    let c = &l.clients;
+    let zone_of: HashMap<String, (String, String)> =
+        c.rows.iter().map(|r| (c.get(r, "client_id").to_string(), (c.get(r, "zone_x").to_string(), c.get(r, "zone_y").to_string()))).collect();
+    let mut zone_size: HashMap<(String, String), usize> = HashMap::new();
+    for z in zone_of.values() {
+        *zone_size.entry(z.clone()).or_default() += 1;
+    }
+    let mut coverage = Vec::new();
+    for x in &started {
+        let Some(z) = zone_of.get(&x.origin) else { continue };
+        let others = zone_size.get(z).copied().unwrap_or(1).saturating_sub(1);
+        if others == 0 {
+            continue; // alone in its zone: nobody to reach
+        }
+        let reached = x.reached.iter().filter(|id| *id != &x.origin && zone_of.get(*id) == Some(z)).count();
+        if reached >= others {
+            m.full_coverage += 1;
+        }
+        coverage.push(100.0 * reached.min(others) as f64 / others as f64);
+    }
+    if !coverage.is_empty() {
+        let mut sorted = coverage.clone();
+        sorted.sort_by(f64::total_cmp);
+        m.coverage_p5 = Some(sorted[(sorted.len() - 1) * 5 / 100]);
+    }
+    m.coverage = Dist::of(coverage);
     m.convergence = Dist::of(
         started.iter().filter_map(|x| Some(us_to_ms((x.last_new? - x.origin_ts?).max(0.0)))).collect(),
     );
@@ -668,6 +709,16 @@ fn print_run(m: &Metrics, l: &Logs) {
         f(m.copies_per_message),
         f(m.copies_per_reached)
     );
+    match &m.coverage {
+        Some(cov) => println!(
+            "dissemination coverage (% of the origin zone's other clients reached, per message): mean {:.2}%, p5 {:.2}%, p50 {:.2}%; full coverage {}",
+            cov.mean,
+            m.coverage_p5.unwrap_or(0.0),
+            cov.p50,
+            pct(m.full_coverage, cov.n)
+        ),
+        None => println!("dissemination coverage: n/a (no clients-<pc>.csv: runs before the Phase 2 fixes)"),
+    }
     println!("dissemination convergence (originate to last new receive; cross-machine clocks): {}", dist(&m.convergence));
     let total: usize = m.needs.values().sum();
     let needs: Vec<String> = m.needs.iter().map(|(k, v)| format!("{k} {v}")).collect();
@@ -730,6 +781,7 @@ fn headlines(m: &Metrics) -> Vec<(&'static str, Option<f64>)> {
         ("Forward duplicate rate %", ratio(m.forward_repeats, m.forward_in)),
         ("copies per message", m.copies_per_message),
         ("dissemination convergence p50 ms", m.convergence.as_ref().map(|d| d.p50)),
+        ("dissemination coverage mean %", m.coverage.as_ref().map(|d| d.mean)),
         ("needs granted %", ratio(*m.needs.get("granted").unwrap_or(&0), total)),
         ("conflicts", m.has_leases.then_some(m.conflicts as f64)),
         ("offline IN_RECONCILIATION", m.has_offline.then_some(m.offline_in_reconciliation as f64)),
@@ -819,6 +871,30 @@ mod tests {
         assert_eq!(m.copies_per_reached, Some(2.0)); // 4 copies, 2 clients reached
         assert_eq!(m.convergence.unwrap().p50, 10.0); // 1.010 s - 1.000 s, the duplicate does not count
         assert_eq!((m.diss_duplicates, m.diss_receives), (1, 3));
+    }
+
+    /// Phase 2 fixes: coverage = the share of the origin zone's other clients a message reached.
+    #[test]
+    fn dissemination_coverage_counts_the_origin_zone_only() {
+        let diss = "run_id,client_id,event,message_id,origin,kind,hops_left,from_client,result,forwarded_to,wall_ts_us\n\
+            r,10001,originate,m1,10001,incident_summary,2,0,new,2,1000000\n\
+            r,10002,receive,m1,10001,incident_summary,2,0,new,0,1004000\n\
+            r,10003,receive,m1,10001,incident_summary,2,0,new,0,1004000\n\
+            r,10009,receive,m1,10001,incident_summary,2,0,new,0,1004000\n\
+            r,10002,originate,m2,10002,incident_summary,2,0,new,3,2000000\n\
+            r,10001,receive,m2,10002,incident_summary,2,0,new,0,2004000\n\
+            r,10003,receive,m2,10002,incident_summary,2,0,new,0,2004000\n\
+            r,10004,receive,m2,10002,incident_summary,2,0,new,0,2004000\n";
+        // Zone (0,0): 10001-10004 (3 others each); 10009 is elsewhere and does not count.
+        let clients = "run_id,client_id,zone_x,zone_y,wall_ts_us\n\
+            r,10001,0,0,1\nr,10002,0,0,1\nr,10003,0,0,1\nr,10004,0,0,1\nr,10009,4,4,1\n";
+        let mut l = logs("", diss, "", "", "");
+        l.clients = Table::parse(clients).unwrap();
+        let m = compute(&l);
+        let cov = m.coverage.unwrap();
+        assert_eq!(cov.n, 2);
+        assert!((cov.mean - (100.0 * 2.0 / 3.0 + 100.0) / 2.0).abs() < 1e-9, "m1 2 of 3, m2 3 of 3");
+        assert_eq!(m.full_coverage, 1);
     }
 
     #[test]
