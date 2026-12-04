@@ -170,3 +170,18 @@ are rerun on that one commit.
 - **Flat over the 15-minute soak:** node memory and lease-update latency (fix 1).
 - **About 0% of lease updates reaching no node** (fix 2).
 - **Must hold, as before:** 0 double holds, and e2e 15 of 15.
+
+## Changes made during the rerun (Dec 4 evening)
+
+Every change is committed on `Phase2/unified-demo`, then the rebuild check is repeated on all 7
+machines (`scripts/lab/buildcheck_all.sh`, written to `results/BUILD-CHECKS.md`). A change to
+anything the runs execute invalidates every run made before it: that results folder is moved
+aside as `results-<commit>` (nothing deleted) and the plan starts again.
+
+| # | Problem | Evidence | Change | Commit | Runs invalidated |
+|---|---|---|---|---|---|
+| R1 | The soak test was 15 min, but ended leases are forgotten only after 10 min: 5 min left to show memory is flat, and not comparable with Dec 4's 25 min. | `testplan.py`: `p2-soak` `secs: 900` | `p2-soak` runs 1500 s (25 min). | `ea0eb9c` | none (before the plan) |
+| R2 | Three lab fixes made during the Dec 4 run were never committed, so the new code lacked them. | Dec 4: e2e-r1 `FileNotFoundError: 'cargo'`; p2-scale600 `Too many open files` on client B; a repeated run counted 16,042 needs against 8,759 made (two attempts' logs mixed). | e2e loads `~/.cargo/env`; the simulator takes the full open-files hard limit; a repeated run first moves the unfinished attempt aside (control PC and client PCs). | `5982a53` | none (before the plan) |
+| R3 | No scripted way to apply the rebuild rule on all 7 machines. | Dec 4 lost the client-workflow section to a stale `phase2` binary. | `scripts/lab/buildcheck.sh` (one machine, steps a-e) and `buildcheck_all.sh` (all 7, then `testplan.py check`). | `7286d7d` | none (tooling) |
+| R4 | Nodes 1-3 failed "clean tree": `scripts/lab-seaweedfs.sh` had mode 100755 locally, 100644 in git (same content). | `results/BUILD-CHECKS.md`, first check | The file is executable in git (the runner starts it as `./scripts/lab-seaweedfs.sh`). | `0b5a2d6` | none (before the plan) |
+| R5 | e2e-r1 failed: "the nodes did not start answering within 30 s". Node 1 could not listen: `Address already in use` on port 50051. Another group's node (`/home/cse1/G208-rescuemesh-run`, `./node --id n2`) listens on `10.7.57.240:50051` on client A. The e2e's port check only connected to `127.0.0.1:50051`, which that listener does not answer, so it passed. | `results-0b5a2d6/e2e-r1/client-A/e2e/node1.out` | The e2e uses its own cluster file `config/nodes.e2e.toml` (localhost, ports 50071-50073; no one else uses them). Its port check now tries to listen on `0.0.0.0:<port>` as the nodes do, so a listener on any address of the PC counts as busy. | (this commit) | e2e-r1 (failed) and the interrupted e2e-r2: all of `results-0b5a2d6/` |

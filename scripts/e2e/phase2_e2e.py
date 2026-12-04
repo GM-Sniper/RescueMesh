@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Phase 2 end-to-end run on one machine (P1 leads the E2E; Build Plan "E2E: the master scenario").
 
-Starts the 3 cloud nodes (config/nodes.toml, in-memory storage) and 4 `peer` clients
+Starts the 3 cloud nodes (config/nodes.e2e.toml: localhost, ports 50071-50073; in-memory storage) and 4 `peer` clients
 (config/clients/), drives them through the whole Phase 2 story, checks each step and prints
 PASS / FAIL per step. Everything goes to results/e2e-<time>/: every program's output, the peer
 call logs (CSV), and summary.md.
@@ -63,7 +63,7 @@ import time
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 EXE = ".exe" if os.name == "nt" else ""
-CLUSTER = "config/nodes.toml"
+CLUSTER = "config/nodes.e2e.toml"  # not nodes.toml: in the lab, port 50051 of client A is taken by another group
 CLIENTS = {
     10001: "hospital.toml",
     10002: "clinic.toml",
@@ -194,7 +194,7 @@ class DirTool:
 
 
 def cluster_nodes():
-    """[(id, addr)] from config/nodes.toml."""
+    """[(id, addr)] from the e2e cluster file (CLUSTER)."""
     text = open(os.path.join(REPO, CLUSTER), encoding="utf-8").read()
     ids = [int(x) for x in re.findall(r"^\s*id\s*=\s*(\d+)", text, re.M)]
     addrs = re.findall(r'^\s*addr\s*=\s*"([^"]+)"', text, re.M)
@@ -202,9 +202,17 @@ def cluster_nodes():
 
 
 def port_free(addr):
-    host, port = addr.rsplit(":", 1)
+    """True if a program here could listen on this port. The nodes listen on 0.0.0.0, so try that:
+    a connect to the address alone missed a listener bound to the PC's own IP (another group's
+    node on client A's IP:50051), and the nodes then failed with "Address already in use"."""
+    _, port = addr.rsplit(":", 1)
     with socket.socket() as s:
-        return s.connect_ex((host, int(port))) != 0
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # as the nodes do: a closed port in TIME_WAIT is free
+        try:
+            s.bind(("0.0.0.0", int(port)))
+            return True
+        except OSError:
+            return False
 
 
 # ---------------------------------------------------------------- the run

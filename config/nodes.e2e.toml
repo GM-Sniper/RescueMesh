@@ -1,0 +1,70 @@
+# The e2e test's localhost layout (scripts/e2e/phase2_e2e.py): 3 nodes on one PC. Same as
+# nodes.toml but on ports 50071-50073: in the lab another group's node listens on port 50051 of
+# client A, so the e2e nodes could not bind 50051 (e2e-r1, Dec 4 rerun).
+# Every program reads this file: nodes find themselves by --id, clients read the addresses.
+
+[[nodes]]
+id = 1
+addr = "127.0.0.1:50071"
+
+[[nodes]]
+id = 2
+addr = "127.0.0.1:50072"
+
+[[nodes]]
+id = 3
+addr = "127.0.0.1:50073"
+
+# Optional: any missing value falls back to the default shown.
+[timing]
+heartbeat_interval_ms = 500   # each node -> each peer
+suspect_after_ms = 1500       # 3 missed heartbeats -> peer suspected down
+rpc_deadline_ms = 1000        # longest wait for a peer's reply
+connect_timeout_ms = 500      # longest wait to open a connection
+bid_timeout_ms = 300          # P3: how long an election waits for the peers' bids
+
+# Planner scoring weights (P2). Optional; defaults are the worked example's.
+[weights]
+severity = 0.6
+age = 0.4
+capability = 0.7
+distance = 0.3
+
+# Load score for Step B's election (P3). Optional; defaults shown.
+# load_score = 0.5 x queue + 0.3 x CPU + 0.2 x service time, each normalized to 0-1.
+[load]
+sample_interval_ms = 200   # CPU sampling; sysinfo needs >= 200 ms between readings
+queue_weight = 0.5
+cpu_weight = 0.3
+service_weight = 0.2
+queue_max = 10             # this many requests in progress = fully loaded
+service_cap_ms = 100.0     # this average time per request = fully loaded
+service_ewma_alpha = 0.2   # newest request's share of the service-time average
+# Planner workload settings (P2). Optional; defaults shown.
+[planner]
+workload_incidents = 10
+workload_resources = 20
+iterations = 1
+
+
+# Automatic fault injection (P5, Step B). Optional; off unless enabled = true.
+# Use the same values on all 3 nodes. Design: docs/p5-auto-injector-design.md
+[faults]
+enabled = false        # true = nodes silence one of themselves on a random schedule
+seed = 42              # same seed = same victims, durations and gaps
+min_duration_ms = 2000 # shortest silence (faults under ~1.5 s are never detected)
+max_duration_ms = 20000 # longest silence; the spec allows up to 20 s
+min_gap_ms = 10000     # wait between faults, counted from when all nodes are alive again
+max_gap_ms = 30000
+
+[shared_state]          # P5, Step C. See DESIGN_LOG.md, "P5: Shared-state backend"
+backend = "memory"      # "memory" = each node keeps its own copy (nothing shared); "s3" = SeaweedFS
+endpoint = "http://127.0.0.1:8333"  # this machine's own S3 gateway (one per machine)
+bucket = "rescuemesh"   # reset between runs = DELETE this bucket, never a new name per run
+lease_ms = 10000        # a resource claim frees itself after this if its request never commits
+request_timeout_ms = 2500  # per gateway call; racing writers can wait ~1 s on the gateway's lock
+# Client-to-client calls (P5, Phase 2). Optional: these are the defaults.
+[peer]
+contact_timeout_ms = 1000    # wait this long for a peer before treating it as silent
+reply_memory_ms = 120000     # keep the reply to a message_id this long (at least 10 x the timeout)
+max_failed_pushes = 2        # drop a subscriber after this many failed pushes in a row
