@@ -135,10 +135,13 @@ impl TempOwner {
         let now_ms = s.at(now);
         let start = s.mgr.queued_updates();
         let reply = s.mgr.renew(req, now_ms);
+        // Phase 2 fix 3: a reconnect check (check_only) changes nothing, so a GRANTED check has no
+        // row; a refused one is a conflict the check found (stale_check / ended_check).
+        let action = if req.check_only { "check" } else { "renew" };
         if reply.status == pb::RenewStatus::Granted as i32 {
             self.log_updates(&s, start, "RENEWED", &req.message_id, None, now_ms);
         } else {
-            self.log_stale(&s, &req.lease_id, req.version, "renew", &req.message_id, now_ms);
+            self.log_stale(&s, &req.lease_id, req.version, action, &req.message_id, now_ms);
         }
         reply
     }
@@ -238,8 +241,10 @@ impl TempOwner {
         let conflict_type = match (info, action) {
             (None, _) => "unknown_lease",
             (Some((cur, ..)), "renew") if sent != cur => "stale_renew",
+            (Some((cur, ..)), "check") if sent != cur => "stale_check",
             (Some((cur, ..)), _) if sent != cur => "stale_release",
             (Some(_), "renew") => "ended_renew",
+            (Some(_), "check") => "ended_check",
             (Some(_), _) => "ended_release",
         };
         let (current, holder, resource_id, units) = info.map_or((None, 0, 0, 0), |(v, h, r, u)| (Some(v), h, r, u));
@@ -368,7 +373,7 @@ mod tests {
         let o = owner();
         let t = Instant::now();
         let lease = o.request(&ask(10_002, 4_000), t).lease.unwrap();
-        let renew = |version| pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id.clone(), version, duration_ms: 4_000 };
+        let renew = |version| pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id.clone(), version, duration_ms: 4_000, check_only: false };
         let r = o.renew(&renew(1), t + Duration::from_millis(1_000));
         assert_eq!(r.status, pb::RenewStatus::Granted as i32);
         assert_eq!(r.lease.unwrap().version, 2);
@@ -379,12 +384,46 @@ mod tests {
         assert_eq!(o.free(7, t), 1, "released: free again");
     }
 
+    /// Phase 2 fix 3: the reconnect check (check_only) is a read. It changes neither the version
+    /// nor the end, queues no cloud update and writes no lease-log row, so a release with the
+    /// version the holder had still works; a check with an old version is a `stale_check`.
+    #[test]
+    fn a_check_only_renew_changes_nothing_and_a_release_after_it_still_works() {
+        let o = owner();
+        let log = Arc::new(LeaseLog::in_memory());
+        o.set_log(log.clone());
+        let t = Instant::now();
+        let lease = o.request(&ask(10_002, 4_000), t).lease.unwrap();
+        let rows_after_grant = log.rows().len();
+        let updates_after_grant = o.take_updates().len();
+        assert_eq!(updates_after_grant, 1);
+        let check = |version| pb::RenewRequest {
+            message_id: format!("c{version}"),
+            lease_id: lease.lease_id.clone(),
+            version,
+            duration_ms: 0,
+            check_only: true,
+        };
+        let r = o.renew(&check(1), t + Duration::from_millis(1_000));
+        assert_eq!(r.status, pb::RenewStatus::Granted as i32);
+        let seen = r.lease.unwrap();
+        assert_eq!((seen.version, seen.duration_ms), (1, 3_000), "same version, the time left");
+        assert!(o.take_updates().is_empty(), "a check sends nothing to the cloud");
+        assert_eq!(log.rows().len(), rows_after_grant, "a granted check is not a decision");
+        let release = pb::ReleaseRequest { message_id: "x".into(), lease_id: lease.lease_id.clone(), version: 1 };
+        assert_eq!(o.release(&release, t + Duration::from_millis(1_500)).status, pb::ReleaseStatus::Ok as i32);
+        // After the release the lease is version 2: a check with version 1 finds a conflict.
+        assert_eq!(o.renew(&check(1), t + Duration::from_millis(1_600)).status, pb::RenewStatus::Stale as i32);
+        let last = log.rows().last().cloned().unwrap();
+        assert_eq!((last.event, last.conflict_type), ("STALE", "stale_check"));
+    }
+
     #[test]
     fn a_renewal_adds_extra_time_to_the_existing_lease() {
         let o = owner();
         let t = Instant::now();
         let lease = o.request(&ask(10_002, 8_000), t).lease.unwrap();
-        let r = o.renew(&pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id, version: 1, duration_ms: 1 }, t);
+        let r = o.renew(&pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id, version: 1, duration_ms: 1, check_only: false }, t);
         assert_eq!(r.lease.unwrap().duration_ms, 8_001, "the requested 1 ms is added to the existing lease");
     }
 
@@ -452,7 +491,7 @@ mod tests {
         let t = Instant::now();
         let lease = o.request(&ask(10_002, 4_000), t).lease.unwrap();
         o.request(&ask(10_003, 4_000), t); // busy
-        let renew = |version| pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id.clone(), version, duration_ms: 1_000 };
+        let renew = |version| pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id.clone(), version, duration_ms: 1_000, check_only: false };
         o.renew(&renew(1), t);
         o.renew(&renew(1), t); // the old version again: STALE
         o.release(&pb::ReleaseRequest { message_id: "x".into(), lease_id: lease.lease_id.clone(), version: 2 }, t);
@@ -494,7 +533,7 @@ mod tests {
         let t = Instant::now();
         let lease = o.request(&ask(10_002, 1_000), t).lease.unwrap();
         // The holder still sends version 1, but the lease ran out at 1 s on the owner's clock.
-        o.renew(&pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id, version: 1, duration_ms: 0 }, t + Duration::from_millis(1_500));
+        o.renew(&pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id, version: 1, duration_ms: 0, check_only: false }, t + Duration::from_millis(1_500));
         let last = log.rows().pop().unwrap();
         assert_eq!((last.event, last.conflict_type, last.current_version), ("STALE", "ended_renew", Some(1)));
     }
@@ -504,7 +543,7 @@ mod tests {
         let o = owner();
         let t = Instant::now();
         let lease = o.request(&ask(10_002, 4_000), t).lease.unwrap();
-        o.renew(&pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id.clone(), version: 1, duration_ms: 1_000 }, t);
+        o.renew(&pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id.clone(), version: 1, duration_ms: 1_000, check_only: false }, t);
         o.release(&pb::ReleaseRequest { message_id: "x".into(), lease_id: lease.lease_id.clone(), version: 2 }, t);
         let updates = o.take_updates();
         assert_eq!(updates.iter().map(|u| u.version).collect::<Vec<_>>(), vec![1, 2, 3]);

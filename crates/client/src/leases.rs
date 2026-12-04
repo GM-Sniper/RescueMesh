@@ -162,6 +162,17 @@ impl LeaseManager {
             }
             return renew_reply(pb::RenewStatus::Stale, None);
         }
+        if req.check_only {
+            // Phase 2 fix 3: the reconnect check is a read. The holder holds this version: say so
+            // with the lease as it is (same version, same end), and change nothing.
+            let current = pb::Lease {
+                lease_id: lease.lease_id.clone(),
+                resource_id: lease.resource_id,
+                version: lease.version,
+                duration_ms: lease.expires_at_ms.saturating_sub(now_ms),
+            };
+            return renew_reply(pb::RenewStatus::Granted, Some(current));
+        }
         let default_ms = self.offers.get(&lease.resource_id).map(|o| o.default_ms).unwrap_or(0);
         let default_ms = if default_ms == 0 { DEFAULT_LEASE_MS } else { default_ms };
         let extra = if req.duration_ms == 0 { default_ms } else { req.duration_ms.min(default_ms) };
@@ -450,7 +461,7 @@ mod tests {
         m.release(&pb::ReleaseRequest { message_id: "x".into(), lease_id: lease.lease_id.clone(), version: 1 }, 100);
         assert_eq!(m.free(7, 100), 1, "released units are free");
         let stale = m.renew(
-            &pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id.clone(), version: 1, duration_ms: 4_000 },
+            &pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id.clone(), version: 1, duration_ms: 4_000, check_only: false },
             200,
         );
         assert_eq!(stale.status, pb::RenewStatus::Stale as i32);
@@ -520,6 +531,7 @@ mod tests {
                 lease_id: lease.lease_id.clone(),
                 version: 1,
                 duration_ms: 100,
+                check_only: false,
             },
             10,
         );
@@ -607,6 +619,7 @@ mod tests {
             lease_id: lease.lease_id.clone(),
             version: 1,
             duration_ms: 4_000,
+            check_only: false,
         };
         assert_eq!(
             m.renew(&renew, 1_000).status,
@@ -685,7 +698,7 @@ mod tests {
         let mut m = manager();
         let lease = m.request(&ask(10_002, "a", 8_000), 0).lease.unwrap();
         let r = m.renew(
-            &pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id, version: 1, duration_ms: 4_000 },
+            &pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id, version: 1, duration_ms: 4_000, check_only: false },
             1_000,
         );
         let lease = r.lease.unwrap();
@@ -723,7 +736,7 @@ mod tests {
             10,
         );
         m.renew(
-            &pb::RenewRequest { message_id: "stale".into(), lease_id: lease.lease_id, version: 1, duration_ms: 1 },
+            &pb::RenewRequest { message_id: "stale".into(), lease_id: lease.lease_id, version: 1, duration_ms: 1, check_only: false },
             20,
         );
         assert_eq!(m.take_reconciliation().len(), 1);

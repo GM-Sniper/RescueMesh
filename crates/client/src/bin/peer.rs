@@ -315,7 +315,7 @@ async fn renew(presence: &Arc<Presence>, node: &Arc<PeerNode>, offline: &Arc<Off
     if offline.log().pending().iter().any(|action| action.terminal && action.lease_id == id) {
         return format!("REFUSED lease={id} incident TTL expired");
     }
-    let req = pb::RenewRequest { message_id: new_message_id(), lease_id: id.clone(), version: copy.version, duration_ms: 0 };
+    let req = pb::RenewRequest { message_id: new_message_id(), lease_id: id.clone(), version: copy.version, duration_ms: 0, check_only: false };
     match node.caller().renew(&endpoint, copy.owner, req).await {
         CallResult::Replied(r) => match pb::RenewStatus::try_from(r.status) {
             Ok(pb::RenewStatus::Granted) => {
@@ -932,7 +932,7 @@ impl LeaseChecker for RenewChecker {
             .entry(key.clone())
             .or_insert_with(|| (new_message_id(), Instant::now()))
             .clone();
-        let req = pb::RenewRequest { message_id, lease_id: lease_id.into(), version, duration_ms: 1 };
+        let req = pb::RenewRequest { message_id, lease_id: lease_id.into(), version, duration_ms: 0, check_only: true }; // fix 3: a read
         let answer = self.node.caller().renew(&endpoint, owner, req).await;
         if !matches!(answer, CallResult::Replied(_)) {
             return OwnerView::Silent; // keep the message_id for the next check

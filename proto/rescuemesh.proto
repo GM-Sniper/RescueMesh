@@ -466,6 +466,10 @@ message RenewRequest {
   string lease_id = 2;
   uint64 version = 3;           // the version the holder has
   uint64 duration_ms = 4;       // extra time wanted
+  // Phase 2 fix 3 (docs/phase2-fixes-after-run.md): a read, not a renewal. The reconnect check
+  // asks "do you still hold this lease for me at this version?": GRANTED with the lease as it is
+  // (same version, same end), STALE if not. Nothing changes at the owner. False = a renewal.
+  bool check_only = 5;
 }
 
 enum RenewStatus {

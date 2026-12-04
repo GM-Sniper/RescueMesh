@@ -168,6 +168,7 @@ async fn renew_and_release_go_through() {
         lease_id: "lease-1".into(),
         version: 1,
         duration_ms: 10_000,
+        check_only: false,
     };
     match b.caller().renew(a.endpoint(), OWNER, renew).await {
         CallResult::Replied(r) => assert_eq!(r.lease.map(|l| l.version), Some(2)),

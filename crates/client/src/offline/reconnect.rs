@@ -38,8 +38,9 @@ pub enum OwnerView {
     Silent,
 }
 
-// FLAG(P1 Ramy, P2 Laila): the Contract has no read-only "which version of this lease do you
-// hold" call, so the middleware asks with a Renew of the held version: GRANTED or REFUSED =
+// Phase 2 fix 3 (docs/phase2-fixes-after-run.md): the check is a Renew with `check_only = true`,
+// a read that changes nothing at the owner (the version stays). Before the fix it was a real
+// renewal, which raised the version on every check. The middleware asks with the held version: GRANTED or REFUSED =
 // Current with the version **asked about**, STALE = Gone, no answer = Silent. Never return the
 // renewed version here: the copy and the logged action still have the old one, so it would look
 // stale. After the check, move the copy to the renewed lease with `HeldLeases::on_renewed_at`
