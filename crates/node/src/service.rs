@@ -249,6 +249,16 @@ async fn handle_submit(
 
     // 3. P2's conversion checks the incident (category, severity 1-10, location...).
     let incident = incident_from_pb(incident).map_err(Status::invalid_argument)?;
+
+    // 3b. Phase 2 fix 6 (docs/phase2-fixes-after-run.md): already waiting in the queue? Answer
+    //     "still waiting" (an empty plan, as when it was queued) with no election and no plan:
+    //     the dispatcher serves the queue oldest first, every 200 ms. Before, every client
+    //     that asked again cost a full election and plan. Not known (storage error): go on as before.
+    if state.store.is_queued(&request_id).await.unwrap_or(false) {
+        activity::add(&activity::COUNTERS.queued);
+        let waiting = Plan { incident_id: incident.id, priority: 0.0, assignments: Vec::new() };
+        return Ok(reply(&waiting, false));
+    }
     let weights = state.config.weights;
     let planner_config = state.config.planner;
 
@@ -793,6 +803,37 @@ mod tests {
     }
 
     // ---- Step C: Submit runs in its own task (found in the slow-request case).
+
+    /// Phase 2 fix 6: a client asking again about a waiting incident gets "still waiting" with
+    /// no election and no plan, and the queue keeps one entry for it; once a resource is free,
+    /// the dispatcher serves it and asking again returns that plan.
+    #[tokio::test]
+    async fn asking_again_about_a_waiting_incident_costs_no_election() {
+        let cfg = ClusterConfig::parse("[[nodes]]
+id = 1
+addr = \"127.0.0.1:50051\"
+").unwrap();
+        let peers = Peers::new(&cfg, 1).unwrap();
+        let resources = common::generators::generate_snapshot(42, 0, 1).resources; // one resource
+        let store = Arc::new(crate::store::InMemoryStore::new(resources));
+        let svc = NodeService::new(Arc::new(NodeState::new(1, cfg, peers).with_store(store.clone())));
+        let assigned = |reply: &SubmitReply| reply.plan.as_ref().is_some_and(|p| !p.assignments.is_empty());
+
+        assert!(assigned(&svc.submit(submit_req("holder", 1)).await.unwrap().into_inner()));
+        let first = svc.submit(submit_req("waiter", 2)).await.unwrap().into_inner();
+        assert!(!assigned(&first), "nothing free: queued");
+        let elections = svc.state.election.lock().unwrap().round("waiter");
+        for _ in 0..5 {
+            let again = svc.submit(submit_req("waiter", 2)).await.unwrap().into_inner();
+            assert!(again.plan.is_some_and(|p| p.assignments.is_empty()), "still waiting");
+        }
+        assert_eq!(svc.state.election.lock().unwrap().round("waiter"), elections, "no new election");
+        assert_eq!(store.pending(10).await.unwrap().len(), 1, "one queue entry");
+
+        store.resolve("res-holder", generate_incident(1).id).await.unwrap();
+        assert_eq!(crate::dispatch::run_once(&svc.state, 0).await.unwrap().assigned, 1);
+        assert!(assigned(&svc.submit(submit_req("waiter", 2)).await.unwrap().into_inner()), "the queue's plan");
+    }
 
     /// One node whose plans take a while (P2's workload knob), so a caller can give up mid-plan.
     /// #72 (review of #82): while incidents wait in the queue, a new Submit joins it even though

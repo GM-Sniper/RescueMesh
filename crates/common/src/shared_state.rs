@@ -173,6 +173,14 @@ pub trait SharedState: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Phase 2 fix 6 (docs/phase2-fixes-after-run.md): is `request_id` waiting in the pending
+    /// queue right now? Lets a node answer a client that asks again "still waiting" without an
+    /// election or a plan: the dispatcher serves the queue oldest first. The default (no queue)
+    /// says no, which keeps the old behaviour (plan again).
+    async fn is_queued(&self, _request_id: &str) -> Result<bool, StateUnavailable> {
+        Ok(false)
+    }
+
     /// Removes one entry from the pending queue (it was assigned, resolved, or its TTL ran
     /// out). Removing an entry that is already gone is not an error.
     async fn drop_pending(&self, _entry: &PendingIncident) -> Result<(), StateUnavailable> {

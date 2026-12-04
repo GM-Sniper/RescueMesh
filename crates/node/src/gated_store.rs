@@ -87,6 +87,11 @@ impl SharedState for MuteGatedStore {
         self.inner.pending(limit).await
     }
 
+    async fn is_queued(&self, request_id: &str) -> Result<bool, StateUnavailable> {
+        self.check()?;
+        self.inner.is_queued(request_id).await
+    }
+
     async fn drop_pending(&self, entry: &PendingIncident) -> Result<(), StateUnavailable> {
         self.check()?;
         self.inner.drop_pending(entry).await

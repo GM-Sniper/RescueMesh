@@ -29,7 +29,7 @@ use crate::{ClientMiddleware, RetryPolicy, SubmitStatus};
 #[derive(Debug, Clone, Copy)]
 pub struct WorkflowSettings {
     /// The pause before a queued incident is asked about again (the nodes serve their queue
-    /// about once a second).
+    /// every 200 ms, Phase 2 fix 6).
     pub resend_every: Duration,
     /// How long a queued incident is waited for; also the incident's time-to-live in the cloud.
     pub queue_wait: Duration,
@@ -37,7 +37,10 @@ pub struct WorkflowSettings {
 
 impl Default for WorkflowSettings {
     fn default() -> Self {
-        WorkflowSettings { resend_every: Duration::from_secs(1), queue_wait: Duration::from_secs(15) }
+        // Phase 2 fix 6 (docs/phase2-fixes-after-run.md): 500 ms, was 1 s. A node answers a
+        // waiting incident "still waiting" without an election, and serves the queue every
+        // 200 ms, so asking twice as often costs the cloud less than before and halves the wait.
+        WorkflowSettings { resend_every: Duration::from_millis(500), queue_wait: Duration::from_secs(15) }
     }
 }
 

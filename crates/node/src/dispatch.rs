@@ -4,7 +4,7 @@
 //! answer: the incident joins the pending queue (`SharedState::pending`) instead. This task,
 //! running on every node, gives queued incidents a resource as soon as one is free:
 //!
-//! 1. once a second, read the oldest queued incidents (at most `BATCH`);
+//! 1. every 200 ms (Phase 2 fix 6; was once a second), read the oldest queued incidents (at most `BATCH`);
 //! 2. drop the ones whose time-to-live has passed, or that already have a plan (a client
 //!    retry or another node's dispatcher got there first). The time-to-live counts from when
 //!    THIS node first saw the entry, on its own clock (#84): the entry's `since_ms` is another
@@ -37,8 +37,10 @@ use crate::state::NodeState;
 /// nothing free, and a long queue only means resources are scarce.
 const BATCH: usize = 20;
 
-/// How often each node looks at the queue.
-const EVERY: Duration = Duration::from_secs(1);
+/// How often each node looks at the queue. Phase 2 fix 6 (docs/phase2-fixes-after-run.md):
+/// 200 ms, was 1 s, so a freed resource reaches the oldest waiting incident within a fifth of a
+/// second. A round with an empty queue is one storage listing.
+const EVERY: Duration = Duration::from_millis(200);
 
 /// What one round did, for the activity line and the tests.
 #[derive(Debug, Default, PartialEq, Eq)]

@@ -225,6 +225,10 @@ impl SharedState for InMemoryStore {
         Ok(self.read().pending.iter().take(limit).cloned().collect())
     }
 
+    async fn is_queued(&self, request_id: &str) -> Result<bool, StateUnavailable> {
+        Ok(self.read().pending.iter().any(|p| p.request_id == request_id))
+    }
+
     async fn drop_pending(&self, entry: &PendingIncident) -> Result<(), StateUnavailable> {
         let mut contents = self.write();
         if let Some(i) = contents

@@ -1133,6 +1133,11 @@ impl SharedState for S3Store {
         Ok(out)
     }
 
+    /// Fix 6: one GET of the "waiting" marker `queued/<request_id>`.
+    async fn is_queued(&self, request_id: &str) -> Result<bool, StateUnavailable> {
+        Ok(self.get::<PendingIncident>(&queued_key(request_id)).await?.is_some())
+    }
+
     /// Deletes the queue entry, then the "waiting" marker (the request is served, settled or
     /// expired, so it is no longer waiting).
     async fn drop_pending(&self, entry: &PendingIncident) -> Result<(), StateUnavailable> {
