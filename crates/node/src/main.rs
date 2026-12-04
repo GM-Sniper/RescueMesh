@@ -55,6 +55,8 @@ mod s3_directory;
 mod memory_first;
 mod directory_sync;
 mod assignments;
+#[allow(dead_code)] // P4 (#97): read by the submit path once #100 lands
+mod planner_offers; // P4 (#97): the free client offers for the planner
 mod directory_metrics; // P4: sync-round and digest logs for the experiments
 #[cfg(test)]
 mod directory_d17_tests;
@@ -102,8 +104,8 @@ struct Args {
     /// per plan, 900000 about 0.3 s and 9000000 about 3 s.
     #[arg(long)]
     planner_iterations: Option<usize>,
-    /// How many resources the system starts with (default 10). Start ALL nodes with the same
-    /// value. With the S3 backend the first node to write seeds the bucket, so change it only on
+    /// How many resources the system starts with (default 10; 0 = none, so every resource comes
+    /// from a client's offer: the final system). Start ALL nodes with the same value. With the S3 backend the first node to write seeds the bucket, so change it only on
     /// an empty bucket (wipe SeaweedFS first).
     #[arg(long)]
     resource_count: Option<usize>,
@@ -134,7 +136,6 @@ async fn main() -> anyhow::Result<()> {
 
     // 3. Load and check the config (plus this node's own planner load), then find ourselves in it.
     if let Some(n) = args.resource_count {
-        anyhow::ensure!(n > 0, "--resource-count must be at least 1");
         store::set_resource_count(n);
     }
     let mut config = ClusterConfig::load(&args.config)?;
@@ -300,6 +301,30 @@ async fn main() -> anyhow::Result<()> {
     let directory = DirectoryService::new(state.clone(), Arc::new(directory_rules))
         .with_log(directory_log.clone())
         .with_assignments(assignment_store.clone()); // P4 (D-29): UpdateAssignment records here
+    // P4 (#97): the free client offers for the planner, from both stores above (memory only).
+    // The cloud ids are what this node's store holds (loaded or seeded at start, none with no
+    // cloud resources), read once here and retried until the store answers; until then the
+    // list is empty. Never on the submit path.
+    let offers = Arc::new(planner_offers::PlannerOffers::new(memory_first.clone(), assignment_store.clone()));
+    let _ = state.planner_offers.set(offers.clone());
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut pause = assignments::LOAD_RETRY_FIRST;
+            loop {
+                match state.store.snapshot().await {
+                    Ok(s) => {
+                        tracing::info!(cloud_resources = s.resources.len(), "planner offers: cloud resource ids known");
+                        offers.set_cloud_ids(s.resources.iter().map(|r| r.id));
+                        break;
+                    }
+                    Err(e) => tracing::warn!(%e, "planner offers: store not answering; cloud ids unknown, no offers yet"),
+                }
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(assignments::LOAD_RETRY_CAP);
+            }
+        });
+    }
 
     // 7. Open the doors: serve the Node and Directory services on the same port until Ctrl+C.
     let planner_iterations = state.config.planner.iterations; // in the log, so every run says which node was loaded

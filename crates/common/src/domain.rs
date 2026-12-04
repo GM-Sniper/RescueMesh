@@ -87,6 +87,14 @@ pub struct Resource {
     pub available: bool,
     pub location: Zone,
     pub lease_expiry: u64, // unix ms, 0 = not leased
+    // NOTE(P4 -> P1/P3): added by #97 (the smallest version): the offering client's id, 0 = a
+    // cloud resource (Phase 1). #98 may replace it. serde(default): resources stored as JSON
+    // before this field load as cloud resources.
+    #[serde(default)]
+    pub owner: u32,
+    /// How long a lease of an owned resource lasts, from its offer; 0 = not set.
+    #[serde(default)]
+    pub lease_duration_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,6 +102,12 @@ pub struct Assignment {
     pub incident_id: IncidentId,
     pub resource_id: ResourceId,
     pub score: f64,
+    /// Who to contact (#98): the owner of the resource, copied from `Resource.owner`.
+    /// 0 = a cloud resource (Phase 1), claimed by the cloud. Any other value = a client's
+    /// offer: the plan only recommends it, and that client's lease decides.
+    /// serde(default): assignments stored as JSON before this field load as cloud ones.
+    #[serde(default)]
+    pub owner: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -129,5 +143,26 @@ impl Default for Weights {
             capability: 0.7,
             distance: 0.3,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #98: resources and assignments stored as JSON before `owner` existed (the Phase 1
+    /// runs) still load, as cloud ones.
+    #[test]
+    fn json_stored_before_owner_existed_loads_as_cloud() {
+        let a: Assignment =
+            serde_json::from_str(r#"{"incident_id":9,"resource_id":1,"score":0.5}"#).unwrap();
+        assert_eq!(a.owner, 0);
+
+        let r: Resource = serde_json::from_str(
+            r#"{"id":1,"rtype":"Ambulance","quantity":1,"available":true,
+                "location":{"x":0,"y":0},"lease_expiry":0}"#,
+        )
+        .unwrap();
+        assert_eq!(r.owner, 0);
     }
 }

@@ -34,6 +34,7 @@ Steps:
     11 node muted         a muted node does not block a client, and catches up after the mute
     12 clean exit         Deregister removes the client from every node at once
     13 crash              a killed client (no Deregister) is dropped after the 30 s lease
+    14 incident           report to the cloud, get its plan, tell the zone, resolve (#101)
 
 Exit code 0 = every step passed.
 """
@@ -348,6 +349,13 @@ def scenario(run, p, dt):
     p[10004].kill()
     dropped, seen = dt.every_node(lambda v: 10004 not in v, 50)
     run.step(13, "crash -> lease expiry", dropped, f"dropped from every node after {time.time() - t0:.0f} s")
+
+    # 14. the spec's workflow (#101): report to the cloud, get its plan, tell the zone, resolve.
+    # These nodes hold the cloud's own resources, so the plan names no owner.
+    line = p[10003].ask("incident medical 3", r"^(INCIDENT|OFFLINE|ERR)", 30)
+    ok = bool(line) and line.startswith("INCIDENT") and "via=cloud" in line and "->cloud" in line and "PUSHED" in line
+    done = p[10003].ask("resolve", r"^(RESOLVED|OFFLINE|ERR)", 30)
+    run.step(14, "incident -> cloud plan -> resolve", ok and bool(done) and done.startswith("RESOLVED"), f"{line} | {done}")
 
 
 def main():

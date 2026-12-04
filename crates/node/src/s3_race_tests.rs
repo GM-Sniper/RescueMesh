@@ -25,6 +25,8 @@ pub(crate) fn ambulance(id: u64) -> Resource {
         available: true,
         location: Zone::new(0, 0),
         lease_expiry: 0,
+        owner: 0, // NOTE(P4 -> P1/P3): #97 added Resource.owner (0 = cloud); #98 may replace it
+        lease_duration_ms: 0,
     }
 }
 
@@ -51,6 +53,7 @@ pub(crate) fn plan(incident_id: u64, resource_ids: &[u64]) -> Plan {
                 incident_id,
                 resource_id,
                 score: 0.5,
+                owner: 0,
             })
             .collect(),
     }
@@ -405,7 +408,7 @@ async fn takeover_swap_on_a_claim_deleted_meanwhile_looks_again_and_commits() {
     let ghost = Claim {
         request_id: "ghost".into(),
         attempt_id: "x".into(),
-        assignment: Assignment { incident_id: 9, resource_id: 1, score: 0.5 },
+        assignment: Assignment { incident_id: 9, resource_id: 1, score: 0.5, owner: 0 },
         expires_at_ms: 1, // long expired, and its attempt never decided
         confirmed: false,
     };

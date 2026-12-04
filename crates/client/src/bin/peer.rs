@@ -33,7 +33,9 @@
 //! | `renew [lease]` / `release [lease]` | with the version check |
 //! | `revoke [lease]` | as owner: take a lent resource back (REVOKED push + RETURN_RESOURCE note) |
 //! | `query [type]` | who is online, optionally offering `type` |
-//! | `incident <text>` | push an incident summary to this zone's subscribers (they pass it on) |
+//! | `incident <medical\|fire\|rescue\|supply> <severity>` | the spec's workflow: the cloud plans, each recommended owner is asked directly (fallback if refused or silent), then the zone is told |
+//! | `resolve [incident_id]` | release that incident's leases and close it in the cloud |
+//! | `incident <text>` | any other text: push an incident summary to this zone's subscribers (they pass it on) |
 //! | `move <x> <y>` | zone move: new epoch, registered at once |
 //! | `disconnect [secs]` / `reconnect` | cut this client off from the cloud and its peers |
 //! | `status` | epoch, zone, held and lent leases, offline log |
@@ -54,10 +56,12 @@ use client::offline::{
     return_note,
 };
 use client::owner::TempOwner;
+use client::workflow::{self, IncidentReport, Reported, Via, WorkflowSettings, run_incident};
+use client::ClientMiddleware;
 use client::peer::{CallResult, PeerConfig, PeerHandler, PeerLog, PeerNode, new_message_id, zone_key};
 use client::presence::{DirectoryResolver, NoteHandler, Presence};
 use common::config::{ClusterConfig, OfferConfig, load_client_file};
-use common::domain::Zone;
+use common::domain::{Category, Zone};
 use common::pb;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::RwLock;
@@ -205,6 +209,17 @@ async fn main() -> Result<(), Error> {
     }
     spawn_expiry(owner.clone(), node.clone(), cloud);
 
+    // A PENDING_UPDATE note's incident update goes to dissemination, as if forwarded (#80).
+    offline.set_update_sink(diss.clone());
+
+    // #101: the cloud, for `incident` and `resolve`; which leases belong to which incident.
+    let mut incidents = Incidents {
+        cloud: ClientMiddleware::for_nodes(&nodes, workflow::submit_policy())?,
+        log: format!("{log_dir}/incidents-{me}.csv"),
+        run_id: run_id.clone(),
+        open: HashMap::new(),
+    };
+
     // Commands, one per line.
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Some(line) = lines.next_line().await? {
@@ -218,7 +233,11 @@ async fn main() -> Result<(), Error> {
             "release" => release(&presence, &node, &offline, rest).await,
             "revoke" => revoke(&presence, &node, &owner, rest).await,
             "query" => query(&presence, rest).await,
-            "incident" => incident(&presence, &node, &diss, rest).await,
+            "incident" => match reported(rest, presence.zone()) {
+                Some(what) => incidents.run(&presence, &node, &offline, &diss, what).await,
+                None => incident(&presence, &node, &diss, rest).await,
+            },
+            "resolve" => incidents.resolve(&presence, &node, &offline, rest).await,
             "move" => move_to(&presence, &node, &offer_cfgs, rest).await,
             "disconnect" => {
                 match rest.first().and_then(|s| s.parse::<u64>().ok()) {
@@ -404,14 +423,16 @@ fn status(presence: &Arc<Presence>, node: &Arc<PeerNode>, owner: &Arc<TempOwner>
         .map(|l| format!("{}(v{} to {} {}ms)", l.lease_id, l.version, l.holder, (l.until - now).as_millis()))
         .collect();
     format!(
-        "STATUS client={} epoch={} zone=({},{}) held=[{}] lent=[{}] offline_pending={} subscribed_at={subscribed_at:?} subscribers={subscribers:?}",
+        "STATUS client={} epoch={} zone=({},{}) held=[{}] lent=[{}] offline_pending={} subscribed_at={subscribed_at:?} subscribers={subscribers:?} endpoint_cache_hits={} endpoint_cache_misses={}",
         presence.client_id(),
         presence.epoch(),
         z.x,
         z.y,
         held.join(" "),
         lent.join(" "),
-        offline.log().pending().len()
+        offline.log().pending().len(),
+        presence.endpoint_cache_counts().0,
+        presence.endpoint_cache_counts().1
     )
 }
 
@@ -432,6 +453,155 @@ async fn incident(presence: &Arc<Presence>, node: &Arc<PeerNode>, diss: &Arc<Dis
     let msg = diss.originate(pb::ForwardKind::IncidentSummary, z, args.join(" ").into_bytes()).await;
     let to = if subscribers.is_empty() { "zone_fanout".to_string() } else { format!("{subscribers:?}") };
     format!("PUSHED message={} zone=({},{}) to={to}", msg.message_id, z.x, z.y)
+}
+
+// ---- the spec's workflow (#101) ----
+
+/// `<category> <severity>` as an incident to report; anything else is a free-text summary.
+fn reported(args: &[&str], zone: Zone) -> Option<Reported> {
+    let [category, severity] = args else { return None };
+    let category = match *category {
+        "medical" => Category::Medical,
+        "fire" => Category::Fire,
+        "rescue" => Category::Rescue,
+        "supply" => Category::Supply,
+        _ => return None,
+    };
+    let severity = severity.parse::<u8>().ok().filter(|s| (1..=10).contains(s))?;
+    Some(Reported { category, severity, zone })
+}
+
+struct Incidents {
+    cloud: ClientMiddleware,
+    /// incidents-<client>.csv: one row per responder (its own file, so the call log's counts
+    /// stay what they were).
+    log: String,
+    run_id: String,
+    /// incident_id -> the lease IDs it was given.
+    open: HashMap<u64, Vec<String>>,
+}
+
+impl Incidents {
+    async fn run(
+        &mut self,
+        presence: &Arc<Presence>,
+        node: &Arc<PeerNode>,
+        offline: &Arc<Offline>,
+        diss: &Arc<Dissemination>,
+        what: Reported,
+    ) -> String {
+        let report = run_incident(&self.cloud, presence, node.caller(), what, WorkflowSettings::default()).await;
+        if report.via == Via::Offline {
+            return "OFFLINE incident not reported".into();
+        }
+        let leases = self.open.entry(report.incident_id).or_default();
+        let mut parts = Vec::new();
+        for r in &report.responders {
+            let rec = r.recommended.map_or("-".to_string(), |(o, id)| format!("{o}/{id}"));
+            let got = match &r.acquired {
+                None => "cloud".to_string(),
+                Some(Acquired::Granted { candidate, lease, .. }) => {
+                    offline.held().on_grant(candidate.owner, lease);
+                    leases.push(lease.lease_id.clone());
+                    format!("{}/{}:lease={}", candidate.owner, lease.resource_id, lease.lease_id)
+                }
+                Some(_) => "none".to_string(),
+            };
+            let fallback = if r.used_fallback() { ":fallback" } else { "" };
+            parts.push(format!("{rec}->{got}{fallback}"));
+        }
+        self.write_log(presence.client_id(), what, &report);
+        let (via, why) = match &report.via {
+            Via::Cloud => ("cloud", String::new()),
+            Via::CloudUnreachable(why) => ("peers_only", format!(" cloud_error={why:?}")),
+            Via::QueuedTooLong => ("queued_too_long", String::new()),
+            Via::Offline => unreachable!("returned above"),
+        };
+        if report.via == Via::QueuedTooLong {
+            // Nobody needs it any more: do not leave it open in the cloud.
+            self.cloud.resolve(report.incident_id).await;
+            self.open.remove(&report.incident_id);
+        }
+        // Tell the zone (the P2P summary), as the free-text `incident` does.
+        let text = format!("incident {} {:?} severity {}", report.incident_id, what.category, what.severity);
+        let told = incident(presence, node, diss, &text.split_whitespace().collect::<Vec<_>>()).await;
+        format!(
+            "INCIDENT id={} via={via} plan_ms={:.1} queued_ms={} responders=[{}]{why} {told}",
+            report.incident_id,
+            report.plan_us as f64 / 1000.0,
+            report.queued_ms,
+            parts.join(" ")
+        )
+    }
+
+    async fn resolve(&mut self, presence: &Arc<Presence>, node: &Arc<PeerNode>, offline: &Arc<Offline>, args: &[&str]) -> String {
+        let id = match args.first() {
+            Some(a) => a.parse::<u64>().ok().filter(|id| self.open.contains_key(id)),
+            None if self.open.len() == 1 => self.open.keys().next().copied(),
+            None => None,
+        };
+        let Some(id) = id else { return "ERR no such open incident (name it if there are several)".into() };
+        if node.faults().is_disconnected() {
+            return format!("OFFLINE incident={id} still open");
+        }
+        let mut released = 0;
+        for lease in &self.open[&id] {
+            if offline.held().get(lease).is_some() {
+                release(presence, node, offline, &[lease.as_str()]).await;
+                released += 1;
+            }
+        }
+        let done = self.cloud.resolve(id).await;
+        if !done.ok {
+            return format!("ERR resolve incident={id} released={released}: {}", done.error.unwrap_or_default());
+        }
+        self.open.remove(&id);
+        format!("RESOLVED incident={id} released={released}")
+    }
+
+    fn write_log(&self, me: u32, what: Reported, report: &IncidentReport) {
+        use std::io::Write;
+        let new = !std::path::Path::new(&self.log).exists();
+        let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&self.log) else {
+            println!("EVENT WARN cannot write {}", self.log);
+            return;
+        };
+        if new {
+            let _ = writeln!(file, "run_id,client_id,incident_id,request_id,category,severity,via,plan_us,queued_ms,slot,recommended_owner,recommended_resource,outcome,granted_owner,granted_resource,fallback,plan_to_done_us,wall_ts_us");
+        }
+        let via = match report.via {
+            Via::Cloud => "cloud",
+            Via::CloudUnreachable(_) => "peers_only",
+            Via::QueuedTooLong => "queued_too_long",
+            Via::Offline => "offline",
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros());
+        let head = format!(
+            "{},{me},{},{},{:?},{},{via},{},{}",
+            self.run_id, report.incident_id, report.request_id, what.category, what.severity, report.plan_us, report.queued_ms
+        );
+        if report.responders.is_empty() {
+            let _ = writeln!(file, "{head},0,,,no_plan,,,false,0,{now}");
+        }
+        for (slot, r) in report.responders.iter().enumerate() {
+            let (rec_owner, rec_id) = r.recommended.map_or((String::new(), String::new()), |(o, id)| (o.to_string(), id.to_string()));
+            let outcome = match &r.acquired {
+                None => "cloud",
+                Some(Acquired::Granted { .. }) => "granted",
+                Some(Acquired::NoneAvailable { .. }) => "none_available",
+                Some(Acquired::Offline { .. }) => "offline",
+                Some(Acquired::NoDirectory(_)) => "no_directory",
+            };
+            let (got_owner, got_id) = r.granted().map_or((String::new(), String::new()), |(o, id)| (o.to_string(), id.to_string()));
+            let _ = writeln!(
+                file,
+                "{head},{},{rec_owner},{rec_id},{outcome},{got_owner},{got_id},{},{},{now}",
+                slot + 1,
+                r.used_fallback(),
+                r.took_us
+            );
+        }
+    }
 }
 
 // ---- zone subscriptions ----

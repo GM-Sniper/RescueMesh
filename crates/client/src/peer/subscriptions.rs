@@ -19,6 +19,9 @@ use super::caller::{CallResult, PeerCaller, new_message_id};
 #[tonic::async_trait]
 pub trait EndpointResolver: Send + Sync + 'static {
     async fn endpoint_of(&self, client_id: u32) -> Option<String>;
+
+    /// `client_id` did not answer at the endpoint given: a resolver that caches drops it.
+    fn forget(&self, _client_id: u32) {}
 }
 
 /// A fixed table of endpoints: for tests and for the simulator, which knows every client.
@@ -128,6 +131,7 @@ impl Subscriptions {
             if ok {
                 report.delivered.push(client);
             } else {
+                resolver.forget(client);
                 report.failed.push(client);
             }
         }

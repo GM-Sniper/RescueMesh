@@ -12,6 +12,7 @@
 pub mod peer; // P5, Phase 2: direct client-to-client calls, subscriptions, client fault injection
 pub mod presence; // P1, Phase 2: registering with the directory on all three nodes
 pub mod acquire; // P1, Phase 2: getting a resource from another client (candidate order)
+pub mod workflow; // P1, #101: incident -> cloud plan -> owner, peer to peer
 pub mod offline; // P3, Phase 2: what notes mean, held leases, offline log and reconnect check
 pub mod owner; // P2, Phase 2: owner-side lease manager and status
 pub mod leases; // P2, Phase 2: authoritative lease state and AssignmentUpdate records

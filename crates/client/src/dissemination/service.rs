@@ -236,7 +236,12 @@ impl Dissemination {
             }
             let (mut delivered, mut failed) = (Vec::new(), Vec::new());
             while let Some(Ok((client, ok))) = sends.join_next().await {
-                if ok { delivered.push(client) } else { failed.push(client) }
+                if ok {
+                    delivered.push(client)
+                } else {
+                    resolver.forget(client);
+                    failed.push(client)
+                }
             }
             if !node.faults().is_disconnected() {
                 node.zone_subscriptions().record(key, &delivered, &failed); // an offline sender blames nobody
@@ -275,6 +280,7 @@ impl Dissemination {
                 continue;
             }
             let (caller, resolver, msg) = (caller.clone(), resolver.clone(), message.clone());
+            let forget = resolver.clone();
             // Silence or refusal is fine: delivery is best effort, and the peer log records it.
             tokio::spawn(async move {
                 let endpoint = match known {
@@ -285,7 +291,11 @@ impl Dissemination {
                     },
                 };
                 if let Some(endpoint) = endpoint {
-                    caller.forward(&endpoint, target, msg).await;
+                    if !matches!(caller.forward(&endpoint, target, msg).await, CallResult::Replied(_))
+                        && let Some(r) = &forget
+                    {
+                        r.forget(target);
+                    }
                 }
             });
         }

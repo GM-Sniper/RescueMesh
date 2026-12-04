@@ -137,6 +137,8 @@ pub fn resource_from_pb(value: pb::Resource) -> Result<Resource, String> {
         available: value.available,
         location: zone_from_pb(location)?,
         lease_expiry: value.lease_expiry_ms,
+        owner: value.owner, // NOTE(P4 -> P1/P3): #97, 0 = cloud resource
+        lease_duration_ms: value.lease_duration_ms,
     })
 }
 
@@ -148,8 +150,8 @@ pub fn resource_to_pb(value: &Resource) -> pb::Resource {
         available: value.available,
         location: Some(zone_to_pb(value.location)),
         lease_expiry_ms: value.lease_expiry,
-        owner: 0,             // proto v4: the domain type has no owner yet (0 = no owner)
-        lease_duration_ms: 0, // proto v4: not in the domain type yet (0 = not set)
+        owner: value.owner,   // NOTE(P4 -> P1/P3): #97, 0 = no owner (a Phase 1 cloud resource)
+        lease_duration_ms: value.lease_duration_ms,
     }
 }
 
@@ -158,6 +160,7 @@ pub fn assignment_from_pb(value: pb::Assignment) -> Assignment {
         incident_id: value.incident_id,
         resource_id: value.resource_id,
         score: value.score,
+        owner: value.owner, // #98: who to contact; 0 = cloud resource
     }
 }
 
@@ -166,8 +169,9 @@ pub fn assignment_to_pb(value: &Assignment) -> pb::Assignment {
         incident_id: value.incident_id,
         resource_id: value.resource_id,
         score: value.score,
-        created_at_ms: 0, // proto v4: not in the domain type yet (0 = not set)
-        expires_at_ms: 0, // proto v4: not in the domain type yet (0 = not set)
+        created_at_ms: 0,   // proto v4: not in the domain type yet (0 = not set)
+        expires_at_ms: 0,   // proto v4: not in the domain type yet (0 = not set)
+        owner: value.owner, // #98: who to contact; 0 = cloud resource
     }
 }
 
@@ -316,11 +320,21 @@ mod tests {
         let original = Plan {
             incident_id: 12,
             priority: 0.85,
-            assignments: vec![Assignment {
-                incident_id: 12,
-                resource_id: 7,
-                score: 0.75,
-            }],
+            assignments: vec![
+                Assignment {
+                    incident_id: 12,
+                    resource_id: 7,
+                    score: 0.75,
+                    owner: 0,
+                },
+                // #98: a client's offer keeps its owner on the way through proto
+                Assignment {
+                    incident_id: 12,
+                    resource_id: 401,
+                    score: 0.5,
+                    owner: 4,
+                },
+            ],
         };
 
         let encoded = plan_to_pb(&original);

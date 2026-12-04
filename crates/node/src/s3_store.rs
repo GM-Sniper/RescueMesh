@@ -839,6 +839,7 @@ impl SharedState for S3Store {
                 incident_id: 0,
                 resource_id,
                 score: 0.0,
+                owner: 0,  // a claims/<id> object is always a cloud claim
             })
             .collect();
         Ok(Snapshot {
@@ -1358,6 +1359,7 @@ mod tests {
                 incident_id: 1,
                 resource_id: 1,
                 score: 0.5,
+                owner: 0,
             },
             expires_at_ms,
             confirmed,
@@ -1458,6 +1460,18 @@ mod tests {
         assert!(s.pending(10).await.unwrap().is_empty());
     }
 
+    /// `--resource-count 0`: an empty bucket gets no resources, and a request is still queued.
+    #[tokio::test]
+    async fn with_no_resources_nothing_is_seeded_and_a_request_is_queued() {
+        use crate::s3_race_tests::{incident, plan, store};
+        let fake = crate::fake_s3::FakeS3::start().await;
+        let s = store(&fake, "noresources", 10_000, 0).await;
+        let snap = s.snapshot().await.unwrap();
+        assert!(snap.resources.is_empty() && snap.assignments.is_empty());
+        assert_eq!(s.commit("r1", incident(1), plan(1, &[])).await, CommitOutcome::Pending);
+        assert_eq!(s.pending(10).await.unwrap().len(), 1);
+    }
+
     #[test]
     fn request_keys_stay_one_path_segment() {
         assert_eq!(request_key("3f2a-9c_x.1"), "requests/3f2a-9c_x.1");
@@ -1492,6 +1506,7 @@ mod tests {
                     incident_id,
                     resource_id,
                     score: 0.5,
+                    owner: 0,
                 })
                 .collect(),
         }
@@ -1506,6 +1521,8 @@ mod tests {
                 available: true,
                 location: Zone::new(0, 0),
                 lease_expiry: 0,
+                owner: 0, // NOTE(P4 -> P1/P3): #97 added Resource.owner (0 = cloud); #98 may replace it
+                lease_duration_ms: 0,
             })
             .collect()
     }
@@ -1758,6 +1775,7 @@ mod tests {
             incident_id: 9,
             resource_id: 1,
             score: 0.5,
+            owner: 0,
         };
         assert!(matches!(n[0].claim("dead-request", "dead-attempt", &a).await.unwrap(), Claimed::Mine(_)));
 
@@ -1795,6 +1813,7 @@ mod tests {
             incident_id: 1,
             resource_id: 1,
             score: 0.5,
+            owner: 0,
         };
         // Node 0 claimed for r1, then was muted before writing the record.
         assert!(matches!(n[0].claim("r1", "muted-attempt", &a).await.unwrap(), Claimed::Mine(_)));
