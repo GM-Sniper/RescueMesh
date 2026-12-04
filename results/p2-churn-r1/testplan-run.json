@@ -1,0 +1,27 @@
+{
+ "run_id": "p2-churn-r1",
+ "test": "p2-churn",
+ "rep": 1,
+ "seed": 1,
+ "what": "F1: every client goes offline about once a minute (2-20 s, 20% killed): notes, reconciliation",
+ "tier": 1,
+ "started": "2026-12-04T19:00:19+0200",
+ "control_pc_commit": "22b35fa",
+ "events": [],
+ "load_start_us": 1796403651028748,
+ "sim": {
+  "clients_total": 300,
+  "secs": 180,
+  "owner_share": 0.3,
+  "need_every_ms": 10000,
+  "offline_every_ms": 60000,
+  "kill_share": 0.2,
+  "extra": "",
+  "clients_per_pc": 100
+ },
+ "load_end_us": 1796403833754094,
+ "ok": true,
+ "note": "55 files collected",
+ "took_s": 222.3,
+ "ended": "2026-12-04T19:04:01+0200"
+}

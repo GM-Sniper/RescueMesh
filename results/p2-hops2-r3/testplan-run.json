@@ -1,0 +1,27 @@
+{
+ "run_id": "p2-hops2-r3",
+ "test": "p2-hops2",
+ "rep": 3,
+ "seed": 3,
+ "what": "E1: hop limit 2 (3 = p2-base)",
+ "tier": 2,
+ "started": "2026-12-04T18:53:17+0200",
+ "control_pc_commit": "22b35fa",
+ "events": [],
+ "load_start_us": 1796403229015435,
+ "sim": {
+  "clients_total": 300,
+  "secs": 180,
+  "owner_share": 0.3,
+  "need_every_ms": 10000,
+  "offline_every_ms": 0,
+  "kill_share": 0.2,
+  "extra": "--hop-limit 2",
+  "clients_per_pc": 100
+ },
+ "load_end_us": 1796403411724013,
+ "ok": true,
+ "note": "55 files collected",
+ "took_s": 221.8,
+ "ended": "2026-12-04T18:56:59+0200"
+}

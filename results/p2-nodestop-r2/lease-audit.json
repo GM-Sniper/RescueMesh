@@ -1,0 +1,32 @@
+{
+ "run": "p2-nodestop-r2",
+ "lease_files": 3,
+ "owners": 82,
+ "events": {
+  "GRANTED": 5295,
+  "REFUSED_BUSY": 119825,
+  "RELEASED": 5081
+ },
+ "grants_checked": 5295,
+ "double_holds": 0,
+ "double_hold_examples": [],
+ "resources_used": 127,
+ "resources_fully_lent": 127,
+ "stale_rows": 0,
+ "conflicts_by_type": {},
+ "conflict_leases": 0,
+ "stale_per_1000_owner_calls": 0.0,
+ "node_log_files": 3,
+ "updates_sent": 10376,
+ "updates_on_nodes": {
+  "3_of_3": 8715,
+  "2_of_3": 1655,
+  "1_of_3": 1,
+  "0_of_3": 5
+ },
+ "updates_quorum_pct": 99.942,
+ "updates_all3_pct": 83.992,
+ "leases": 5295,
+ "final_version_quorum_pct": 99.887,
+ "final_version_all3_pct": 82.323
+}

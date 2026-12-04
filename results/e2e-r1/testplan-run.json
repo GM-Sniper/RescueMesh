@@ -1,0 +1,15 @@
+{
+ "run_id": "e2e-r1",
+ "test": "e2e",
+ "rep": 1,
+ "seed": 1,
+ "what": "A1: the scripted end-to-end check (all 9 scenarios step by step, incl. the deliberate conflict with its version in the log), on client A against its own 3 local nodes",
+ "tier": 1,
+ "started": "2026-12-04T14:57:32+0200",
+ "control_pc_commit": "22b35fa",
+ "events": [],
+ "ok": true,
+ "note": "15 of 15",
+ "took_s": 85.0,
+ "ended": "2026-12-04T14:58:57+0200"
+}

@@ -1,0 +1,141 @@
+# p1-failrecover: B3: nodes 2 and 3 muted in turn under the ramp: detection, failover, recovery time
+# runs: p1-failrecover-r1, p1-failrecover-r2, p1-failrecover-r3
+
+## phase1
+== run p1-failrecover-r1 (/home/g3/Group3/RescueMesh/results/p1-failrecover-r1)
+loadgen version: 22b35fa; counting: met = got a resource, at once or from the queue (#57, main from 5da0e0e); retries: at most 3 attempts of 2000 ms, until 35000 ms (#62)
+files: 1 loadgen CSV(s), 3 election log(s), 3 fault log(s)
+  requests                                     18160
+  met %                                        0.03
+  latency mean ms (met)                        31.39
+  latency p50 ms                               30.58
+  latency p95 ms                               41.81
+  latency p99 ms                               41.81
+  throughput met/s                             0.08
+  stage 1 (1 clients) met/s                    0.33
+  stage 1 (1 clients) p95 ms                   41.81
+  stage 2 (2 clients) met/s                    0
+  stage 3 (4 clients) met/s                    0
+  stage 4 (8 clients) met/s                    0
+  elections                                    18160
+  elections per s                              302.56
+  election duration p50 ms                     0.40
+  election duration p95 ms                     0.61
+  bid calls per election                       5.31
+  split announcements                          3
+  win share node 1 %                           33.42
+  win share node 2 %                           42.90
+  win share node 3 %                           23.68
+  reliability % (no failure)                   100
+  reliability % (one node down)                100
+  reliability % (all)                          100
+  retried                                      0
+  lost                                         0
+  failures                                     2
+  detection mean s                             1.19
+  reroute mean s                               0.17
+  recovery mean s                              0.06
+
+== run p1-failrecover-r2 (/home/g3/Group3/RescueMesh/results/p1-failrecover-r2)
+loadgen version: 22b35fa; counting: met = got a resource, at once or from the queue (#57, main from 5da0e0e); retries: at most 3 attempts of 2000 ms, until 35000 ms (#62)
+files: 1 loadgen CSV(s), 3 election log(s), 3 fault log(s)
+  requests                                     17652
+  met %                                        0.03
+  latency mean ms (met)                        31.75
+  latency p50 ms                               30.15
+  latency p95 ms                               40.16
+  latency p99 ms                               40.16
+  throughput met/s                             0.08
+  stage 1 (1 clients) met/s                    0.33
+  stage 1 (1 clients) p95 ms                   40.16
+  stage 2 (2 clients) met/s                    0
+  stage 3 (4 clients) met/s                    0
+  stage 4 (8 clients) met/s                    0
+  elections                                    17655
+  elections per s                              294.09
+  election duration p50 ms                     0.40
+  election duration p95 ms                     0.62
+  bid calls per election                       5.34
+  split announcements                          3
+  win share node 1 %                           33.04
+  win share node 2 %                           41.84
+  win share node 3 %                           25.13
+  reliability % (no failure)                   100
+  reliability % (one node down)                100
+  reliability % (all)                          100
+  retried                                      3
+  lost                                         0
+  failures                                     2
+  detection mean s                             1.40
+  failover mean s                              2.12
+  reroute mean s                               0.17
+  recovery mean s                              0.03
+
+== run p1-failrecover-r3 (/home/g3/Group3/RescueMesh/results/p1-failrecover-r3)
+loadgen version: 22b35fa; counting: met = got a resource, at once or from the queue (#57, main from 5da0e0e); retries: at most 3 attempts of 2000 ms, until 35000 ms (#62)
+files: 1 loadgen CSV(s), 3 election log(s), 3 fault log(s)
+  requests                                     17525
+  met %                                        0.03
+  latency mean ms (met)                        34.16
+  latency p50 ms                               30.42
+  latency p95 ms                               50.69
+  latency p99 ms                               50.69
+  throughput met/s                             0.08
+  stage 1 (1 clients) met/s                    0.33
+  stage 1 (1 clients) p95 ms                   50.69
+  stage 2 (2 clients) met/s                    0
+  stage 3 (4 clients) met/s                    0
+  stage 4 (8 clients) met/s                    0
+  elections                                    17528
+  elections per s                              292.03
+  election duration p50 ms                     0.41
+  election duration p95 ms                     0.63
+  bid calls per election                       5.33
+  split announcements                          2
+  win share node 1 %                           33.87
+  win share node 2 %                           41.47
+  win share node 3 %                           24.66
+  reliability % (no failure)                   100
+  reliability % (one node down)                100
+  reliability % (all)                          100
+  retried                                      3
+  lost                                         0
+  failures                                     2
+  detection mean s                             1.25
+  failover mean s                              2.20
+  reroute mean s                               0.01
+  recovery mean s                              0.09
+
+== across 3 runs: mean ± standard deviation (only runs under the same conditions belong together)
+  requests                                     17779.00 ± 336.01  over 3 runs
+  met %                                        0.03 ± 0.00  over 3 runs
+  latency mean ms (met)                        32.44 ± 1.51  over 3 runs
+  latency p50 ms                               30.38 ± 0.22  over 3 runs
+  latency p95 ms                               44.22 ± 5.66  over 3 runs
+  latency p99 ms                               44.22 ± 5.66  over 3 runs
+  throughput met/s                             0.08 ± 0.00  over 3 runs
+  stage 1 (1 clients) met/s                    0.33 ± 0.00  over 3 runs
+  stage 1 (1 clients) p95 ms                   44.22 ± 5.66  over 3 runs
+  stage 2 (2 clients) met/s                    0.00 ± 0.00  over 3 runs
+  stage 3 (4 clients) met/s                    0.00 ± 0.00  over 3 runs
+  stage 4 (8 clients) met/s                    0.00 ± 0.00  over 3 runs
+  elections                                    17781.00 ± 334.31  over 3 runs
+  elections per s                              296.23 ± 5.58  over 3 runs
+  election duration p50 ms                     0.40 ± 0.00  over 3 runs
+  election duration p95 ms                     0.62 ± 0.01  over 3 runs
+  bid calls per election                       5.33 ± 0.02  over 3 runs
+  split announcements                          2.67 ± 0.58  over 3 runs
+  win share node 1 %                           33.44 ± 0.42  over 3 runs
+  win share node 2 %                           42.07 ± 0.75  over 3 runs
+  win share node 3 %                           24.49 ± 0.74  over 3 runs
+  reliability % (no failure)                   100.00 ± 0.00  over 3 runs
+  reliability % (one node down)                100.00 ± 0.00  over 3 runs
+  reliability % (all)                          100.00 ± 0.00  over 3 runs
+  retried                                      2.00 ± 1.73  over 3 runs
+  lost                                         0.00 ± 0.00  over 3 runs
+  failures                                     2.00 ± 0.00  over 3 runs
+  detection mean s                             1.28 ± 0.11  over 3 runs
+  reroute mean s                               0.12 ± 0.09  over 3 runs
+  recovery mean s                              0.06 ± 0.03  over 3 runs
+  failover mean s                              2.16 ± 0.05  over 2 runs  (1 run(s) without it)
+

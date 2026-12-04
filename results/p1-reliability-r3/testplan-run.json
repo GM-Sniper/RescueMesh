@@ -1,0 +1,34 @@
+{
+ "run_id": "p1-reliability-r3",
+ "test": "p1-reliability",
+ "rep": 3,
+ "seed": 3,
+ "what": "B4: reliability with two nodes muted in turn",
+ "tier": 3,
+ "started": "2026-12-04T15:29:46+0200",
+ "control_pc_commit": "22b35fa",
+ "events": [
+  {
+   "event": "mute",
+   "target": 2,
+   "secs": 10.0,
+   "wall_ts_us": 1796391021066946
+  },
+  {
+   "event": "mute",
+   "target": 3,
+   "secs": 8.0,
+   "wall_ts_us": 1796391041067129
+  }
+ ],
+ "load_start_us": 1796391009761475,
+ "load": {
+  "stages": "4",
+  "stage_secs": 50
+ },
+ "load_end_us": 1796391062480042,
+ "ok": true,
+ "note": "31 files collected",
+ "took_s": 80.6,
+ "ended": "2026-12-04T15:31:06+0200"
+}

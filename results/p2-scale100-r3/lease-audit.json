@@ -1,0 +1,32 @@
+{
+ "run": "p2-scale100-r3",
+ "lease_files": 3,
+ "owners": 29,
+ "events": {
+  "GRANTED": 1768,
+  "REFUSED_BUSY": 15247,
+  "RELEASED": 1696
+ },
+ "grants_checked": 1768,
+ "double_holds": 0,
+ "double_hold_examples": [],
+ "resources_used": 44,
+ "resources_fully_lent": 44,
+ "stale_rows": 0,
+ "conflicts_by_type": {},
+ "conflict_leases": 0,
+ "stale_per_1000_owner_calls": 0.0,
+ "node_log_files": 3,
+ "updates_sent": 3464,
+ "updates_on_nodes": {
+  "3_of_3": 3462,
+  "2_of_3": 0,
+  "1_of_3": 0,
+  "0_of_3": 2
+ },
+ "updates_quorum_pct": 99.942,
+ "updates_all3_pct": 99.942,
+ "leases": 1768,
+ "final_version_quorum_pct": 99.887,
+ "final_version_all3_pct": 99.887
+}

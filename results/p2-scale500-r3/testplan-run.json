@@ -1,0 +1,27 @@
+{
+ "run_id": "p2-scale500-r3",
+ "test": "p2-scale500",
+ "rep": 3,
+ "seed": 3,
+ "what": "D3: 500 clients",
+ "tier": 2,
+ "started": "2026-12-04T16:55:12+0200",
+ "control_pc_commit": "22b35fa",
+ "events": [],
+ "load_start_us": 1796396143066505,
+ "sim": {
+  "clients_total": 500,
+  "secs": 180,
+  "owner_share": 0.3,
+  "need_every_ms": 10000,
+  "offline_every_ms": 0,
+  "kill_share": 0.2,
+  "extra": "",
+  "clients_per_pc": 167
+ },
+ "load_end_us": 1796396329405969,
+ "ok": true,
+ "note": "55 files collected",
+ "took_s": 229.2,
+ "ended": "2026-12-04T16:59:01+0200"
+}

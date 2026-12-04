@@ -1,0 +1,27 @@
+{
+ "run_id": "p2-load2s-r3",
+ "test": "p2-load2s",
+ "rep": 3,
+ "seed": 3,
+ "what": "D4: a need every 2 s per client (5x load)",
+ "tier": 3,
+ "started": "2026-12-04T18:15:39+0200",
+ "control_pc_commit": "22b35fa",
+ "events": [],
+ "load_start_us": 1796400982877375,
+ "sim": {
+  "clients_total": 300,
+  "secs": 180,
+  "owner_share": 0.3,
+  "need_every_ms": 2000,
+  "offline_every_ms": 0,
+  "kill_share": 0.2,
+  "extra": "",
+  "clients_per_pc": 100
+ },
+ "load_end_us": 1796401165631832,
+ "ok": true,
+ "note": "55 files collected",
+ "took_s": 242.0,
+ "ended": "2026-12-04T18:19:41+0200"
+}

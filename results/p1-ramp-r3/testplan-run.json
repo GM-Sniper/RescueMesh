@@ -1,0 +1,21 @@
+{
+ "run_id": "p1-ramp-r3",
+ "test": "p1-ramp",
+ "rep": 3,
+ "seed": 3,
+ "what": "B1: load ramp 1-16 clients: latency, throughput, elections, which node wins as load grows",
+ "tier": 1,
+ "started": "2026-12-04T15:11:27+0200",
+ "control_pc_commit": "22b35fa",
+ "events": [],
+ "load_start_us": 1796389916745352,
+ "load": {
+  "stages": "1,2,4,8,16",
+  "stage_secs": 30
+ },
+ "load_end_us": 1796390069445480,
+ "ok": true,
+ "note": "31 files collected",
+ "took_s": 188.9,
+ "ended": "2026-12-04T15:14:36+0200"
+}

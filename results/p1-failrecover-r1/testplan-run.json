@@ -1,0 +1,34 @@
+{
+ "run_id": "p1-failrecover-r1",
+ "test": "p1-failrecover",
+ "rep": 1,
+ "seed": 1,
+ "what": "B3: nodes 2 and 3 muted in turn under the ramp: detection, failover, recovery time",
+ "tier": 1,
+ "started": "2026-12-04T15:14:36+0200",
+ "control_pc_commit": "22b35fa",
+ "events": [
+  {
+   "event": "mute",
+   "target": 2,
+   "secs": 8.4,
+   "wall_ts_us": 1796390123782375
+  },
+  {
+   "event": "mute",
+   "target": 3,
+   "secs": 8.0,
+   "wall_ts_us": 1796390153782612
+  }
+ ],
+ "load_start_us": 1796390105457905,
+ "load": {
+  "stages": "1,2,4,8",
+  "stage_secs": 15
+ },
+ "load_end_us": 1796390168166953,
+ "ok": true,
+ "note": "31 files collected",
+ "took_s": 96.2,
+ "ended": "2026-12-04T15:16:12+0200"
+}

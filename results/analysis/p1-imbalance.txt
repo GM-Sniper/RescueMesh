@@ -1,0 +1,118 @@
+# p1-imbalance: B2: node 2 slowed (10x planner work): its win share drops
+# runs: p1-imbalance-r1, p1-imbalance-r2, p1-imbalance-r3
+
+## phase1
+== run p1-imbalance-r1 (/home/g3/Group3/RescueMesh/results/p1-imbalance-r1)
+loadgen version: 22b35fa; counting: met = got a resource, at once or from the queue (#57, main from 5da0e0e); retries: at most 3 attempts of 2000 ms, until 35000 ms (#62)
+files: 1 loadgen CSV(s), 3 election log(s), 3 fault log(s)
+  requests                                     71552
+  met %                                        0.01
+  latency mean ms (met)                        39.08
+  latency p50 ms                               41.45
+  latency p95 ms                               45.97
+  latency p99 ms                               45.97
+  throughput met/s                             0.04
+  stage 1 (2 clients) met/s                    0.17
+  stage 1 (2 clients) p95 ms                   45.97
+  stage 2 (4 clients) met/s                    0
+  stage 3 (8 clients) met/s                    0
+  stage 4 (16 clients) met/s                   0
+  elections                                    71552
+  elections per s                              596.05
+  election duration p50 ms                     0.37
+  election duration p95 ms                     0.56
+  bid calls per election                       6
+  split announcements                          0
+  win share node 1 %                           30.45
+  win share node 2 %                           23.77
+  win share node 3 %                           45.78
+  reliability % (no failure)                   100
+  reliability % (all)                          100
+  retried                                      0
+  lost                                         0
+
+== run p1-imbalance-r2 (/home/g3/Group3/RescueMesh/results/p1-imbalance-r2)
+loadgen version: 22b35fa; counting: met = got a resource, at once or from the queue (#57, main from 5da0e0e); retries: at most 3 attempts of 2000 ms, until 35000 ms (#62)
+files: 1 loadgen CSV(s), 3 election log(s), 3 fault log(s)
+  requests                                     71425
+  met %                                        0.01
+  latency mean ms (met)                        42.45
+  latency p50 ms                               36.37
+  latency p95 ms                               78.93
+  latency p99 ms                               78.93
+  throughput met/s                             0.04
+  stage 1 (2 clients) met/s                    0.17
+  stage 1 (2 clients) p95 ms                   78.93
+  stage 2 (4 clients) met/s                    0
+  stage 3 (8 clients) met/s                    0
+  stage 4 (16 clients) met/s                   0
+  elections                                    71425
+  elections per s                              595.06
+  election duration p50 ms                     0.37
+  election duration p95 ms                     0.55
+  bid calls per election                       6
+  split announcements                          0
+  win share node 1 %                           30.56
+  win share node 2 %                           23.60
+  win share node 3 %                           45.84
+  reliability % (no failure)                   100
+  reliability % (all)                          100
+  retried                                      0
+  lost                                         0
+
+== run p1-imbalance-r3 (/home/g3/Group3/RescueMesh/results/p1-imbalance-r3)
+loadgen version: 22b35fa; counting: met = got a resource, at once or from the queue (#57, main from 5da0e0e); retries: at most 3 attempts of 2000 ms, until 35000 ms (#62)
+files: 1 loadgen CSV(s), 3 election log(s), 3 fault log(s)
+  requests                                     71479
+  met %                                        0.01
+  latency mean ms (met)                        40.58
+  latency p50 ms                               41.06
+  latency p95 ms                               50.09
+  latency p99 ms                               50.09
+  throughput met/s                             0.04
+  stage 1 (2 clients) met/s                    0.17
+  stage 1 (2 clients) p95 ms                   50.09
+  stage 2 (4 clients) met/s                    0
+  stage 3 (8 clients) met/s                    0
+  stage 4 (16 clients) met/s                   0
+  elections                                    71479
+  elections per s                              595.45
+  election duration p50 ms                     0.37
+  election duration p95 ms                     0.55
+  bid calls per election                       6
+  split announcements                          0
+  win share node 1 %                           30.69
+  win share node 2 %                           23.41
+  win share node 3 %                           45.89
+  reliability % (no failure)                   100
+  reliability % (all)                          100
+  retried                                      0
+  lost                                         0
+
+== across 3 runs: mean ± standard deviation (only runs under the same conditions belong together)
+  requests                                     71485.33 ± 63.74  over 3 runs
+  met %                                        0.01 ± 0.00  over 3 runs
+  latency mean ms (met)                        40.70 ± 1.69  over 3 runs
+  latency p50 ms                               39.63 ± 2.83  over 3 runs
+  latency p95 ms                               58.33 ± 17.96  over 3 runs
+  latency p99 ms                               58.33 ± 17.96  over 3 runs
+  throughput met/s                             0.04 ± 0.00  over 3 runs
+  stage 1 (2 clients) met/s                    0.17 ± 0.00  over 3 runs
+  stage 1 (2 clients) p95 ms                   58.33 ± 17.96  over 3 runs
+  stage 2 (4 clients) met/s                    0.00 ± 0.00  over 3 runs
+  stage 3 (8 clients) met/s                    0.00 ± 0.00  over 3 runs
+  stage 4 (16 clients) met/s                   0.00 ± 0.00  over 3 runs
+  elections                                    71485.33 ± 63.74  over 3 runs
+  elections per s                              595.52 ± 0.50  over 3 runs
+  election duration p50 ms                     0.37 ± 0.00  over 3 runs
+  election duration p95 ms                     0.56 ± 0.00  over 3 runs
+  bid calls per election                       6.00 ± 0.00  over 3 runs
+  split announcements                          0.00 ± 0.00  over 3 runs
+  win share node 1 %                           30.57 ± 0.12  over 3 runs
+  win share node 2 %                           23.60 ± 0.18  over 3 runs
+  win share node 3 %                           45.84 ± 0.06  over 3 runs
+  reliability % (no failure)                   100.00 ± 0.00  over 3 runs
+  reliability % (all)                          100.00 ± 0.00  over 3 runs
+  retried                                      0.00 ± 0.00  over 3 runs
+  lost                                         0.00 ± 0.00  over 3 runs
+

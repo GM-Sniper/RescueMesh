@@ -1,0 +1,8 @@
+# e2e: A1: the scripted end-to-end check (all 9 scenarios step by step, incl. the deliberate conflict with its version in the log), on client A against its own 3 local nodes
+# runs: e2e-r1, e2e-r2, e2e-r3
+
+## e2e
+/home/g3/Group3/RescueMesh/results/e2e-r1 | 15 of 15 steps passed. Summary: /home/cse1/Group3/RescueMesh/results/e2e-20261204-145733/summary.md
+/home/g3/Group3/RescueMesh/results/e2e-r2 | 15 of 15 steps passed. Summary: /home/cse1/Group3/RescueMesh/results/e2e-20261204-145858/summary.md
+/home/g3/Group3/RescueMesh/results/e2e-r3 | 15 of 15 steps passed. Summary: /home/cse1/Group3/RescueMesh/results/e2e-20261204-145948/summary.md
+

@@ -1,0 +1,21 @@
+{
+ "run_id": "p1-ramp-plenty-r3",
+ "test": "p1-ramp-plenty",
+ "rep": 3,
+ "seed": 3,
+ "what": "B6 (N9): the ramp with 1000 resources, so conflicts are rare: is the ceiling the storage or the conflicts?",
+ "tier": 3,
+ "started": "2026-12-04T16:00:33+0200",
+ "control_pc_commit": "22b35fa",
+ "events": [],
+ "load_start_us": 1796392860866781,
+ "load": {
+  "stages": "1,2,4,8,16",
+  "stage_secs": 30
+ },
+ "load_end_us": 1796393013561311,
+ "ok": true,
+ "note": "31 files collected",
+ "took_s": 184.1,
+ "ended": "2026-12-04T16:03:38+0200"
+}

@@ -1,0 +1,32 @@
+{
+ "run": "p2-soak-r1",
+ "lease_files": 3,
+ "owners": 104,
+ "events": {
+  "GRANTED": 51705,
+  "REFUSED_BUSY": 806379,
+  "RELEASED": 51536
+ },
+ "grants_checked": 51705,
+ "double_holds": 0,
+ "double_hold_examples": [],
+ "resources_used": 146,
+ "resources_fully_lent": 146,
+ "stale_rows": 0,
+ "conflicts_by_type": {},
+ "conflict_leases": 0,
+ "stale_per_1000_owner_calls": 0.0,
+ "node_log_files": 3,
+ "updates_sent": 103241,
+ "updates_on_nodes": {
+  "3_of_3": 103233,
+  "2_of_3": 0,
+  "1_of_3": 0,
+  "0_of_3": 8
+ },
+ "updates_quorum_pct": 99.992,
+ "updates_all3_pct": 99.992,
+ "leases": 51705,
+ "final_version_quorum_pct": 99.985,
+ "final_version_all3_pct": 99.985
+}

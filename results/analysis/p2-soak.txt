@@ -1,0 +1,65 @@
+# p2-soak: D5: 25 minutes at 300 clients: stability, memory
+# runs: p2-soak-r1
+
+## phase2
+== run p2-soak-r1 (/home/g3/Group3/RescueMesh/results/p2-soak-r1)
+loadgen version: 22b35fa
+files read: 18
+discovery query latency (client Query): n 510504, mean 1.76 ms, p50 1.29, p95 4.49, p99 6.75, max 44.45
+peer delivery latency (answered calls, by call):
+  Forward          n 1209996, mean 1.61 ms, p50 1.00, p95 4.49, p99 6.75, max 46.29
+  Release          n 51536, mean 0.68 ms, p50 0.63, p95 1.20, p99 1.42, max 22.53
+  RequestResource  n 858084, mean 0.48 ms, p50 0.46, p95 0.94, p99 1.17, max 54.99
+  Subscribe        n 51705, mean 0.49 ms, p50 0.46, p95 0.93, p99 1.08, max 50.51
+  SubscribeZones   n 2350, mean 6.45 ms, p50 3.91, p95 24.09, p99 27.29, max 31.12
+  UnsubscribeZones n 1548, mean 1.67 ms, p50 1.52, p95 3.41, p99 4.07, max 5.04
+silent peer calls: 0.02% (526 of 2176021)
+duplicate rate (Forward): 73.86% (893664 of 1209996) answered from the transport's cache; dissemination duplicates 0.00% (0 of 316332)
+forwarding overhead: 34610 messages; 34.96 copies per message, 3.83 copies per client reached
+dissemination convergence (originate to last new receive; cross-machine clocks): n 34610, mean 5.26 ms, p50 5.36, p95 8.56, p99 11.29, max 43.70
+needs (simulator): 34610: granted 27390, none_available 7220
+time to a resource (granted needs): n 27390, mean 3038.34 ms, p50 3093.29, p95 7135.38, p99 7326.46, max 13495.31
+conflicts: 0 leases
+offline reconciliation delay: n/a (no rows); IN_RECONCILIATION verdicts 0
+node 1 use (1504 s): cpu 8.4% (peak 43.7), mem 71.2 MB (peak 104.2), rx 16377.4 kbit/s (peak 75458.8), tx 16883.6 kbit/s (peak 62398.7), queue 0.94 (peak 19)
+node 2 use (1504 s): cpu 10.5% (peak 55.8), mem 73.5 MB (peak 110.0), rx 18676.8 kbit/s (peak 87126.8), tx 20258.7 kbit/s (peak 95255.3), queue 0.91 (peak 8)
+node 3 use (1504 s): cpu 9.0% (peak 64.1), mem 74.3 MB (peak 110.7), rx 19295.9 kbit/s (peak 77680.7), tx 21537.5 kbit/s (peak 93289.4), queue 0.82 (peak 7)
+
+
+
+## lease audit
+== p2-soak-r1
+   owners 104, events {'GRANTED': 51705, 'REFUSED_BUSY': 806379, 'RELEASED': 51536}
+   no double hold: 51705 grants checked, 0 double holds (PASS)
+   conflicts: 0 STALE rows on 0 leases, by type {}; 0.000 per 1000 owner calls
+   lease reports: 103241 sent; on nodes {'3_of_3': 103233, '2_of_3': 0, '1_of_3': 0, '0_of_3': 8}; quorum (2+ of 3) 99.99%, all 3 99.99%
+   each lease's last version: quorum 99.98%, all 3 99.98% (51705 leases)
+
+
+## directory (first run)
+nodes: 1, 2, 3; call rows 1802107, sync rows 156, digest rows 925
+
+1. Call handling time on the nodes (discovery latency = query)
+  query: n=1355608 p50 0.91 ms, p95 5.56 ms, p99 8.61 ms, max 25.86 ms
+    query on node 1: n=451866 p50 0.88 ms, p95 5.44 ms, p99 8.88 ms, max 25.86 ms
+    query on node 2: n=451867 p50 1.00 ms, p95 5.87 ms, p99 8.87 ms, max 18.29 ms
+    query on node 3: n=451875 p50 0.88 ms, p95 5.34 ms, p99 8.07 ms, max 19.05 ms
+  assignment_update: n=309699 p50 0.00 ms, p95 16.02 ms, p99 35.79 ms, max 121.04 ms
+  deregister: n=900 p50 0.00 ms, p95 0.01 ms, p99 0.03 ms, max 0.07 ms
+  heartbeat: n=135000 p50 0.00 ms, p95 0.07 ms, p99 1.06 ms, max 6.27 ms
+  register: n=900 p50 0.01 ms, p95 0.65 ms, p99 1.41 ms, max 2.21 ms
+
+2. Register propagation (first node's row to the last node's, same client_id and epoch)
+  registrations: 300; reached all 3 nodes: 300; fewer nodes: 0
+  spread first -> last node: n=300 p50 6.97 ms, p95 13.59 ms, p99 23.11 ms, max 27.62 ms
+
+3. Presence-table convergence (digest samples)
+  samples: 925; all 3 nodes equal and ready at 916 (99.0%)
+  Register -> all digests equal: n=300 p50 1432.64 ms, p95 1528.99 ms, p99 1529.88 ms, max 1529.97 ms  (resolution: the 5 s sample period)
+
+4. Anti-entropy rounds
+  node 1: rounds 52 (ok 52, start 1), moved entries in 0, pulled 0, pushed 0, duration p50 0.69 ms, max 20.62 ms
+  node 2: rounds 52 (ok 51, start 1), moved entries in 0, pulled 0, pushed 0, duration p50 0.53 ms, max 66.98 ms
+    start round: no_peer
+  node 3: rounds 52 (ok 52, start 1), moved entries in 0, pulled 0, pushed 0, duration p50 0.66 ms, max 21.57 ms
+

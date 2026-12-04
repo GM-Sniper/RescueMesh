@@ -1,0 +1,40 @@
+{
+ "run": "p2-conflict-r2",
+ "lease_files": 3,
+ "owners": 22,
+ "events": {
+  "GRANTED": 1147,
+  "REFUSED_BUSY": 46654,
+  "RELEASED": 651,
+  "EXPIRED": 436,
+  "STALE": 257,
+  "RENEWED": 36
+ },
+ "grants_checked": 1147,
+ "double_holds": 0,
+ "double_hold_examples": [],
+ "resources_used": 35,
+ "resources_fully_lent": 35,
+ "stale_rows": 257,
+ "conflicts_by_type": {
+  "stale_renew": 172,
+  "ended_release": 39,
+  "stale_release": 44,
+  "ended_renew": 2
+ },
+ "conflict_leases": 248,
+ "stale_per_1000_owner_calls": 5.272,
+ "node_log_files": 3,
+ "updates_sent": 2270,
+ "updates_on_nodes": {
+  "3_of_3": 2270,
+  "2_of_3": 0,
+  "1_of_3": 0,
+  "0_of_3": 0
+ },
+ "updates_quorum_pct": 100.0,
+ "updates_all3_pct": 100.0,
+ "leases": 1147,
+ "final_version_quorum_pct": 100.0,
+ "final_version_all3_pct": 100.0
+}

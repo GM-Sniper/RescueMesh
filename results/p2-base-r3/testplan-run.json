@@ -1,0 +1,27 @@
+{
+ "run_id": "p2-base-r3",
+ "test": "p2-base",
+ "rep": 3,
+ "seed": 3,
+ "what": "D1: baseline, 300 clients: every Phase 2 metric",
+ "tier": 1,
+ "started": "2026-12-04T16:11:11+0200",
+ "control_pc_commit": "22b35fa",
+ "events": [],
+ "load_start_us": 1796393499834607,
+ "sim": {
+  "clients_total": 300,
+  "secs": 180,
+  "owner_share": 0.3,
+  "need_every_ms": 10000,
+  "offline_every_ms": 0,
+  "kill_share": 0.2,
+  "extra": "",
+  "clients_per_pc": 100
+ },
+ "load_end_us": 1796393683600117,
+ "ok": true,
+ "note": "55 files collected",
+ "took_s": 219.9,
+ "ended": "2026-12-04T16:14:51+0200"
+}

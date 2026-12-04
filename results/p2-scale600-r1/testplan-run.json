@@ -1,0 +1,27 @@
+{
+ "run_id": "p2-scale600-r1",
+ "test": "p2-scale600",
+ "rep": 1,
+ "seed": 1,
+ "what": "D3: 600 clients (where does it bend?)",
+ "tier": 2,
+ "started": "2026-12-04T17:44:40+0200",
+ "control_pc_commit": "22b35fa",
+ "events": [],
+ "load_start_us": 1796399103249964,
+ "sim": {
+  "clients_total": 600,
+  "secs": 180,
+  "owner_share": 0.3,
+  "need_every_ms": 10000,
+  "offline_every_ms": 0,
+  "kill_share": 0.2,
+  "extra": "",
+  "clients_per_pc": 200
+ },
+ "load_end_us": 1796399289097981,
+ "ok": true,
+ "note": "55 files collected",
+ "took_s": 223.3,
+ "ended": "2026-12-04T17:48:23+0200"
+}

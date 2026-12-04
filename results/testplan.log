@@ -1,0 +1,1786 @@
+[13:57:54] build, commit and clock on all 6 PCs: ok
+[13:57:54]   Client A  commit 22b35fa
+[13:57:54]   Client B  commit 22b35fa
+[13:57:54]   Client C  commit 22b35fa
+[13:57:54]   Node 1    commit 22b35fa (uncommitted changes)
+[13:57:54]   Node 2    commit 22b35fa (uncommitted changes)
+[13:57:54]   Node 3    commit 22b35fa (uncommitted changes)
+[13:57:54] same commit on all 6: yes (22b35fa); this PC: 22b35fa
+[13:58:08] plan: e2e, p1-ramp, p1-failrecover, p1-imbalance, p1-reliability, p1-weights-queue, p1-weights-cpu, p1-weights-service, p1-ramp-plenty, p2-base, p2-scale100, p2-scale200, p2-scale400, p2-scale500, p2-scale600, p2-load5s, p2-load2s, p2-soak, p2-hops2, p2-hops4, p2-fanout2, p2-fanout4, p2-churn, p2-nodestop, p2-nodemute, p2-storage, p2-clientfreeze, p2-autofaults, p2-conflict, default runs each
+[13:58:08] build, commit and clock on all 6 PCs: ok
+[13:58:08]   Client A  commit 22b35fa
+[13:58:08]   Client B  commit 22b35fa
+[13:58:08]   Client C  commit 22b35fa
+[13:58:08]   Node 1    commit 22b35fa (uncommitted changes)
+[13:58:08]   Node 2    commit 22b35fa (uncommitted changes)
+[13:58:08]   Node 3    commit 22b35fa (uncommitted changes)
+[13:58:08] same commit on all 6: yes (22b35fa); this PC: 22b35fa
+[13:58:08] ===== e2e-r1 (A1: the scripted end-to-end check (all 9 scenarios step by step, incl. the deliberate conflict with its version in the log), on client A against its own 3 local nodes)
+[13:58:10]     A | Phase 2 E2E run, results in /home/cse1/Group3/RescueMesh/results/e2e-20261204-135810
+[13:58:10]     A | building node, peer, inject and dirtool ...
+[13:58:10]     A | Traceback (most recent call last):
+[13:58:10]     A |   File "/home/cse1/Group3/RescueMesh/scripts/e2e/phase2_e2e.py", line 453, in <module>
+[13:58:10]     A |     main()
+[13:58:10]     A |   File "/home/cse1/Group3/RescueMesh/scripts/e2e/phase2_e2e.py", line 399, in main
+[13:58:10]     A |     if subprocess.run(cmd, cwd=REPO).returncode != 0:
+[13:58:10]     A |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[13:58:10]     A |   File "/usr/lib/python3.12/subprocess.py", line 548, in run
+[13:58:10]     A |     with Popen(*popenargs, **kwargs) as process:
+[13:58:10]     A |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[13:58:10]     A |   File "/usr/lib/python3.12/subprocess.py", line 1026, in __init__
+[13:58:10]     A |     self._execute_child(args, executable, preexec_fn, close_fds,
+[13:58:10]     A |   File "/usr/lib/python3.12/subprocess.py", line 1955, in _execute_child
+[13:58:10]     A |     raise child_exception_type(errno_num, err_msg, err_filename)
+[13:58:10]     A | FileNotFoundError: [Errno 2] No such file or directory: 'cargo'
+[13:58:10] collect client A: 1 files
+[13:58:10] e2e-r1: FAILED (FAILED (rc 1), 2 s)
+[13:58:10] ===== e2e-r2 (A1: the scripted end-to-end check (all 9 scenarios step by step, incl. the deliberate conflict with its version in the log), on client A against its own 3 local nodes)
+[13:58:12]     A | Phase 2 E2E run, results in /home/cse1/Group3/RescueMesh/results/e2e-20261204-135812
+[13:58:12]     A | building node, peer, inject and dirtool ...
+[13:58:12]     A | Traceback (most recent call last):
+[13:58:12]     A |   File "/home/cse1/Group3/RescueMesh/scripts/e2e/phase2_e2e.py", line 453, in <module>
+[13:58:12]     A |     main()
+[13:58:12]     A |   File "/home/cse1/Group3/RescueMesh/scripts/e2e/phase2_e2e.py", line 399, in main
+[13:58:12]     A |     if subprocess.run(cmd, cwd=REPO).returncode != 0:
+[13:58:12]     A |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[13:58:12]     A |   File "/usr/lib/python3.12/subprocess.py", line 548, in run
+[13:58:12]     A |     with Popen(*popenargs, **kwargs) as process:
+[13:58:12]     A |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[13:58:12]     A |   File "/usr/lib/python3.12/subprocess.py", line 1026, in __init__
+[13:58:12]     A |     self._execute_child(args, executable, preexec_fn, close_fds,
+[13:58:12]     A |   File "/usr/lib/python3.12/subprocess.py", line 1955, in _execute_child
+[13:58:12]     A |     raise child_exception_type(errno_num, err_msg, err_filename)
+[13:58:12]     A | FileNotFoundError: [Errno 2] No such file or directory: 'cargo'
+[13:58:12] collect client A: 1 files
+[13:58:12] e2e-r2: FAILED (FAILED (rc 1), 2 s)
+[13:58:12] ===== e2e-r3 (A1: the scripted end-to-end check (all 9 scenarios step by step, incl. the deliberate conflict with its version in the log), on client A against its own 3 local nodes)
+[13:58:14]     A | Phase 2 E2E run, results in /home/cse1/Group3/RescueMesh/results/e2e-20261204-135814
+[13:58:14]     A | building node, peer, inject and dirtool ...
+[13:58:14]     A | Traceback (most recent call last):
+[13:58:14]     A |   File "/home/cse1/Group3/RescueMesh/scripts/e2e/phase2_e2e.py", line 453, in <module>
+[13:58:14]     A |     main()
+[13:58:14]     A |   File "/home/cse1/Group3/RescueMesh/scripts/e2e/phase2_e2e.py", line 399, in main
+[13:58:14]     A |     if subprocess.run(cmd, cwd=REPO).returncode != 0:
+[13:58:14]     A |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[13:58:14]     A |   File "/usr/lib/python3.12/subprocess.py", line 548, in run
+[13:58:14]     A |     with Popen(*popenargs, **kwargs) as process:
+[13:58:14]     A |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[13:58:14]     A |   File "/usr/lib/python3.12/subprocess.py", line 1026, in __init__
+[13:58:14]     A |     self._execute_child(args, executable, preexec_fn, close_fds,
+[13:58:14]     A |   File "/usr/lib/python3.12/subprocess.py", line 1955, in _execute_child
+[13:58:14]     A |     raise child_exception_type(errno_num, err_msg, err_filename)
+[13:58:14]     A | FileNotFoundError: [Errno 2] No such file or directory: 'cargo'
+[13:58:14] collect client A: 1 files
+[13:58:14] e2e-r3: FAILED (FAILED (rc 1), 2 s)
+[13:58:14] ===== p1-ramp-r1 (B1: load ramp 1-16 clients: latency, throughput, elections, which node wins as load grows)
+[13:58:35] 3 nodes started (run p1-ramp-r1; node 1 default, node 2 default, node 3 default)
+[13:58:44] loadgen on client A: stages 1,2,4,8,16 x 30 s: ok
+[13:59:14] p1-ramp-r1: load running, 119 s left
+[13:59:44] p1-ramp-r1: load running, 89 s left
+[14:00:14] p1-ramp-r1: load running, 59 s left
+[14:00:44] p1-ramp-r1: load running, 29 s left
+[14:01:15] wait for the load to finish: ok
+[14:01:15]     Client A | loadgen finished
+[14:01:18] collect client A: 4 files
+[14:01:20] collect node 1: 9 files
+[14:01:21] collect node 2: 9 files
+[14:01:23] collect node 3: 9 files
+[14:01:23] p1-ramp-r1: DONE (31 files collected, 188 s)
+[14:01:23] ===== p1-ramp-r2 (B1: load ramp 1-16 clients: latency, throughput, elections, which node wins as load grows)
+[14:01:50] 3 nodes started (run p1-ramp-r2; node 1 default, node 2 default, node 3 default)
+[14:01:58] loadgen on client A: stages 1,2,4,8,16 x 30 s: ok
+[14:02:28] p1-ramp-r2: load running, 119 s left
+[14:02:58] p1-ramp-r2: load running, 89 s left
+[14:03:28] p1-ramp-r2: load running, 59 s left
+[14:03:58] p1-ramp-r2: load running, 29 s left
+[14:04:30] wait for the load to finish: ok
+[14:04:30]     Client A | loadgen finished
+[14:04:33] collect client A: 4 files
+[14:04:34] collect node 1: 9 files
+[14:04:35] collect node 2: 9 files
+[14:04:36] collect node 3: 9 files
+[14:04:36] p1-ramp-r2: DONE (31 files collected, 194 s)
+[14:04:36] ===== p1-ramp-r3 (B1: load ramp 1-16 clients: latency, throughput, elections, which node wins as load grows)
+[14:05:02] 3 nodes started (run p1-ramp-r3; node 1 default, node 2 default, node 3 default)
+[14:05:11] loadgen on client A: stages 1,2,4,8,16 x 30 s: ok
+[14:05:41] p1-ramp-r3: load running, 119 s left
+[14:06:11] p1-ramp-r3: load running, 89 s left
+[14:06:41] p1-ramp-r3: load running, 59 s left
+[14:07:11] p1-ramp-r3: load running, 29 s left
+[14:07:42] wait for the load to finish: ok
+[14:07:42]     Client A | loadgen finished
+[14:07:45] collect client A: 4 files
+[14:07:47] collect node 1: 9 files
+[14:07:48] collect node 2: 9 files
+[14:07:49] collect node 3: 9 files
+[14:07:49] p1-ramp-r3: DONE (31 files collected, 193 s)
+[14:07:49] ===== p1-failrecover-r1 (B3: nodes 2 and 3 muted in turn under the ramp: detection, failover, recovery time)
+[14:08:15] 3 nodes started (run p1-failrecover-r1; node 1 default, node 2 default, node 3 default)
+[14:08:23] loadgen on client A: stages 1,2,4,8 x 15 s: ok
+[14:08:40] mute node 2 for 8.4 s: ok
+[14:08:53] p1-failrecover-r1: load running, 29 s left
+[14:09:10] mute node 3 for 8.0 s: ok
+[14:09:25] wait for the load to finish: ok
+[14:09:25]     Client A | loadgen finished
+[14:09:27] collect client A: 4 files
+[14:09:28] collect node 1: 9 files
+[14:09:29] collect node 2: 9 files
+[14:09:29] collect node 3: 9 files
+[14:09:29] p1-failrecover-r1: DONE (31 files collected, 100 s)
+[14:09:29] ===== p1-failrecover-r2 (B3: nodes 2 and 3 muted in turn under the ramp: detection, failover, recovery time)
+[14:10:27] 3 nodes started (run p1-failrecover-r2; node 1 default, node 2 default, node 3 default)
+[14:10:36] loadgen on client A: stages 1,2,4,8 x 15 s: ok
+[14:10:53] mute node 2 for 8.4 s: ok
+[14:11:06] p1-failrecover-r2: load running, 29 s left
+[14:11:23] mute node 3 for 8.0 s: ok
+[14:11:37] wait for the load to finish: ok
+[14:11:37]     Client A | loadgen finished
+[14:11:40] collect client A: 4 files
+[14:11:40] collect node 1: 9 files
+[14:11:41] collect node 2: 9 files
+[14:11:41] collect node 3: 9 files
+[14:11:41] p1-failrecover-r2: DONE (31 files collected, 132 s)
+[14:11:41] ===== p1-failrecover-r3 (B3: nodes 2 and 3 muted in turn under the ramp: detection, failover, recovery time)
+[14:12:52] 3 nodes started (run p1-failrecover-r3; node 1 default, node 2 default, node 3 default)
+[14:13:00] loadgen on client A: stages 1,2,4,8 x 15 s: ok
+[14:13:18] mute node 2 for 8.4 s: ok
+[14:13:30] p1-failrecover-r3: load running, 29 s left
+[14:13:47] mute node 3 for 8.0 s: ok
+[14:14:02] wait for the load to finish: ok
+[14:14:02]     Client A | loadgen finished
+[14:14:04] collect client A: 4 files
+[14:14:05] collect node 1: 9 files
+[14:14:05] collect node 2: 9 files
+[14:14:06] collect node 3: 9 files
+[14:14:06] p1-failrecover-r3: DONE (31 files collected, 144 s)
+[14:14:06] ===== p1-imbalance-r1 (B2: node 2 slowed (10x planner work): its win share drops)
+[14:15:08] bucket delete attempt 1: rc 124 ERROR: timed out after 60 s
+[14:15:26] 3 nodes started (run p1-imbalance-r1; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[14:15:35] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[14:16:05] p1-imbalance-r1: load running, 89 s left
+[14:16:35] p1-imbalance-r1: load running, 59 s left
+[14:17:05] p1-imbalance-r1: load running, 29 s left
+[14:17:36] wait for the load to finish: ok
+[14:17:36]     Client A | loadgen finished
+[14:17:39] collect client A: 4 files
+[14:17:40] collect node 1: 9 files
+[14:17:41] collect node 2: 9 files
+[14:17:42] collect node 3: 9 files
+[14:17:42] p1-imbalance-r1: DONE (31 files collected, 217 s)
+[14:17:42] ===== p1-imbalance-r2 (B2: node 2 slowed (10x planner work): its win share drops)
+[14:18:08] 3 nodes started (run p1-imbalance-r2; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[14:18:16] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[14:18:46] p1-imbalance-r2: load running, 89 s left
+[14:19:16] p1-imbalance-r2: load running, 59 s left
+[14:19:46] p1-imbalance-r2: load running, 29 s left
+[14:20:18] wait for the load to finish: ok
+[14:20:18]     Client A | loadgen finished
+[14:20:21] collect client A: 4 files
+[14:20:22] collect node 1: 9 files
+[14:20:23] collect node 2: 9 files
+[14:20:24] collect node 3: 9 files
+[14:20:24] p1-imbalance-r2: DONE (31 files collected, 162 s)
+[14:20:24] ===== p1-imbalance-r3 (B2: node 2 slowed (10x planner work): its win share drops)
+[14:20:47] 3 nodes started (run p1-imbalance-r3; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[14:20:56] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[14:21:26] p1-imbalance-r3: load running, 89 s left
+[14:21:56] p1-imbalance-r3: load running, 59 s left
+[14:22:26] p1-imbalance-r3: load running, 29 s left
+[14:22:57] wait for the load to finish: ok
+[14:22:57]     Client A | loadgen finished
+[14:23:00] collect client A: 4 files
+[14:23:01] collect node 1: 9 files
+[14:23:02] collect node 2: 9 files
+[14:23:03] collect node 3: 9 files
+[14:23:03] p1-imbalance-r3: DONE (31 files collected, 159 s)
+[14:23:03] ===== p1-reliability-r1 (B4: reliability with two nodes muted in turn)
+[14:23:27] 3 nodes started (run p1-reliability-r1; node 1 default, node 2 default, node 3 default)
+[14:23:36] loadgen on client A: stages 4 x 50 s: ok
+[14:23:46] mute node 2 for 10.0 s: ok
+[14:24:06] p1-reliability-r1: load running, 19 s left
+[14:24:06] mute node 3 for 8.0 s: ok
+[14:24:27] wait for the load to finish: ok
+[14:24:27]     Client A | loadgen finished
+[14:24:30] collect client A: 4 files
+[14:24:31] collect node 1: 9 files
+[14:24:31] collect node 2: 9 files
+[14:24:31] collect node 3: 9 files
+[14:24:31] p1-reliability-r1: DONE (31 files collected, 88 s)
+[14:24:31] ===== p1-reliability-r2 (B4: reliability with two nodes muted in turn)
+[14:25:03] 3 nodes started (run p1-reliability-r2; node 1 default, node 2 default, node 3 default)
+[14:25:11] loadgen on client A: stages 4 x 50 s: ok
+[14:25:21] mute node 2 for 10.0 s: ok
+[14:25:41] p1-reliability-r2: load running, 19 s left
+[14:25:42] mute node 3 for 8.0 s: ok
+[14:26:03] wait for the load to finish: ok
+[14:26:03]     Client A | loadgen finished
+[14:26:05] collect client A: 4 files
+[14:26:06] collect node 1: 9 files
+[14:26:06] collect node 2: 9 files
+[14:26:07] collect node 3: 9 files
+[14:26:07] p1-reliability-r2: DONE (31 files collected, 95 s)
+[14:26:07] ===== p1-reliability-r3 (B4: reliability with two nodes muted in turn)
+[14:26:39] 3 nodes started (run p1-reliability-r3; node 1 default, node 2 default, node 3 default)
+[14:26:48] loadgen on client A: stages 4 x 50 s: ok
+[14:26:58] mute node 2 for 10.0 s: ok
+[14:27:18] p1-reliability-r3: load running, 19 s left
+[14:27:18] mute node 3 for 8.0 s: ok
+[14:27:39] wait for the load to finish: ok
+[14:27:39]     Client A | loadgen finished
+[14:27:42] collect client A: 4 files
+[14:27:42] collect node 1: 9 files
+[14:27:43] collect node 2: 9 files
+[14:27:43] collect node 3: 9 files
+[14:27:43] p1-reliability-r3: DONE (31 files collected, 96 s)
+[14:27:43] ===== p1-weights-queue-r1 (B5 (N7): B2 with the load score = queue length only)
+[14:28:18] 3 nodes started (run p1-weights-queue-r1; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[14:28:26] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[14:28:56] p1-weights-queue-r1: load running, 89 s left
+[14:29:26] p1-weights-queue-r1: load running, 59 s left
+[14:29:56] p1-weights-queue-r1: load running, 29 s left
+[14:30:28] wait for the load to finish: ok
+[14:30:28]     Client A | loadgen finished
+[14:30:31] collect client A: 4 files
+[14:30:32] collect node 1: 9 files
+[14:30:33] collect node 2: 9 files
+[14:30:34] collect node 3: 9 files
+[14:30:34] p1-weights-queue-r1: DONE (31 files collected, 170 s)
+[14:30:34] ===== p1-weights-queue-r2 (B5 (N7): B2 with the load score = queue length only)
+[14:30:57] 3 nodes started (run p1-weights-queue-r2; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[14:31:06] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[14:31:36] p1-weights-queue-r2: load running, 89 s left
+[14:32:06] p1-weights-queue-r2: load running, 59 s left
+[14:32:36] p1-weights-queue-r2: load running, 29 s left
+[14:33:07] wait for the load to finish: ok
+[14:33:07]     Client A | loadgen finished
+[14:33:10] collect client A: 4 files
+[14:33:11] collect node 1: 9 files
+[14:33:12] collect node 2: 9 files
+[14:33:13] collect node 3: 9 files
+[14:33:13] p1-weights-queue-r2: DONE (31 files collected, 159 s)
+[14:33:13] ===== p1-weights-queue-r3 (B5 (N7): B2 with the load score = queue length only)
+[14:33:36] 3 nodes started (run p1-weights-queue-r3; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[14:33:45] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[14:34:15] p1-weights-queue-r3: load running, 89 s left
+[14:34:45] p1-weights-queue-r3: load running, 59 s left
+[14:35:15] p1-weights-queue-r3: load running, 29 s left
+[14:35:46] wait for the load to finish: ok
+[14:35:46]     Client A | loadgen finished
+[14:35:49] collect client A: 4 files
+[14:35:51] collect node 1: 9 files
+[14:35:51] collect node 2: 9 files
+[14:35:52] collect node 3: 9 files
+[14:35:52] p1-weights-queue-r3: DONE (31 files collected, 159 s)
+[14:35:52] ===== p1-weights-cpu-r1 (B5 (N7): B2 with the load score = CPU only)
+[14:36:16] 3 nodes started (run p1-weights-cpu-r1; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[14:36:24] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[14:36:54] p1-weights-cpu-r1: load running, 89 s left
+[14:37:24] p1-weights-cpu-r1: load running, 59 s left
+[14:37:54] p1-weights-cpu-r1: load running, 29 s left
+[14:38:26] wait for the load to finish: ok
+[14:38:26]     Client A | loadgen finished
+[14:38:29] collect client A: 4 files
+[14:38:29] collect node 1: 9 files
+[14:38:30] collect node 2: 9 files
+[14:38:31] collect node 3: 9 files
+[14:38:31] p1-weights-cpu-r1: DONE (31 files collected, 159 s)
+[14:38:31] ===== p1-weights-cpu-r2 (B5 (N7): B2 with the load score = CPU only)
+[14:38:56] 3 nodes started (run p1-weights-cpu-r2; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[14:39:04] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[14:39:34] p1-weights-cpu-r2: load running, 89 s left
+[14:40:04] p1-weights-cpu-r2: load running, 59 s left
+[14:40:34] p1-weights-cpu-r2: load running, 29 s left
+[14:41:06] wait for the load to finish: ok
+[14:41:06]     Client A | loadgen finished
+[14:41:09] collect client A: 4 files
+[14:41:10] collect node 1: 9 files
+[14:41:11] collect node 2: 9 files
+[14:41:11] collect node 3: 9 files
+[14:41:11] p1-weights-cpu-r2: DONE (31 files collected, 160 s)
+[14:41:11] ===== p1-weights-cpu-r3 (B5 (N7): B2 with the load score = CPU only)
+[14:41:35] 3 nodes started (run p1-weights-cpu-r3; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[14:41:44] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[14:42:14] p1-weights-cpu-r3: load running, 89 s left
+[14:42:44] p1-weights-cpu-r3: load running, 59 s left
+[14:43:14] p1-weights-cpu-r3: load running, 29 s left
+[14:43:50] wait for the load to finish: ok
+[14:43:50]     Client A | loadgen finished
+[14:43:53] collect client A: 4 files
+[14:43:54] collect node 1: 9 files
+[14:43:55] collect node 2: 9 files
+[14:43:56] collect node 3: 9 files
+[14:43:56] p1-weights-cpu-r3: DONE (31 files collected, 164 s)
+[14:43:56] ===== p1-weights-service-r1 (B5 (N7): B2 with the load score = service time only)
+[14:44:18] 3 nodes started (run p1-weights-service-r1; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[14:44:27] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[14:44:57] p1-weights-service-r1: load running, 89 s left
+[14:45:27] p1-weights-service-r1: load running, 59 s left
+[14:45:57] p1-weights-service-r1: load running, 29 s left
+[14:46:28] wait for the load to finish: ok
+[14:46:28]     Client A | loadgen finished
+[14:46:31] collect client A: 4 files
+[14:46:32] collect node 1: 9 files
+[14:46:33] collect node 2: 9 files
+[14:46:34] collect node 3: 9 files
+[14:46:34] p1-weights-service-r1: DONE (31 files collected, 158 s)
+[14:46:34] ===== p1-weights-service-r2 (B5 (N7): B2 with the load score = service time only)
+[14:46:58] 3 nodes started (run p1-weights-service-r2; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[14:47:07] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[14:47:37] p1-weights-service-r2: load running, 89 s left
+[14:48:07] p1-weights-service-r2: load running, 59 s left
+[14:48:37] p1-weights-service-r2: load running, 29 s left
+[14:49:08] wait for the load to finish: ok
+[14:49:08]     Client A | loadgen finished
+[14:49:11] collect client A: 4 files
+[14:49:12] collect node 1: 9 files
+[14:49:13] collect node 2: 9 files
+[14:49:14] collect node 3: 9 files
+[14:49:14] p1-weights-service-r2: DONE (31 files collected, 160 s)
+[14:49:14] ===== p1-weights-service-r3 (B5 (N7): B2 with the load score = service time only)
+[14:49:38] 3 nodes started (run p1-weights-service-r3; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[14:49:47] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[14:50:17] p1-weights-service-r3: load running, 89 s left
+[14:50:47] p1-weights-service-r3: load running, 59 s left
+[14:51:17] p1-weights-service-r3: load running, 29 s left
+[14:51:48] wait for the load to finish: ok
+[14:51:48]     Client A | loadgen finished
+[14:51:51] collect client A: 4 files
+[14:51:52] collect node 1: 9 files
+[14:51:53] collect node 2: 9 files
+[14:51:54] collect node 3: 9 files
+[14:51:54] p1-weights-service-r3: DONE (31 files collected, 160 s)
+[14:51:54] ===== p1-ramp-plenty-r1 (B6 (N9): the ramp with 1000 resources, so conflicts are rare: is the ceiling the storage or the conflicts?)
+[14:52:17] 3 nodes started (run p1-ramp-plenty-r1; node 1 --resource-count 1000, node 2 --resource-count 1000, node 3 --resource-count 1000)
+[14:52:25] loadgen on client A: stages 1,2,4,8,16 x 30 s: ok
+[14:52:55] p1-ramp-plenty-r1: load running, 119 s left
+[14:53:25] p1-ramp-plenty-r1: load running, 89 s left
+[14:53:55] p1-ramp-plenty-r1: load running, 59 s left
+[14:54:25] p1-ramp-plenty-r1: load running, 29 s left
+[14:54:57] wait for the load to finish: ok
+[14:54:57]     Client A | loadgen finished
+[14:55:00] collect client A: 4 files
+[14:55:00] collect node 1: 9 files
+[14:55:01] collect node 2: 9 files
+[14:55:01] collect node 3: 9 files
+[14:55:01] p1-ramp-plenty-r1: DONE (31 files collected, 187 s)
+[14:55:01] ===== p1-ramp-plenty-r2 (B6 (N9): the ramp with 1000 resources, so conflicts are rare: is the ceiling the storage or the conflicts?)
+[14:55:21] 3 nodes started (run p1-ramp-plenty-r2; node 1 --resource-count 1000, node 2 --resource-count 1000, node 3 --resource-count 1000)
+[14:55:30] loadgen on client A: stages 1,2,4,8,16 x 30 s: ok
+[14:56:00] p1-ramp-plenty-r2: load running, 119 s left
+[14:56:30] p1-ramp-plenty-r2: load running, 89 s left
+[14:56:57] stop the 3 nodes: ok
+===== RESTART Fri Dec  4 02:57:31 PM EET 2026 after fixes: cargo PATH for e2e, --resolve-after-ms 1000 for Phase 1, named peers stopped
+[14:57:31] plan: e2e, p1-ramp, p1-failrecover, p1-imbalance, p1-reliability, p1-weights-queue, p1-weights-cpu, p1-weights-service, p1-ramp-plenty, p2-base, p2-scale100, p2-scale200, p2-scale400, p2-scale500, p2-scale600, p2-load5s, p2-load2s, p2-soak, p2-hops2, p2-hops4, p2-fanout2, p2-fanout4, p2-churn, p2-nodestop, p2-nodemute, p2-storage, p2-clientfreeze, p2-autofaults, p2-conflict, default runs each
+[14:57:32] build, commit and clock on all 6 PCs: ok
+[14:57:32]   Client A  commit 22b35fa
+[14:57:32]   Client B  commit 22b35fa
+[14:57:32]   Client C  commit 22b35fa
+[14:57:32]   Node 1    commit 22b35fa (uncommitted changes)
+[14:57:32]   Node 2    commit 22b35fa (uncommitted changes)
+[14:57:32]   Node 3    commit 22b35fa (uncommitted changes)
+[14:57:32] same commit on all 6: yes (22b35fa); this PC: 22b35fa
+[14:57:32] ===== e2e-r1 (A1: the scripted end-to-end check (all 9 scenarios step by step, incl. the deliberate conflict with its version in the log), on client A against its own 3 local nodes)
+[14:58:56]     A | 3 nodes and 4 clients up; running the steps
+[14:58:56]     A |   PASS   1. register: all 4 clients listed on nodes 1, 2, 3
+[14:58:56]     A |   PASS   2. discover: FOUND node3 n=2 10001@(2,2)e1796389089680 10002@(3,2)e1796389089732
+[14:58:56]     A |   PASS   3. zone update: PUSHED message=63f79a8f-ef95-4e16-aac3-682cd95be4a1 zone=(2,2) to=[10003] | fire station got it: True | shelter (other zone) got it: False
+[14:58:56]     A |   PASS   4. request -> lease: GRANTED lease=d828a755-a5f6-4365-a6f2-3ce9896a6e15 v1 owner=10001 resource=101 ms=20000 subscribed=true tried=[10001:granted] | USED lease=d828a755-a5f6-4365-a6f2-3ce9896a6e15
+[14:58:56]     A |   PASS   5. renew, release: RENEWED lease=d828a755-a5f6-4365-a6f2-3ce9896a6e15 v2 ms=39922 | RELEASED lease=d828a755-a5f6-4365-a6f2-3ce9896a6e15 | owner saw it returned: True
+[14:58:56]     A |   PASS   6. owner down -> next owner: GRANTED lease=7009d763-9c5d-4eb8-a83e-b241ac2beb8c v1 owner=10002 resource=201 ms=20000 subscribed=true tried=[10001:silent,10002:granted] | 10001 suspect on every node: True
+[14:58:56]     A |   PASS   7. offline note, suspect cleared: note handled before the reconnect finished: True | suspect cleared on every node: True
+[14:58:56]     A |   PASS   8. conflict -> IN_RECONCILIATION: EVENT CHECK lease=4a4beb27-4d15-4933-b3da-4a2266759736 action=Used IN_RECONCILIATION (taken_back: the owner left a note to take the lease back)
+[14:58:56]     A |   PASS   9. after a reconnect: renew, release: renew=RENEWED lease=06eaedd4-bc7e-4c6f-870e-6066772dfc31 v3 ms=38851 | release=RELEASED lease=06eaedd4-bc7e-4c6f-870e-6066772dfc31 | owner got it back: True | offline release reached the owner: True | owner STATUS client=10001 epoch=1796389093415 zone=(2,2) held=[] lent=[] offline_pending=0 subscribed_at=[10003] subscribers=[10003] endpoint_cache_hits=1 endpoint_cache_misses=1
+[14:58:56]     A |   PASS  10. zone move: MOVED zone=(4,4) epoch=1796389096233 subscribed_at=[] | new epoch on every node: True
+[14:58:56]     A |   PASS  11. node muted: inject rc=0 | move answered in 0.1 s | node 1 caught up: True
+[14:58:56]     A |   PASS  12. clean exit (Deregister): DEREGISTERED | removed from every node: True
+[14:58:56]     A |   PASS  13. crash -> lease expiry: dropped from every node after 30 s
+[14:58:56]     A |   PASS  14. incident -> plan names the owner -> owner lends: INCIDENT id=179638913465610003 via=cloud plan_ms=7.9 queued_ms=0 responders=[10001/101->10001/101:lease=2afc2514-89ba-484f-b50a-64048863d225] PUSHED message=588a5192-1b8f-4437-84c9-5f3dbf8cf5f0 zone=(2,2) to=[10001]
+[14:58:56]     A |   PASS  15. owner refuses -> fallback; resolve returns the lease: INCIDENT id=179638913470710003 via=cloud plan_ms=6.4 queued_ms=0 responders=[10001/101->none] PUSHED message=27e9338a-e7e0-4aec-a0c8-5eb7ce3574f8 zone=(2,2) to=[10001] | owner said busy: True | RESOLVED incident=179638913465610003 released=1 | owner got it back: True
+[14:58:56]     A | 
+[14:58:56]     A | 15 of 15 steps passed. Summary: /home/cse1/Group3/RescueMesh/results/e2e-20261204-145733/summary.md
+[14:58:57] collect client A: 27 files
+[14:58:57] e2e-r1: DONE (15 of 15, 85 s)
+[14:58:57] ===== e2e-r2 (A1: the scripted end-to-end check (all 9 scenarios step by step, incl. the deliberate conflict with its version in the log), on client A against its own 3 local nodes)
+[14:59:46]     A | 3 nodes and 4 clients up; running the steps
+[14:59:46]     A |   PASS   1. register: all 4 clients listed on nodes 1, 2, 3
+[14:59:46]     A |   PASS   2. discover: FOUND node2 n=2 10001@(2,2)e1796389139461 10002@(3,2)e1796389139511
+[14:59:46]     A |   PASS   3. zone update: PUSHED message=76ed2746-0f0e-4005-92b3-6a4598df98d2 zone=(2,2) to=[10003] | fire station got it: True | shelter (other zone) got it: False
+[14:59:46]     A |   PASS   4. request -> lease: GRANTED lease=3a914eb5-e4f0-4aa4-96f9-7b958df516f7 v1 owner=10001 resource=101 ms=20000 subscribed=true tried=[10001:granted] | USED lease=3a914eb5-e4f0-4aa4-96f9-7b958df516f7
+[14:59:46]     A |   PASS   5. renew, release: RENEWED lease=3a914eb5-e4f0-4aa4-96f9-7b958df516f7 v2 ms=39903 | RELEASED lease=3a914eb5-e4f0-4aa4-96f9-7b958df516f7 | owner saw it returned: True
+[14:59:46]     A |   PASS   6. owner down -> next owner: GRANTED lease=f7580579-44c5-4186-bc5b-4c115772f916 v1 owner=10002 resource=201 ms=20000 subscribed=true tried=[10001:silent,10002:granted] | 10001 suspect on every node: True
+[14:59:46]     A |   PASS   7. offline note, suspect cleared: note handled before the reconnect finished: True | suspect cleared on every node: True
+[14:59:46]     A |   PASS   8. conflict -> IN_RECONCILIATION: EVENT CHECK lease=0100d002-d59d-4780-8b79-55230c79589c action=Used IN_RECONCILIATION (taken_back: the owner left a note to take the lease back)
+[14:59:46]     A |   PASS   9. after a reconnect: renew, release: renew=RENEWED lease=cf91fd2a-334a-4428-9ad8-bff0bf311c23 v3 ms=38851 | release=RELEASED lease=cf91fd2a-334a-4428-9ad8-bff0bf311c23 | owner got it back: True | offline release reached the owner: True | owner STATUS client=10001 epoch=1796389143148 zone=(2,2) held=[] lent=[] offline_pending=0 subscribed_at=[10003] subscribers=[10003] endpoint_cache_hits=1 endpoint_cache_misses=1
+[14:59:46]     A |   PASS  10. zone move: MOVED zone=(4,4) epoch=1796389145969 subscribed_at=[] | new epoch on every node: True
+[14:59:46]     A |   PASS  11. node muted: inject rc=0 | move answered in 0.1 s | node 1 caught up: True
+[14:59:46]     A |   PASS  12. clean exit (Deregister): DEREGISTERED | removed from every node: True
+[14:59:46]     A |   PASS  13. crash -> lease expiry: dropped from every node after 30 s
+[14:59:46]     A |   PASS  14. incident -> plan names the owner -> owner lends: INCIDENT id=179638918432310003 via=cloud plan_ms=7.5 queued_ms=0 responders=[10001/101->10001/101:lease=3c127eb7-d80e-41b1-8f3b-7e8a18e7ad21] PUSHED message=eedd5cfa-f5d9-4c25-8662-4e663f9e077c zone=(2,2) to=[10001]
+[14:59:46]     A |   PASS  15. owner refuses -> fallback; resolve returns the lease: INCIDENT id=179638918437410003 via=cloud plan_ms=4.9 queued_ms=0 responders=[10001/101->none] PUSHED message=e22ee978-4e05-4b34-a080-8298008d3a4e zone=(2,2) to=[10001] | owner said busy: True | RESOLVED incident=179638918432310003 released=1 | owner got it back: True
+[14:59:46]     A | 
+[14:59:46]     A | 15 of 15 steps passed. Summary: /home/cse1/Group3/RescueMesh/results/e2e-20261204-145858/summary.md
+[14:59:46] collect client A: 27 files
+[14:59:46] e2e-r2: DONE (15 of 15, 50 s)
+[14:59:46] ===== e2e-r3 (A1: the scripted end-to-end check (all 9 scenarios step by step, incl. the deliberate conflict with its version in the log), on client A against its own 3 local nodes)
+[15:00:36]     A | 3 nodes and 4 clients up; running the steps
+[15:00:36]     A |   PASS   1. register: all 4 clients listed on nodes 1, 2, 3
+[15:00:36]     A |   PASS   2. discover: FOUND node3 n=2 10001@(2,2)e1796389189174 10002@(3,2)e1796389189224
+[15:00:36]     A |   PASS   3. zone update: PUSHED message=2528aa7f-9f3e-4700-933f-f3bb28e80454 zone=(2,2) to=[10003] | fire station got it: True | shelter (other zone) got it: False
+[15:00:36]     A |   PASS   4. request -> lease: GRANTED lease=b9822f45-c203-4410-a653-494432982cdc v1 owner=10001 resource=101 ms=20000 subscribed=true tried=[10001:granted] | USED lease=b9822f45-c203-4410-a653-494432982cdc
+[15:00:36]     A |   PASS   5. renew, release: RENEWED lease=b9822f45-c203-4410-a653-494432982cdc v2 ms=39902 | RELEASED lease=b9822f45-c203-4410-a653-494432982cdc | owner saw it returned: True
+[15:00:36]     A |   PASS   6. owner down -> next owner: GRANTED lease=2e798b19-814c-4c7a-bb32-542aa7e47f49 v1 owner=10002 resource=201 ms=20000 subscribed=true tried=[10001:silent,10002:granted] | 10001 suspect on every node: True
+[15:00:36]     A |   PASS   7. offline note, suspect cleared: note handled before the reconnect finished: True | suspect cleared on every node: True
+[15:00:36]     A |   PASS   8. conflict -> IN_RECONCILIATION: EVENT CHECK lease=e45beaeb-e97f-4f65-8f97-6d61b9844edb action=Used IN_RECONCILIATION (taken_back: the owner left a note to take the lease back)
+[15:00:36]     A |   PASS   9. after a reconnect: renew, release: renew=RENEWED lease=0634d928-ca70-4e75-b57c-d746646ac3d7 v3 ms=38852 | release=RELEASED lease=0634d928-ca70-4e75-b57c-d746646ac3d7 | owner got it back: True | offline release reached the owner: True | owner STATUS client=10001 epoch=1796389192862 zone=(2,2) held=[] lent=[] offline_pending=0 subscribed_at=[10003] subscribers=[10003] endpoint_cache_hits=1 endpoint_cache_misses=1
+[15:00:36]     A |   PASS  10. zone move: MOVED zone=(4,4) epoch=1796389195683 subscribed_at=[] | new epoch on every node: True
+[15:00:36]     A |   PASS  11. node muted: inject rc=0 | move answered in 0.1 s | node 1 caught up: True
+[15:00:36]     A |   PASS  12. clean exit (Deregister): DEREGISTERED | removed from every node: True
+[15:00:36]     A |   PASS  13. crash -> lease expiry: dropped from every node after 30 s
+[15:00:36]     A |   PASS  14. incident -> plan names the owner -> owner lends: INCIDENT id=179638923409710003 via=cloud plan_ms=7.2 queued_ms=0 responders=[10001/101->10001/101:lease=6d19036b-729c-4e78-9155-1f94737fc233] PUSHED message=81b663b2-3a73-4864-81fe-e76d137d8a06 zone=(2,2) to=[10001]
+[15:00:36]     A |   PASS  15. owner refuses -> fallback; resolve returns the lease: INCIDENT id=179638923414810003 via=cloud plan_ms=5.5 queued_ms=0 responders=[10001/101->none] PUSHED message=8e5a7591-e29d-4c5e-b5a1-b8f0605e2fd3 zone=(2,2) to=[10001] | owner said busy: True | RESOLVED incident=179638923409710003 released=1 | owner got it back: True
+[15:00:36]     A | 
+[15:00:36]     A | 15 of 15 steps passed. Summary: /home/cse1/Group3/RescueMesh/results/e2e-20261204-145948/summary.md
+[15:00:36] collect client A: 27 files
+[15:00:36] e2e-r3: DONE (15 of 15, 50 s)
+[15:00:36] ===== p1-ramp-r1 (B1: load ramp 1-16 clients: latency, throughput, elections, which node wins as load grows)
+[15:00:51] 3 nodes started (run p1-ramp-r1; node 1 default, node 2 default, node 3 default)
+[15:01:00] loadgen on client A: stages 1,2,4,8,16 x 30 s: ok
+[15:01:30] p1-ramp-r1: load running, 119 s left
+[15:02:00] p1-ramp-r1: load running, 89 s left
+[15:02:30] p1-ramp-r1: load running, 59 s left
+[15:03:00] p1-ramp-r1: load running, 29 s left
+[15:04:11] wait for the load to finish: ok
+[15:04:11]     Client A | loadgen finished
+[15:04:14] collect client A: 4 files
+[15:04:15] collect node 1: 9 files
+[15:04:17] collect node 2: 9 files
+[15:04:18] collect node 3: 9 files
+[15:04:18] p1-ramp-r1: DONE (31 files collected, 222 s)
+[15:04:18] ===== p1-ramp-r2 (B1: load ramp 1-16 clients: latency, throughput, elections, which node wins as load grows)
+[15:04:36] 3 nodes started (run p1-ramp-r2; node 1 default, node 2 default, node 3 default)
+[15:04:45] loadgen on client A: stages 1,2,4,8,16 x 30 s: ok
+[15:05:09] stop the 3 nodes: ok
+===== RESTART Fri Dec  4 03:05:15 PM EET 2026 : resolve change reverted (Phase 1 = documented workload, no resolve, 10 resources)
+[15:05:15] plan: e2e, p1-ramp, p1-failrecover, p1-imbalance, p1-reliability, p1-weights-queue, p1-weights-cpu, p1-weights-service, p1-ramp-plenty, p2-base, p2-scale100, p2-scale200, p2-scale400, p2-scale500, p2-scale600, p2-load5s, p2-load2s, p2-soak, p2-hops2, p2-hops4, p2-fanout2, p2-fanout4, p2-churn, p2-nodestop, p2-nodemute, p2-storage, p2-clientfreeze, p2-autofaults, p2-conflict, default runs each
+[15:05:16] build, commit and clock on all 6 PCs: ok
+[15:05:16]   Client A  commit 22b35fa
+[15:05:16]   Client B  commit 22b35fa
+[15:05:16]   Client C  commit 22b35fa
+[15:05:16]   Node 1    commit 22b35fa (uncommitted changes)
+[15:05:16]   Node 2    commit 22b35fa (uncommitted changes)
+[15:05:16]   Node 3    commit 22b35fa (uncommitted changes)
+[15:05:16] same commit on all 6: yes (22b35fa); this PC: 22b35fa
+[15:05:16] e2e-r1: already done (results/e2e-r1/DONE), skipped
+[15:05:16] e2e-r2: already done (results/e2e-r2/DONE), skipped
+[15:05:16] e2e-r3: already done (results/e2e-r3/DONE), skipped
+[15:05:16] ===== p1-ramp-r1 (B1: load ramp 1-16 clients: latency, throughput, elections, which node wins as load grows)
+[15:05:31] 3 nodes started (run p1-ramp-r1; node 1 default, node 2 default, node 3 default)
+[15:05:39] loadgen on client A: stages 1,2,4,8,16 x 30 s: ok
+[15:06:09] p1-ramp-r1: load running, 119 s left
+[15:06:39] p1-ramp-r1: load running, 89 s left
+[15:07:09] p1-ramp-r1: load running, 59 s left
+[15:07:39] p1-ramp-r1: load running, 29 s left
+[15:08:11] wait for the load to finish: ok
+[15:08:11]     Client A | loadgen finished
+[15:08:14] collect client A: 4 files
+[15:08:15] collect node 1: 9 files
+[15:08:17] collect node 2: 9 files
+[15:08:18] collect node 3: 9 files
+[15:08:18] p1-ramp-r1: DONE (31 files collected, 182 s)
+[15:08:18] ===== p1-ramp-r2 (B1: load ramp 1-16 clients: latency, throughput, elections, which node wins as load grows)
+[15:08:39] 3 nodes started (run p1-ramp-r2; node 1 default, node 2 default, node 3 default)
+[15:08:48] loadgen on client A: stages 1,2,4,8,16 x 30 s: ok
+[15:09:18] p1-ramp-r2: load running, 119 s left
+[15:09:48] p1-ramp-r2: load running, 89 s left
+[15:10:18] p1-ramp-r2: load running, 59 s left
+[15:10:48] p1-ramp-r2: load running, 29 s left
+[15:11:20] wait for the load to finish: ok
+[15:11:20]     Client A | loadgen finished
+[15:11:23] collect client A: 4 files
+[15:11:25] collect node 1: 9 files
+[15:11:26] collect node 2: 9 files
+[15:11:27] collect node 3: 9 files
+[15:11:27] p1-ramp-r2: DONE (31 files collected, 189 s)
+[15:11:27] ===== p1-ramp-r3 (B1: load ramp 1-16 clients: latency, throughput, elections, which node wins as load grows)
+[15:11:49] 3 nodes started (run p1-ramp-r3; node 1 default, node 2 default, node 3 default)
+[15:11:58] loadgen on client A: stages 1,2,4,8,16 x 30 s: ok
+[15:12:28] p1-ramp-r3: load running, 119 s left
+[15:12:58] p1-ramp-r3: load running, 89 s left
+[15:13:28] p1-ramp-r3: load running, 59 s left
+[15:13:58] p1-ramp-r3: load running, 29 s left
+[15:14:29] wait for the load to finish: ok
+[15:14:29]     Client A | loadgen finished
+[15:14:32] collect client A: 4 files
+[15:14:33] collect node 1: 9 files
+[15:14:35] collect node 2: 9 files
+[15:14:36] collect node 3: 9 files
+[15:14:36] p1-ramp-r3: DONE (31 files collected, 189 s)
+[15:14:36] ===== p1-failrecover-r1 (B3: nodes 2 and 3 muted in turn under the ramp: detection, failover, recovery time)
+[15:14:58] 3 nodes started (run p1-failrecover-r1; node 1 default, node 2 default, node 3 default)
+[15:15:06] loadgen on client A: stages 1,2,4,8 x 15 s: ok
+[15:15:24] mute node 2 for 8.4 s: ok
+[15:15:36] p1-failrecover-r1: load running, 29 s left
+[15:15:53] mute node 3 for 8.0 s: ok
+[15:16:08] wait for the load to finish: ok
+[15:16:08]     Client A | loadgen finished
+[15:16:10] collect client A: 4 files
+[15:16:11] collect node 1: 9 files
+[15:16:12] collect node 2: 9 files
+[15:16:12] collect node 3: 9 files
+[15:16:12] p1-failrecover-r1: DONE (31 files collected, 96 s)
+[15:16:12] ===== p1-failrecover-r2 (B3: nodes 2 and 3 muted in turn under the ramp: detection, failover, recovery time)
+[15:16:29] 3 nodes started (run p1-failrecover-r2; node 1 default, node 2 default, node 3 default)
+[15:16:37] loadgen on client A: stages 1,2,4,8 x 15 s: ok
+[15:16:55] mute node 2 for 8.4 s: ok
+[15:17:07] p1-failrecover-r2: load running, 29 s left
+[15:17:25] mute node 3 for 8.0 s: ok
+[15:17:39] wait for the load to finish: ok
+[15:17:39]     Client A | loadgen finished
+[15:17:42] collect client A: 4 files
+[15:17:42] collect node 1: 9 files
+[15:17:43] collect node 2: 9 files
+[15:17:43] collect node 3: 9 files
+[15:17:43] p1-failrecover-r2: DONE (31 files collected, 91 s)
+[15:17:43] ===== p1-failrecover-r3 (B3: nodes 2 and 3 muted in turn under the ramp: detection, failover, recovery time)
+[15:17:59] 3 nodes started (run p1-failrecover-r3; node 1 default, node 2 default, node 3 default)
+[15:18:08] loadgen on client A: stages 1,2,4,8 x 15 s: ok
+[15:18:25] mute node 2 for 8.4 s: ok
+[15:18:38] p1-failrecover-r3: load running, 29 s left
+[15:18:55] mute node 3 for 8.0 s: ok
+[15:19:10] wait for the load to finish: ok
+[15:19:10]     Client A | loadgen finished
+[15:19:12] collect client A: 4 files
+[15:19:13] collect node 1: 9 files
+[15:19:13] collect node 2: 9 files
+[15:19:14] collect node 3: 9 files
+[15:19:14] p1-failrecover-r3: DONE (31 files collected, 91 s)
+[15:19:14] ===== p1-imbalance-r1 (B2: node 2 slowed (10x planner work): its win share drops)
+[15:19:30] 3 nodes started (run p1-imbalance-r1; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[15:19:39] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[15:20:09] p1-imbalance-r1: load running, 89 s left
+[15:20:39] p1-imbalance-r1: load running, 59 s left
+[15:21:09] p1-imbalance-r1: load running, 29 s left
+[15:21:41] wait for the load to finish: ok
+[15:21:41]     Client A | loadgen finished
+[15:21:44] collect client A: 4 files
+[15:21:45] collect node 1: 9 files
+[15:21:46] collect node 2: 9 files
+[15:21:47] collect node 3: 9 files
+[15:21:47] p1-imbalance-r1: DONE (31 files collected, 153 s)
+[15:21:47] ===== p1-imbalance-r2 (B2: node 2 slowed (10x planner work): its win share drops)
+[15:22:07] 3 nodes started (run p1-imbalance-r2; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[15:22:16] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[15:22:46] p1-imbalance-r2: load running, 89 s left
+[15:23:16] p1-imbalance-r2: load running, 59 s left
+[15:23:46] p1-imbalance-r2: load running, 29 s left
+[15:24:17] wait for the load to finish: ok
+[15:24:17]     Client A | loadgen finished
+[15:24:20] collect client A: 4 files
+[15:24:22] collect node 1: 9 files
+[15:24:22] collect node 2: 9 files
+[15:24:23] collect node 3: 9 files
+[15:24:23] p1-imbalance-r2: DONE (31 files collected, 157 s)
+[15:24:23] ===== p1-imbalance-r3 (B2: node 2 slowed (10x planner work): its win share drops)
+[15:24:44] 3 nodes started (run p1-imbalance-r3; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[15:24:52] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[15:25:22] p1-imbalance-r3: load running, 89 s left
+[15:25:52] p1-imbalance-r3: load running, 59 s left
+[15:26:22] p1-imbalance-r3: load running, 29 s left
+[15:26:54] wait for the load to finish: ok
+[15:26:54]     Client A | loadgen finished
+[15:26:57] collect client A: 4 files
+[15:26:58] collect node 1: 9 files
+[15:26:59] collect node 2: 9 files
+[15:27:00] collect node 3: 9 files
+[15:27:00] p1-imbalance-r3: DONE (31 files collected, 157 s)
+[15:27:00] ===== p1-reliability-r1 (B4: reliability with two nodes muted in turn)
+[15:27:20] 3 nodes started (run p1-reliability-r1; node 1 default, node 2 default, node 3 default)
+[15:27:29] loadgen on client A: stages 4 x 50 s: ok
+[15:27:39] mute node 2 for 10.0 s: ok
+[15:27:59] p1-reliability-r1: load running, 19 s left
+[15:27:59] mute node 3 for 8.0 s: ok
+[15:28:21] wait for the load to finish: ok
+[15:28:21]     Client A | loadgen finished
+[15:28:23] collect client A: 4 files
+[15:28:24] collect node 1: 9 files
+[15:28:24] collect node 2: 9 files
+[15:28:25] collect node 3: 9 files
+[15:28:25] p1-reliability-r1: DONE (31 files collected, 84 s)
+[15:28:25] ===== p1-reliability-r2 (B4: reliability with two nodes muted in turn)
+[15:28:41] 3 nodes started (run p1-reliability-r2; node 1 default, node 2 default, node 3 default)
+[15:28:50] loadgen on client A: stages 4 x 50 s: ok
+[15:29:00] mute node 2 for 10.0 s: ok
+[15:29:20] p1-reliability-r2: load running, 19 s left
+[15:29:20] mute node 3 for 8.0 s: ok
+[15:29:41] wait for the load to finish: ok
+[15:29:41]     Client A | loadgen finished
+[15:29:44] collect client A: 4 files
+[15:29:45] collect node 1: 9 files
+[15:29:45] collect node 2: 9 files
+[15:29:46] collect node 3: 9 files
+[15:29:46] p1-reliability-r2: DONE (31 files collected, 81 s)
+[15:29:46] ===== p1-reliability-r3 (B4: reliability with two nodes muted in turn)
+[15:30:02] 3 nodes started (run p1-reliability-r3; node 1 default, node 2 default, node 3 default)
+[15:30:11] loadgen on client A: stages 4 x 50 s: ok
+[15:30:21] mute node 2 for 10.0 s: ok
+[15:30:41] p1-reliability-r3: load running, 19 s left
+[15:30:41] mute node 3 for 8.0 s: ok
+[15:31:02] wait for the load to finish: ok
+[15:31:02]     Client A | loadgen finished
+[15:31:05] collect client A: 4 files
+[15:31:05] collect node 1: 9 files
+[15:31:06] collect node 2: 9 files
+[15:31:06] collect node 3: 9 files
+[15:31:06] p1-reliability-r3: DONE (31 files collected, 81 s)
+[15:31:06] ===== p1-weights-queue-r1 (B5 (N7): B2 with the load score = queue length only)
+[15:31:22] 3 nodes started (run p1-weights-queue-r1; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[15:31:31] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[15:32:01] p1-weights-queue-r1: load running, 89 s left
+[15:32:31] p1-weights-queue-r1: load running, 59 s left
+[15:33:01] p1-weights-queue-r1: load running, 29 s left
+[15:33:33] wait for the load to finish: ok
+[15:33:33]     Client A | loadgen finished
+[15:33:36] collect client A: 4 files
+[15:33:37] collect node 1: 9 files
+[15:33:37] collect node 2: 9 files
+[15:33:38] collect node 3: 9 files
+[15:33:38] p1-weights-queue-r1: DONE (31 files collected, 152 s)
+[15:33:38] ===== p1-weights-queue-r2 (B5 (N7): B2 with the load score = queue length only)
+[15:33:58] 3 nodes started (run p1-weights-queue-r2; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[15:34:07] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[15:34:37] p1-weights-queue-r2: load running, 89 s left
+[15:35:07] p1-weights-queue-r2: load running, 59 s left
+[15:35:37] p1-weights-queue-r2: load running, 29 s left
+[15:36:08] wait for the load to finish: ok
+[15:36:08]     Client A | loadgen finished
+[15:36:11] collect client A: 4 files
+[15:36:12] collect node 1: 9 files
+[15:36:13] collect node 2: 9 files
+[15:36:14] collect node 3: 9 files
+[15:36:14] p1-weights-queue-r2: DONE (31 files collected, 156 s)
+[15:36:14] ===== p1-weights-queue-r3 (B5 (N7): B2 with the load score = queue length only)
+[15:36:34] 3 nodes started (run p1-weights-queue-r3; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[15:36:43] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[15:37:13] p1-weights-queue-r3: load running, 89 s left
+[15:37:43] p1-weights-queue-r3: load running, 59 s left
+[15:38:13] p1-weights-queue-r3: load running, 29 s left
+[15:38:45] wait for the load to finish: ok
+[15:38:45]     Client A | loadgen finished
+[15:38:48] collect client A: 4 files
+[15:38:49] collect node 1: 9 files
+[15:38:49] collect node 2: 9 files
+[15:38:50] collect node 3: 9 files
+[15:38:50] p1-weights-queue-r3: DONE (31 files collected, 156 s)
+[15:38:50] ===== p1-weights-cpu-r1 (B5 (N7): B2 with the load score = CPU only)
+[15:39:11] 3 nodes started (run p1-weights-cpu-r1; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[15:39:19] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[15:39:49] p1-weights-cpu-r1: load running, 89 s left
+[15:40:19] p1-weights-cpu-r1: load running, 59 s left
+[15:40:49] p1-weights-cpu-r1: load running, 29 s left
+[15:41:21] wait for the load to finish: ok
+[15:41:21]     Client A | loadgen finished
+[15:41:24] collect client A: 4 files
+[15:41:25] collect node 1: 9 files
+[15:41:25] collect node 2: 9 files
+[15:41:26] collect node 3: 9 files
+[15:41:26] p1-weights-cpu-r1: DONE (31 files collected, 156 s)
+[15:41:26] ===== p1-weights-cpu-r2 (B5 (N7): B2 with the load score = CPU only)
+[15:41:46] 3 nodes started (run p1-weights-cpu-r2; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[15:41:54] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[15:42:24] p1-weights-cpu-r2: load running, 89 s left
+[15:42:54] p1-weights-cpu-r2: load running, 59 s left
+[15:43:24] p1-weights-cpu-r2: load running, 29 s left
+[15:43:56] wait for the load to finish: ok
+[15:43:56]     Client A | loadgen finished
+[15:43:59] collect client A: 4 files
+[15:44:00] collect node 1: 9 files
+[15:44:01] collect node 2: 9 files
+[15:44:01] collect node 3: 9 files
+[15:44:01] p1-weights-cpu-r2: DONE (31 files collected, 155 s)
+[15:44:01] ===== p1-weights-cpu-r3 (B5 (N7): B2 with the load score = CPU only)
+[15:44:22] 3 nodes started (run p1-weights-cpu-r3; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[15:44:31] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[15:45:01] p1-weights-cpu-r3: load running, 89 s left
+[15:45:31] p1-weights-cpu-r3: load running, 59 s left
+[15:46:01] p1-weights-cpu-r3: load running, 29 s left
+[15:46:32] wait for the load to finish: ok
+[15:46:32]     Client A | loadgen finished
+[15:46:35] collect client A: 4 files
+[15:46:36] collect node 1: 9 files
+[15:46:37] collect node 2: 9 files
+[15:46:38] collect node 3: 9 files
+[15:46:38] p1-weights-cpu-r3: DONE (31 files collected, 156 s)
+[15:46:38] ===== p1-weights-service-r1 (B5 (N7): B2 with the load score = service time only)
+[15:46:57] 3 nodes started (run p1-weights-service-r1; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[15:47:06] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[15:47:36] p1-weights-service-r1: load running, 89 s left
+[15:48:06] p1-weights-service-r1: load running, 59 s left
+[15:48:36] p1-weights-service-r1: load running, 29 s left
+[15:49:08] wait for the load to finish: ok
+[15:49:08]     Client A | loadgen finished
+[15:49:10] collect client A: 4 files
+[15:49:12] collect node 1: 9 files
+[15:49:13] collect node 2: 9 files
+[15:49:13] collect node 3: 9 files
+[15:49:13] p1-weights-service-r1: DONE (31 files collected, 156 s)
+[15:49:13] ===== p1-weights-service-r2 (B5 (N7): B2 with the load score = service time only)
+[15:49:33] 3 nodes started (run p1-weights-service-r2; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[15:49:42] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[15:50:12] p1-weights-service-r2: load running, 89 s left
+[15:50:42] p1-weights-service-r2: load running, 59 s left
+[15:51:12] p1-weights-service-r2: load running, 29 s left
+[15:51:43] wait for the load to finish: ok
+[15:51:43]     Client A | loadgen finished
+[15:51:46] collect client A: 4 files
+[15:51:47] collect node 1: 9 files
+[15:51:48] collect node 2: 9 files
+[15:51:49] collect node 3: 9 files
+[15:51:49] p1-weights-service-r2: DONE (31 files collected, 155 s)
+[15:51:49] ===== p1-weights-service-r3 (B5 (N7): B2 with the load score = service time only)
+[15:52:08] 3 nodes started (run p1-weights-service-r3; node 1 default, node 2 --planner-iterations 30000, node 3 default)
+[15:52:17] loadgen on client A: stages 2,4,8,16 x 30 s: ok
+[15:52:47] p1-weights-service-r3: load running, 89 s left
+[15:53:17] p1-weights-service-r3: load running, 59 s left
+[15:53:47] p1-weights-service-r3: load running, 29 s left
+[15:54:18] wait for the load to finish: ok
+[15:54:18]     Client A | loadgen finished
+[15:54:21] collect client A: 4 files
+[15:54:22] collect node 1: 9 files
+[15:54:23] collect node 2: 9 files
+[15:54:24] collect node 3: 9 files
+[15:54:24] p1-weights-service-r3: DONE (31 files collected, 155 s)
+[15:54:24] ===== p1-ramp-plenty-r1 (B6 (N9): the ramp with 1000 resources, so conflicts are rare: is the ceiling the storage or the conflicts?)
+[15:54:45] 3 nodes started (run p1-ramp-plenty-r1; node 1 --resource-count 1000, node 2 --resource-count 1000, node 3 --resource-count 1000)
+[15:54:54] loadgen on client A: stages 1,2,4,8,16 x 30 s: ok
+[15:55:24] p1-ramp-plenty-r1: load running, 119 s left
+[15:55:54] p1-ramp-plenty-r1: load running, 89 s left
+[15:56:24] p1-ramp-plenty-r1: load running, 59 s left
+[15:56:54] p1-ramp-plenty-r1: load running, 29 s left
+[15:57:25] wait for the load to finish: ok
+[15:57:25]     Client A | loadgen finished
+[15:57:28] collect client A: 4 files
+[15:57:29] collect node 1: 9 files
+[15:57:30] collect node 2: 9 files
+[15:57:30] collect node 3: 9 files
+[15:57:30] p1-ramp-plenty-r1: DONE (31 files collected, 186 s)
+[15:57:30] ===== p1-ramp-plenty-r2 (B6 (N9): the ramp with 1000 resources, so conflicts are rare: is the ceiling the storage or the conflicts?)
+[15:57:49] 3 nodes started (run p1-ramp-plenty-r2; node 1 --resource-count 1000, node 2 --resource-count 1000, node 3 --resource-count 1000)
+[15:57:57] loadgen on client A: stages 1,2,4,8,16 x 30 s: ok
+[15:58:27] p1-ramp-plenty-r2: load running, 119 s left
+[15:58:57] p1-ramp-plenty-r2: load running, 89 s left
+[15:59:27] p1-ramp-plenty-r2: load running, 59 s left
+[15:59:57] p1-ramp-plenty-r2: load running, 29 s left
+[16:00:29] wait for the load to finish: ok
+[16:00:29]     Client A | loadgen finished
+[16:00:32] collect client A: 4 files
+[16:00:32] collect node 1: 9 files
+[16:00:33] collect node 2: 9 files
+[16:00:33] collect node 3: 9 files
+[16:00:33] p1-ramp-plenty-r2: DONE (31 files collected, 183 s)
+[16:00:33] ===== p1-ramp-plenty-r3 (B6 (N9): the ramp with 1000 resources, so conflicts are rare: is the ceiling the storage or the conflicts?)
+[16:00:53] 3 nodes started (run p1-ramp-plenty-r3; node 1 --resource-count 1000, node 2 --resource-count 1000, node 3 --resource-count 1000)
+[16:01:02] loadgen on client A: stages 1,2,4,8,16 x 30 s: ok
+[16:01:32] p1-ramp-plenty-r3: load running, 119 s left
+[16:02:02] p1-ramp-plenty-r3: load running, 89 s left
+[16:02:32] p1-ramp-plenty-r3: load running, 59 s left
+[16:03:02] p1-ramp-plenty-r3: load running, 29 s left
+[16:03:33] wait for the load to finish: ok
+[16:03:33]     Client A | loadgen finished
+[16:03:36] collect client A: 4 files
+[16:03:37] collect node 1: 9 files
+[16:03:37] collect node 2: 9 files
+[16:03:38] collect node 3: 9 files
+[16:03:38] p1-ramp-plenty-r3: DONE (31 files collected, 184 s)
+[16:03:38] ===== p2-base-r1 (D1: baseline, 300 clients: every Phase 2 metric)
+[16:03:55] 3 nodes started (run p2-base-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:04:04] simulator on A, B, C: 100 clients each, 180 s: ok
+[16:04:34] p2-base-r1: load running, 149 s left
+[16:05:04] p2-base-r1: load running, 119 s left
+[16:05:34] p2-base-r1: load running, 89 s left
+[16:06:04] p2-base-r1: load running, 59 s left
+[16:06:34] p2-base-r1: load running, 29 s left
+[16:07:10] wait for the load to finish: ok
+[16:07:10]     Client A | wrote results/p2-base-r1
+[16:07:10]     Client B | wrote results/p2-base-r1
+[16:07:10]     Client C | wrote results/p2-base-r1
+[16:07:14] collect client A: 10 files
+[16:07:15] collect client B: 9 files
+[16:07:16] collect client C: 9 files
+[16:07:17] collect node 1: 9 files
+[16:07:17] collect node 2: 9 files
+[16:07:18] collect node 3: 9 files
+[16:07:18] p2-base-r1: DONE (55 files collected, 220 s)
+[16:07:18] ===== p2-base-r2 (D1: baseline, 300 clients: every Phase 2 metric)
+[16:07:38] node 3 did not start: Error: shared state unavailable: LIST incarnations/3/: HTTP 404 Not Found
+[16:07:49] 3 nodes started (run p2-base-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:07:59] simulator on A, B, C: 100 clients each, 180 s: ok
+[16:08:29] p2-base-r2: load running, 149 s left
+[16:08:59] p2-base-r2: load running, 119 s left
+[16:09:29] p2-base-r2: load running, 89 s left
+[16:09:59] p2-base-r2: load running, 59 s left
+[16:10:29] p2-base-r2: load running, 29 s left
+[16:11:03] wait for the load to finish: ok
+[16:11:03]     Client A | wrote results/p2-base-r2
+[16:11:03]     Client B | wrote results/p2-base-r2
+[16:11:03]     Client C | wrote results/p2-base-r2
+[16:11:07] collect client A: 10 files
+[16:11:08] collect client B: 9 files
+[16:11:09] collect client C: 9 files
+[16:11:10] collect node 1: 9 files
+[16:11:10] collect node 2: 9 files
+[16:11:11] collect node 3: 9 files
+[16:11:11] p2-base-r2: DONE (55 files collected, 233 s)
+[16:11:11] ===== p2-base-r3 (D1: baseline, 300 clients: every Phase 2 metric)
+[16:11:32] 3 nodes started (run p2-base-r3; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:11:42] simulator on A, B, C: 100 clients each, 180 s: ok
+[16:12:12] p2-base-r3: load running, 149 s left
+[16:12:42] p2-base-r3: load running, 119 s left
+[16:13:12] p2-base-r3: load running, 89 s left
+[16:13:42] p2-base-r3: load running, 59 s left
+[16:14:12] p2-base-r3: load running, 29 s left
+[16:14:43] wait for the load to finish: ok
+[16:14:43]     Client A | wrote results/p2-base-r3
+[16:14:43]     Client B | wrote results/p2-base-r3
+[16:14:43]     Client C | wrote results/p2-base-r3
+[16:14:47] collect client A: 10 files
+[16:14:48] collect client B: 9 files
+[16:14:49] collect client C: 9 files
+[16:14:50] collect node 1: 9 files
+[16:14:50] collect node 2: 9 files
+[16:14:51] collect node 3: 9 files
+[16:14:51] p2-base-r3: DONE (55 files collected, 220 s)
+[16:14:51] ===== p2-scale100-r1 (D2: 100 clients)
+[16:15:12] 3 nodes started (run p2-scale100-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:15:21] simulator on A, B, C: 33 clients each, 180 s: ok
+[16:15:51] p2-scale100-r1: load running, 149 s left
+[16:16:21] p2-scale100-r1: load running, 119 s left
+[16:16:51] p2-scale100-r1: load running, 89 s left
+[16:17:21] p2-scale100-r1: load running, 59 s left
+[16:17:51] p2-scale100-r1: load running, 29 s left
+[16:18:26] wait for the load to finish: ok
+[16:18:26]     Client A | wrote results/p2-scale100-r1
+[16:18:26]     Client B | wrote results/p2-scale100-r1
+[16:18:26]     Client C | wrote results/p2-scale100-r1
+[16:18:29] collect client A: 10 files
+[16:18:29] collect client B: 9 files
+[16:18:30] collect client C: 9 files
+[16:18:30] collect node 1: 9 files
+[16:18:31] collect node 2: 9 files
+[16:18:31] collect node 3: 9 files
+[16:18:31] p2-scale100-r1: DONE (55 files collected, 220 s)
+[16:18:31] ===== p2-scale100-r2 (D2: 100 clients)
+[16:18:48] 3 nodes started (run p2-scale100-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:18:58] simulator on A, B, C: 33 clients each, 180 s: ok
+[16:19:28] p2-scale100-r2: load running, 149 s left
+[16:19:58] p2-scale100-r2: load running, 119 s left
+[16:20:28] p2-scale100-r2: load running, 89 s left
+[16:20:58] p2-scale100-r2: load running, 59 s left
+[16:21:28] p2-scale100-r2: load running, 29 s left
+[16:22:00] wait for the load to finish: ok
+[16:22:00]     Client A | wrote results/p2-scale100-r2
+[16:22:00]     Client B | wrote results/p2-scale100-r2
+[16:22:00]     Client C | wrote results/p2-scale100-r2
+[16:22:03] collect client A: 10 files
+[16:22:04] collect client B: 9 files
+[16:22:04] collect client C: 9 files
+[16:22:05] collect node 1: 9 files
+[16:22:05] collect node 2: 9 files
+[16:22:05] collect node 3: 9 files
+[16:22:05] p2-scale100-r2: DONE (55 files collected, 214 s)
+[16:22:05] ===== p2-scale100-r3 (D2: 100 clients)
+[16:22:23] 3 nodes started (run p2-scale100-r3; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:22:32] simulator on A, B, C: 33 clients each, 180 s: ok
+[16:23:02] p2-scale100-r3: load running, 149 s left
+[16:23:32] p2-scale100-r3: load running, 119 s left
+[16:24:02] p2-scale100-r3: load running, 89 s left
+[16:24:32] p2-scale100-r3: load running, 59 s left
+[16:25:02] p2-scale100-r3: load running, 29 s left
+[16:25:36] wait for the load to finish: ok
+[16:25:36]     Client A | wrote results/p2-scale100-r3
+[16:25:36]     Client B | wrote results/p2-scale100-r3
+[16:25:36]     Client C | wrote results/p2-scale100-r3
+[16:25:39] collect client A: 10 files
+[16:25:39] collect client B: 9 files
+[16:25:40] collect client C: 9 files
+[16:25:40] collect node 1: 9 files
+[16:25:41] collect node 2: 9 files
+[16:25:41] collect node 3: 9 files
+[16:25:41] p2-scale100-r3: DONE (55 files collected, 216 s)
+[16:25:41] ===== p2-scale200-r1 (D2: 200 clients)
+[16:25:58] 3 nodes started (run p2-scale200-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:26:08] simulator on A, B, C: 67 clients each, 180 s: ok
+[16:26:38] p2-scale200-r1: load running, 149 s left
+[16:27:08] p2-scale200-r1: load running, 119 s left
+[16:27:38] p2-scale200-r1: load running, 89 s left
+[16:28:08] p2-scale200-r1: load running, 59 s left
+[16:28:38] p2-scale200-r1: load running, 29 s left
+[16:29:10] wait for the load to finish: ok
+[16:29:10]     Client A | wrote results/p2-scale200-r1
+[16:29:10]     Client B | wrote results/p2-scale200-r1
+[16:29:10]     Client C | wrote results/p2-scale200-r1
+[16:29:14] collect client A: 10 files
+[16:29:14] collect client B: 9 files
+[16:29:15] collect client C: 9 files
+[16:29:15] collect node 1: 9 files
+[16:29:16] collect node 2: 9 files
+[16:29:16] collect node 3: 9 files
+[16:29:16] p2-scale200-r1: DONE (55 files collected, 215 s)
+[16:29:16] ===== p2-scale200-r2 (D2: 200 clients)
+[16:29:34] 3 nodes started (run p2-scale200-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:29:43] simulator on A, B, C: 67 clients each, 180 s: ok
+[16:30:13] p2-scale200-r2: load running, 149 s left
+[16:30:43] p2-scale200-r2: load running, 119 s left
+[16:31:13] p2-scale200-r2: load running, 89 s left
+[16:31:43] p2-scale200-r2: load running, 59 s left
+[16:32:13] p2-scale200-r2: load running, 29 s left
+[16:32:50] wait for the load to finish: ok
+[16:32:50]     Client A | wrote results/p2-scale200-r2
+[16:32:50]     Client B | wrote results/p2-scale200-r2
+[16:32:50]     Client C | wrote results/p2-scale200-r2
+[16:32:53] collect client A: 10 files
+[16:32:54] collect client B: 9 files
+[16:32:55] collect client C: 9 files
+[16:32:55] collect node 1: 9 files
+[16:32:56] collect node 2: 9 files
+[16:32:56] collect node 3: 9 files
+[16:32:56] p2-scale200-r2: DONE (55 files collected, 220 s)
+[16:32:56] ===== p2-scale200-r3 (D2: 200 clients)
+[16:33:14] 3 nodes started (run p2-scale200-r3; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:33:24] simulator on A, B, C: 67 clients each, 180 s: ok
+[16:33:54] p2-scale200-r3: load running, 149 s left
+[16:34:24] p2-scale200-r3: load running, 119 s left
+[16:34:54] p2-scale200-r3: load running, 89 s left
+[16:35:24] p2-scale200-r3: load running, 59 s left
+[16:35:54] p2-scale200-r3: load running, 29 s left
+[16:36:24] wait for the load to finish: ok
+[16:36:24]     Client A | wrote results/p2-scale200-r3
+[16:36:24]     Client B | wrote results/p2-scale200-r3
+[16:36:24]     Client C | wrote results/p2-scale200-r3
+[16:36:27] collect client A: 10 files
+[16:36:28] collect client B: 9 files
+[16:36:29] collect client C: 9 files
+[16:36:29] collect node 1: 9 files
+[16:36:30] collect node 2: 9 files
+[16:36:30] collect node 3: 9 files
+[16:36:30] p2-scale200-r3: DONE (55 files collected, 214 s)
+[16:36:30] ===== p2-scale400-r1 (D3: 400 clients (past the plan))
+[16:36:48] 3 nodes started (run p2-scale400-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:36:58] simulator on A, B, C: 133 clients each, 180 s: ok
+[16:37:28] p2-scale400-r1: load running, 149 s left
+[16:37:58] p2-scale400-r1: load running, 119 s left
+[16:38:28] p2-scale400-r1: load running, 89 s left
+[16:38:58] p2-scale400-r1: load running, 59 s left
+[16:39:28] p2-scale400-r1: load running, 29 s left
+[16:39:59] wait for the load to finish: ok
+[16:39:59]     Client A | wrote results/p2-scale400-r1
+[16:39:59]     Client B | wrote results/p2-scale400-r1
+[16:39:59]     Client C | wrote results/p2-scale400-r1
+[16:40:04] collect client A: 10 files
+[16:40:05] collect client B: 9 files
+[16:40:07] collect client C: 9 files
+[16:40:08] collect node 1: 9 files
+[16:40:08] collect node 2: 9 files
+[16:40:09] collect node 3: 9 files
+[16:40:09] p2-scale400-r1: DONE (55 files collected, 219 s)
+[16:40:09] ===== p2-scale400-r2 (D3: 400 clients (past the plan))
+[16:40:31] 3 nodes started (run p2-scale400-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:40:41] simulator on A, B, C: 133 clients each, 180 s: ok
+[16:41:11] p2-scale400-r2: load running, 149 s left
+[16:41:41] p2-scale400-r2: load running, 119 s left
+[16:42:11] p2-scale400-r2: load running, 89 s left
+[16:42:41] p2-scale400-r2: load running, 59 s left
+[16:43:11] p2-scale400-r2: load running, 29 s left
+[16:43:41] wait for the load to finish: ok
+[16:43:41]     Client A | wrote results/p2-scale400-r2
+[16:43:41]     Client B | wrote results/p2-scale400-r2
+[16:43:41]     Client C | wrote results/p2-scale400-r2
+[16:43:45] collect client A: 10 files
+[16:43:47] collect client B: 9 files
+[16:43:49] collect client C: 9 files
+[16:43:50] collect node 1: 9 files
+[16:43:50] collect node 2: 9 files
+[16:43:51] collect node 3: 9 files
+[16:43:51] p2-scale400-r2: DONE (55 files collected, 222 s)
+[16:43:51] ===== p2-scale400-r3 (D3: 400 clients (past the plan))
+[16:44:12] 3 nodes started (run p2-scale400-r3; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:44:22] simulator on A, B, C: 133 clients each, 180 s: ok
+[16:44:52] p2-scale400-r3: load running, 149 s left
+[16:45:22] p2-scale400-r3: load running, 119 s left
+[16:45:52] p2-scale400-r3: load running, 89 s left
+[16:46:22] p2-scale400-r3: load running, 59 s left
+[16:46:52] p2-scale400-r3: load running, 29 s left
+[16:47:28] wait for the load to finish: ok
+[16:47:28]     Client A | wrote results/p2-scale400-r3
+[16:47:28]     Client B | wrote results/p2-scale400-r3
+[16:47:28]     Client C | wrote results/p2-scale400-r3
+[16:47:32] collect client A: 10 files
+[16:47:33] collect client B: 9 files
+[16:47:35] collect client C: 9 files
+[16:47:36] collect node 1: 9 files
+[16:47:37] collect node 2: 9 files
+[16:47:37] collect node 3: 9 files
+[16:47:37] p2-scale400-r3: DONE (55 files collected, 226 s)
+[16:47:37] ===== p2-scale500-r1 (D3: 500 clients)
+[16:48:00] 3 nodes started (run p2-scale500-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:48:09] simulator on A, B, C: 167 clients each, 180 s: ok
+[16:48:39] p2-scale500-r1: load running, 149 s left
+[16:49:09] p2-scale500-r1: load running, 119 s left
+[16:49:39] p2-scale500-r1: load running, 89 s left
+[16:50:09] p2-scale500-r1: load running, 59 s left
+[16:50:39] p2-scale500-r1: load running, 29 s left
+[16:51:17] wait for the load to finish: ok
+[16:51:17]     Client A | wrote results/p2-scale500-r1
+[16:51:17]     Client B | wrote results/p2-scale500-r1
+[16:51:17]     Client C | wrote results/p2-scale500-r1
+[16:51:22] collect client A: 10 files
+[16:51:24] collect client B: 9 files
+[16:51:27] collect client C: 9 files
+[16:51:28] collect node 1: 9 files
+[16:51:29] collect node 2: 9 files
+[16:51:30] collect node 3: 9 files
+[16:51:30] p2-scale500-r1: DONE (55 files collected, 232 s)
+[16:51:30] ===== p2-scale500-r2 (D3: 500 clients)
+[16:51:50] 3 nodes started (run p2-scale500-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:51:59] simulator on A, B, C: 167 clients each, 180 s: ok
+[16:52:29] p2-scale500-r2: load running, 149 s left
+[16:52:59] p2-scale500-r2: load running, 119 s left
+[16:53:29] p2-scale500-r2: load running, 89 s left
+[16:53:59] p2-scale500-r2: load running, 59 s left
+[16:54:29] p2-scale500-r2: load running, 29 s left
+[16:55:01] wait for the load to finish: ok
+[16:55:01]     Client A | wrote results/p2-scale500-r2
+[16:55:01]     Client B | wrote results/p2-scale500-r2
+[16:55:01]     Client C | wrote results/p2-scale500-r2
+[16:55:06] collect client A: 10 files
+[16:55:08] collect client B: 9 files
+[16:55:10] collect client C: 9 files
+[16:55:11] collect node 1: 9 files
+[16:55:12] collect node 2: 9 files
+[16:55:12] collect node 3: 9 files
+[16:55:12] p2-scale500-r2: DONE (55 files collected, 223 s)
+[16:55:12] ===== p2-scale500-r3 (D3: 500 clients)
+[16:55:35] 3 nodes started (run p2-scale500-r3; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:55:45] simulator on A, B, C: 167 clients each, 180 s: ok
+[16:56:15] p2-scale500-r3: load running, 149 s left
+[16:56:45] p2-scale500-r3: load running, 119 s left
+[16:57:15] p2-scale500-r3: load running, 89 s left
+[16:57:45] p2-scale500-r3: load running, 59 s left
+[16:58:15] p2-scale500-r3: load running, 29 s left
+[16:58:49] wait for the load to finish: ok
+[16:58:49]     Client A | wrote results/p2-scale500-r3
+[16:58:49]     Client B | wrote results/p2-scale500-r3
+[16:58:49]     Client C | wrote results/p2-scale500-r3
+[16:58:55] collect client A: 10 files
+[16:58:56] collect client B: 9 files
+[16:58:59] collect client C: 9 files
+[16:59:00] collect node 1: 9 files
+[16:59:01] collect node 2: 9 files
+[16:59:01] collect node 3: 9 files
+[16:59:01] p2-scale500-r3: DONE (55 files collected, 229 s)
+[16:59:01] ===== p2-scale600-r1 (D3: 600 clients (where does it bend?))
+[16:59:24] 3 nodes started (run p2-scale600-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[16:59:34] simulator on A, B, C: 200 clients each, 180 s: ok
+[17:00:04] p2-scale600-r1: load running, 149 s left
+[17:00:34] p2-scale600-r1: load running, 119 s left
+[17:01:04] p2-scale600-r1: load running, 89 s left
+[17:01:34] p2-scale600-r1: load running, 59 s left
+[17:02:04] p2-scale600-r1: load running, 29 s left
+[17:02:50] wait for the load to finish: ok
+[17:02:50]     Client A | wrote results/p2-scale600-r1
+[17:02:50]     Client B | Error: Too many open files (os error 24)
+[17:02:50]     Client C | wrote results/p2-scale600-r1
+[17:02:55] collect client A: 10 files
+[17:02:57] collect client B: 8 files
+[17:03:00] collect client C: 9 files
+[17:03:01] collect node 1: 9 files
+[17:03:02] collect node 2: 9 files
+[17:03:03] collect node 3: 9 files
+[17:03:03] p2-scale600-r1: DONE (54 files collected, 242 s)
+[17:03:03] ===== p2-scale600-r2 (D3: 600 clients (where does it bend?))
+[17:03:21] 3 nodes started (run p2-scale600-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[17:03:31] simulator on A, B, C: 200 clients each, 180 s: ok
+[17:04:01] p2-scale600-r2: load running, 149 s left
+[17:04:31] p2-scale600-r2: load running, 119 s left
+[17:05:01] p2-scale600-r2: load running, 89 s left
+[17:05:46] stop the 3 nodes: ok
+===== RESTART Fri Dec  4 05:05:50 PM EET 2026: simulator open-file limit raised to the PC hard limit (EMFILE at 600 clients); p2-scale600 redone
+[17:05:50] plan: e2e, p1-ramp, p1-failrecover, p1-imbalance, p1-reliability, p1-weights-queue, p1-weights-cpu, p1-weights-service, p1-ramp-plenty, p2-base, p2-scale100, p2-scale200, p2-scale400, p2-scale500, p2-scale600, p2-load5s, p2-load2s, p2-soak, p2-hops2, p2-hops4, p2-fanout2, p2-fanout4, p2-churn, p2-nodestop, p2-nodemute, p2-storage, p2-clientfreeze, p2-autofaults, p2-conflict, default runs each
+[17:05:51] build, commit and clock on all 6 PCs: ok
+[17:05:51]   Client A  commit 22b35fa
+[17:05:51]   Client B  commit 22b35fa
+[17:05:51]   Client C  commit 22b35fa
+[17:05:51]   Node 1    commit 22b35fa (uncommitted changes)
+[17:05:51]   Node 2    commit 22b35fa (uncommitted changes)
+[17:05:51]   Node 3    commit 22b35fa (uncommitted changes)
+[17:05:51] same commit on all 6: yes (22b35fa); this PC: 22b35fa
+[17:05:51] e2e-r1: already done (results/e2e-r1/DONE), skipped
+[17:05:51] e2e-r2: already done (results/e2e-r2/DONE), skipped
+[17:05:51] e2e-r3: already done (results/e2e-r3/DONE), skipped
+[17:05:51] p1-ramp-r1: already done (results/p1-ramp-r1/DONE), skipped
+[17:05:51] p1-ramp-r2: already done (results/p1-ramp-r2/DONE), skipped
+[17:05:51] p1-ramp-r3: already done (results/p1-ramp-r3/DONE), skipped
+[17:05:51] p1-failrecover-r1: already done (results/p1-failrecover-r1/DONE), skipped
+[17:05:51] p1-failrecover-r2: already done (results/p1-failrecover-r2/DONE), skipped
+[17:05:51] p1-failrecover-r3: already done (results/p1-failrecover-r3/DONE), skipped
+[17:05:51] p1-imbalance-r1: already done (results/p1-imbalance-r1/DONE), skipped
+[17:05:51] p1-imbalance-r2: already done (results/p1-imbalance-r2/DONE), skipped
+[17:05:51] p1-imbalance-r3: already done (results/p1-imbalance-r3/DONE), skipped
+[17:05:51] p1-reliability-r1: already done (results/p1-reliability-r1/DONE), skipped
+[17:05:51] p1-reliability-r2: already done (results/p1-reliability-r2/DONE), skipped
+[17:05:51] p1-reliability-r3: already done (results/p1-reliability-r3/DONE), skipped
+[17:05:51] p1-weights-queue-r1: already done (results/p1-weights-queue-r1/DONE), skipped
+[17:05:51] p1-weights-queue-r2: already done (results/p1-weights-queue-r2/DONE), skipped
+[17:05:51] p1-weights-queue-r3: already done (results/p1-weights-queue-r3/DONE), skipped
+[17:05:51] p1-weights-cpu-r1: already done (results/p1-weights-cpu-r1/DONE), skipped
+[17:05:51] p1-weights-cpu-r2: already done (results/p1-weights-cpu-r2/DONE), skipped
+[17:05:51] p1-weights-cpu-r3: already done (results/p1-weights-cpu-r3/DONE), skipped
+[17:05:51] p1-weights-service-r1: already done (results/p1-weights-service-r1/DONE), skipped
+[17:05:51] p1-weights-service-r2: already done (results/p1-weights-service-r2/DONE), skipped
+[17:05:51] p1-weights-service-r3: already done (results/p1-weights-service-r3/DONE), skipped
+[17:05:51] p1-ramp-plenty-r1: already done (results/p1-ramp-plenty-r1/DONE), skipped
+[17:05:51] p1-ramp-plenty-r2: already done (results/p1-ramp-plenty-r2/DONE), skipped
+[17:05:51] p1-ramp-plenty-r3: already done (results/p1-ramp-plenty-r3/DONE), skipped
+[17:05:51] p2-base-r1: already done (results/p2-base-r1/DONE), skipped
+[17:05:51] p2-base-r2: already done (results/p2-base-r2/DONE), skipped
+[17:05:51] p2-base-r3: already done (results/p2-base-r3/DONE), skipped
+[17:05:51] p2-scale100-r1: already done (results/p2-scale100-r1/DONE), skipped
+[17:05:51] p2-scale100-r2: already done (results/p2-scale100-r2/DONE), skipped
+[17:05:51] p2-scale100-r3: already done (results/p2-scale100-r3/DONE), skipped
+[17:05:51] p2-scale200-r1: already done (results/p2-scale200-r1/DONE), skipped
+[17:05:51] p2-scale200-r2: already done (results/p2-scale200-r2/DONE), skipped
+[17:05:51] p2-scale200-r3: already done (results/p2-scale200-r3/DONE), skipped
+[17:05:51] p2-scale400-r1: already done (results/p2-scale400-r1/DONE), skipped
+[17:05:51] p2-scale400-r2: already done (results/p2-scale400-r2/DONE), skipped
+[17:05:51] p2-scale400-r3: already done (results/p2-scale400-r3/DONE), skipped
+[17:05:51] p2-scale500-r1: already done (results/p2-scale500-r1/DONE), skipped
+[17:05:51] p2-scale500-r2: already done (results/p2-scale500-r2/DONE), skipped
+[17:05:51] p2-scale500-r3: already done (results/p2-scale500-r3/DONE), skipped
+[17:05:51] ===== p2-scale600-r1 (D3: 600 clients (where does it bend?))
+[17:06:09] 3 nodes started (run p2-scale600-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[17:06:19] simulator on A, B, C: 200 clients each, 180 s: ok
+[17:06:49] p2-scale600-r1: load running, 149 s left
+[17:07:19] p2-scale600-r1: load running, 119 s left
+[17:07:49] p2-scale600-r1: load running, 89 s left
+[17:08:19] p2-scale600-r1: load running, 59 s left
+[17:08:49] p2-scale600-r1: load running, 29 s left
+[17:09:22] wait for the load to finish: ok
+[17:09:22]     Client A | wrote results/p2-scale600-r1
+[17:09:22]     Client B | wrote results/p2-scale600-r1
+[17:09:22]     Client C | wrote results/p2-scale600-r1
+[17:09:29] collect client A: 10 files
+[17:09:33] collect client B: 9 files
+[17:09:39] collect client C: 9 files
+[17:09:40] collect node 1: 9 files
+[17:09:41] collect node 2: 9 files
+[17:09:42] collect node 3: 9 files
+[17:09:42] p2-scale600-r1: DONE (55 files collected, 231 s)
+[17:09:42] ===== p2-scale600-r2 (D3: 600 clients (where does it bend?))
+[17:10:08] 3 nodes started (run p2-scale600-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[17:10:17] simulator on A, B, C: 200 clients each, 180 s: ok
+[17:10:36] stop the 3 nodes: ok
+===== RESTART Fri Dec  4 05:10:44 PM EET 2026: p2-scale600 folders on A/B/C held the earlier attempt's logs (moved to ~/Group3/RescueMesh/results-invalid there); redo
+[17:10:44] plan: e2e, p1-ramp, p1-failrecover, p1-imbalance, p1-reliability, p1-weights-queue, p1-weights-cpu, p1-weights-service, p1-ramp-plenty, p2-base, p2-scale100, p2-scale200, p2-scale400, p2-scale500, p2-scale600, p2-load5s, p2-load2s, p2-soak, p2-hops2, p2-hops4, p2-fanout2, p2-fanout4, p2-churn, p2-nodestop, p2-nodemute, p2-storage, p2-clientfreeze, p2-autofaults, p2-conflict, default runs each
+[17:10:44] build, commit and clock on all 6 PCs: ok
+[17:10:44]   Client A  commit 22b35fa
+[17:10:44]   Client B  commit 22b35fa
+[17:10:44]   Client C  commit 22b35fa
+[17:10:44]   Node 1    commit 22b35fa (uncommitted changes)
+[17:10:44]   Node 2    commit 22b35fa (uncommitted changes)
+[17:10:44]   Node 3    commit 22b35fa (uncommitted changes)
+[17:10:44] same commit on all 6: yes (22b35fa); this PC: 22b35fa
+[17:10:44] e2e-r1: already done (results/e2e-r1/DONE), skipped
+[17:10:44] e2e-r2: already done (results/e2e-r2/DONE), skipped
+[17:10:44] e2e-r3: already done (results/e2e-r3/DONE), skipped
+[17:10:44] p1-ramp-r1: already done (results/p1-ramp-r1/DONE), skipped
+[17:10:44] p1-ramp-r2: already done (results/p1-ramp-r2/DONE), skipped
+[17:10:44] p1-ramp-r3: already done (results/p1-ramp-r3/DONE), skipped
+[17:10:44] p1-failrecover-r1: already done (results/p1-failrecover-r1/DONE), skipped
+[17:10:44] p1-failrecover-r2: already done (results/p1-failrecover-r2/DONE), skipped
+[17:10:44] p1-failrecover-r3: already done (results/p1-failrecover-r3/DONE), skipped
+[17:10:44] p1-imbalance-r1: already done (results/p1-imbalance-r1/DONE), skipped
+[17:10:44] p1-imbalance-r2: already done (results/p1-imbalance-r2/DONE), skipped
+[17:10:44] p1-imbalance-r3: already done (results/p1-imbalance-r3/DONE), skipped
+[17:10:44] p1-reliability-r1: already done (results/p1-reliability-r1/DONE), skipped
+[17:10:44] p1-reliability-r2: already done (results/p1-reliability-r2/DONE), skipped
+[17:10:44] p1-reliability-r3: already done (results/p1-reliability-r3/DONE), skipped
+[17:10:44] p1-weights-queue-r1: already done (results/p1-weights-queue-r1/DONE), skipped
+[17:10:44] p1-weights-queue-r2: already done (results/p1-weights-queue-r2/DONE), skipped
+[17:10:44] p1-weights-queue-r3: already done (results/p1-weights-queue-r3/DONE), skipped
+[17:10:44] p1-weights-cpu-r1: already done (results/p1-weights-cpu-r1/DONE), skipped
+[17:10:44] p1-weights-cpu-r2: already done (results/p1-weights-cpu-r2/DONE), skipped
+[17:10:44] p1-weights-cpu-r3: already done (results/p1-weights-cpu-r3/DONE), skipped
+[17:10:44] p1-weights-service-r1: already done (results/p1-weights-service-r1/DONE), skipped
+[17:10:44] p1-weights-service-r2: already done (results/p1-weights-service-r2/DONE), skipped
+[17:10:44] p1-weights-service-r3: already done (results/p1-weights-service-r3/DONE), skipped
+[17:10:44] p1-ramp-plenty-r1: already done (results/p1-ramp-plenty-r1/DONE), skipped
+[17:10:44] p1-ramp-plenty-r2: already done (results/p1-ramp-plenty-r2/DONE), skipped
+[17:10:44] p1-ramp-plenty-r3: already done (results/p1-ramp-plenty-r3/DONE), skipped
+[17:10:44] p2-base-r1: already done (results/p2-base-r1/DONE), skipped
+[17:10:44] p2-base-r2: already done (results/p2-base-r2/DONE), skipped
+[17:10:44] p2-base-r3: already done (results/p2-base-r3/DONE), skipped
+[17:10:44] p2-scale100-r1: already done (results/p2-scale100-r1/DONE), skipped
+[17:10:44] p2-scale100-r2: already done (results/p2-scale100-r2/DONE), skipped
+[17:10:44] p2-scale100-r3: already done (results/p2-scale100-r3/DONE), skipped
+[17:10:44] p2-scale200-r1: already done (results/p2-scale200-r1/DONE), skipped
+[17:10:44] p2-scale200-r2: already done (results/p2-scale200-r2/DONE), skipped
+[17:10:44] p2-scale200-r3: already done (results/p2-scale200-r3/DONE), skipped
+[17:10:44] p2-scale400-r1: already done (results/p2-scale400-r1/DONE), skipped
+[17:10:44] p2-scale400-r2: already done (results/p2-scale400-r2/DONE), skipped
+[17:10:44] p2-scale400-r3: already done (results/p2-scale400-r3/DONE), skipped
+[17:10:44] p2-scale500-r1: already done (results/p2-scale500-r1/DONE), skipped
+[17:10:44] p2-scale500-r2: already done (results/p2-scale500-r2/DONE), skipped
+[17:10:44] p2-scale500-r3: already done (results/p2-scale500-r3/DONE), skipped
+[17:10:44] ===== p2-scale600-r1 (D3: 600 clients (where does it bend?))
+[17:11:00] node 3 did not start:     1: Address already in use (os error 98)
+[17:11:11] node 3 did not start:     1: Address already in use (os error 98)
+[17:11:21] p2-scale600-r1: FAILED (the cluster did not start, 37 s)
+[17:11:21] ===== p2-scale600-r2 (D3: 600 clients (where does it bend?))
+[17:11:35] node 3 did not start: Error: shared state unavailable: LIST incarnations/3/: HTTP 404 Not Found
+[17:11:46] node 3 did not start:     1: Address already in use (os error 98)
+[17:11:56] p2-scale600-r2: FAILED (the cluster did not start, 35 s)
+[17:11:56] ===== p2-scale600-r3 (D3: 600 clients (where does it bend?))
+[17:12:11] node 3 did not start:     1: Address already in use (os error 98)
+[17:13:27] GUARD: waiting until G208 has been off all 6 PCs for 10 minutes in a row
+===== RESTART Fri Dec  4 05:44:39 PM EET 2026: node port 50051 -> 50061 (G208 uses 50051 on N3, A, B); G208 activity recorded in results/g208-activity.csv
+[17:44:40] plan: e2e, p1-ramp, p1-failrecover, p1-imbalance, p1-reliability, p1-weights-queue, p1-weights-cpu, p1-weights-service, p1-ramp-plenty, p2-base, p2-scale100, p2-scale200, p2-scale400, p2-scale500, p2-scale600, p2-load5s, p2-load2s, p2-soak, p2-hops2, p2-hops4, p2-fanout2, p2-fanout4, p2-churn, p2-nodestop, p2-nodemute, p2-storage, p2-clientfreeze, p2-autofaults, p2-conflict, default runs each
+[17:44:40] build, commit and clock on all 6 PCs: ok
+[17:44:40]   Client A  commit 22b35fa
+[17:44:40]   Client B  commit 22b35fa
+[17:44:40]   Client C  commit 22b35fa
+[17:44:40]   Node 1    commit 22b35fa (uncommitted changes)
+[17:44:40]   Node 2    commit 22b35fa (uncommitted changes)
+[17:44:40]   Node 3    commit 22b35fa (uncommitted changes)
+[17:44:40] same commit on all 6: yes (22b35fa); this PC: 22b35fa
+[17:44:40] e2e-r1: already done (results/e2e-r1/DONE), skipped
+[17:44:40] e2e-r2: already done (results/e2e-r2/DONE), skipped
+[17:44:40] e2e-r3: already done (results/e2e-r3/DONE), skipped
+[17:44:40] p1-ramp-r1: already done (results/p1-ramp-r1/DONE), skipped
+[17:44:40] p1-ramp-r2: already done (results/p1-ramp-r2/DONE), skipped
+[17:44:40] p1-ramp-r3: already done (results/p1-ramp-r3/DONE), skipped
+[17:44:40] p1-failrecover-r1: already done (results/p1-failrecover-r1/DONE), skipped
+[17:44:40] p1-failrecover-r2: already done (results/p1-failrecover-r2/DONE), skipped
+[17:44:40] p1-failrecover-r3: already done (results/p1-failrecover-r3/DONE), skipped
+[17:44:40] p1-imbalance-r1: already done (results/p1-imbalance-r1/DONE), skipped
+[17:44:40] p1-imbalance-r2: already done (results/p1-imbalance-r2/DONE), skipped
+[17:44:40] p1-imbalance-r3: already done (results/p1-imbalance-r3/DONE), skipped
+[17:44:40] p1-reliability-r1: already done (results/p1-reliability-r1/DONE), skipped
+[17:44:40] p1-reliability-r2: already done (results/p1-reliability-r2/DONE), skipped
+[17:44:40] p1-reliability-r3: already done (results/p1-reliability-r3/DONE), skipped
+[17:44:40] p1-weights-queue-r1: already done (results/p1-weights-queue-r1/DONE), skipped
+[17:44:40] p1-weights-queue-r2: already done (results/p1-weights-queue-r2/DONE), skipped
+[17:44:40] p1-weights-queue-r3: already done (results/p1-weights-queue-r3/DONE), skipped
+[17:44:40] p1-weights-cpu-r1: already done (results/p1-weights-cpu-r1/DONE), skipped
+[17:44:40] p1-weights-cpu-r2: already done (results/p1-weights-cpu-r2/DONE), skipped
+[17:44:40] p1-weights-cpu-r3: already done (results/p1-weights-cpu-r3/DONE), skipped
+[17:44:40] p1-weights-service-r1: already done (results/p1-weights-service-r1/DONE), skipped
+[17:44:40] p1-weights-service-r2: already done (results/p1-weights-service-r2/DONE), skipped
+[17:44:40] p1-weights-service-r3: already done (results/p1-weights-service-r3/DONE), skipped
+[17:44:40] p1-ramp-plenty-r1: already done (results/p1-ramp-plenty-r1/DONE), skipped
+[17:44:40] p1-ramp-plenty-r2: already done (results/p1-ramp-plenty-r2/DONE), skipped
+[17:44:40] p1-ramp-plenty-r3: already done (results/p1-ramp-plenty-r3/DONE), skipped
+[17:44:40] p2-base-r1: already done (results/p2-base-r1/DONE), skipped
+[17:44:40] p2-base-r2: already done (results/p2-base-r2/DONE), skipped
+[17:44:40] p2-base-r3: already done (results/p2-base-r3/DONE), skipped
+[17:44:40] p2-scale100-r1: already done (results/p2-scale100-r1/DONE), skipped
+[17:44:40] p2-scale100-r2: already done (results/p2-scale100-r2/DONE), skipped
+[17:44:40] p2-scale100-r3: already done (results/p2-scale100-r3/DONE), skipped
+[17:44:40] p2-scale200-r1: already done (results/p2-scale200-r1/DONE), skipped
+[17:44:40] p2-scale200-r2: already done (results/p2-scale200-r2/DONE), skipped
+[17:44:40] p2-scale200-r3: already done (results/p2-scale200-r3/DONE), skipped
+[17:44:40] p2-scale400-r1: already done (results/p2-scale400-r1/DONE), skipped
+[17:44:40] p2-scale400-r2: already done (results/p2-scale400-r2/DONE), skipped
+[17:44:40] p2-scale400-r3: already done (results/p2-scale400-r3/DONE), skipped
+[17:44:40] p2-scale500-r1: already done (results/p2-scale500-r1/DONE), skipped
+[17:44:40] p2-scale500-r2: already done (results/p2-scale500-r2/DONE), skipped
+[17:44:40] p2-scale500-r3: already done (results/p2-scale500-r3/DONE), skipped
+[17:44:40] p2-scale600-r1: an earlier attempt's folder moved to results/invalid-attempts/p2-scale600-r1-20261204-174440
+[17:44:40] ===== p2-scale600-r1 (D3: 600 clients (where does it bend?))
+[17:44:55] 3 nodes started (run p2-scale600-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[17:45:05] simulator on A, B, C: 200 clients each, 180 s: ok
+[17:45:35] p2-scale600-r1: load running, 149 s left
+[17:46:05] p2-scale600-r1: load running, 119 s left
+[17:46:35] p2-scale600-r1: load running, 89 s left
+[17:47:05] p2-scale600-r1: load running, 59 s left
+[17:47:35] p2-scale600-r1: load running, 29 s left
+[17:48:09] wait for the load to finish: ok
+[17:48:09]     Client A | wrote results/p2-scale600-r1
+[17:48:09]     Client B | wrote results/p2-scale600-r1
+[17:48:09]     Client C | wrote results/p2-scale600-r1
+[17:48:15] collect client A: 10 files
+[17:48:17] collect client B: 9 files
+[17:48:21] collect client C: 9 files
+[17:48:22] collect node 1: 9 files
+[17:48:22] collect node 2: 9 files
+[17:48:23] collect node 3: 9 files
+[17:48:23] p2-scale600-r1: DONE (55 files collected, 223 s)
+[17:48:23] p2-scale600-r2: an earlier attempt's folder moved to results/invalid-attempts/p2-scale600-r2-20261204-174823
+[17:48:23] ===== p2-scale600-r2 (D3: 600 clients (where does it bend?))
+[17:48:50] 3 nodes started (run p2-scale600-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[17:49:00] simulator on A, B, C: 200 clients each, 180 s: ok
+[17:49:30] p2-scale600-r2: load running, 149 s left
+[17:50:00] p2-scale600-r2: load running, 119 s left
+[17:50:30] p2-scale600-r2: load running, 89 s left
+[17:51:00] p2-scale600-r2: load running, 59 s left
+[17:51:30] p2-scale600-r2: load running, 29 s left
+[17:52:07] wait for the load to finish: ok
+[17:52:07]     Client A | wrote results/p2-scale600-r2
+[17:52:07]     Client B | WARN assignment update lease=57323bcc-c334-406e-9ab8-077f19fe7ec7 v2 node=10.7.57.16:50061 failed: code: 'Unknown error', message: "transport error", source: tonic::transport::Error(Transport, hyper::Error(User(DispatchGone), "runtime dropped the dispatch task"))
+[17:52:07]     Client C | wrote results/p2-scale600-r2
+[17:52:13] collect client A: 10 files
+[17:52:15] collect client B: 9 files
+[17:52:19] collect client C: 9 files
+[17:52:20] collect node 1: 9 files
+[17:52:20] collect node 2: 9 files
+[17:52:21] collect node 3: 9 files
+[17:52:21] p2-scale600-r2: DONE (55 files collected, 238 s)
+[17:52:21] p2-scale600-r3: an earlier attempt's folder moved to results/invalid-attempts/p2-scale600-r3-20261204-175221
+[17:52:21] ===== p2-scale600-r3 (D3: 600 clients (where does it bend?))
+[17:52:47] 3 nodes started (run p2-scale600-r3; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[17:52:57] simulator on A, B, C: 200 clients each, 180 s: ok
+[17:53:27] p2-scale600-r3: load running, 149 s left
+[17:53:57] p2-scale600-r3: load running, 119 s left
+[17:54:27] p2-scale600-r3: load running, 89 s left
+[17:54:57] p2-scale600-r3: load running, 59 s left
+[17:55:27] p2-scale600-r3: load running, 29 s left
+[17:56:00] wait for the load to finish: ok
+[17:56:00]     Client A | wrote results/p2-scale600-r3
+[17:56:00]     Client B | wrote results/p2-scale600-r3
+[17:56:00]     Client C | wrote results/p2-scale600-r3
+[17:56:07] collect client A: 10 files
+[17:56:09] collect client B: 9 files
+[17:56:13] collect client C: 9 files
+[17:56:14] collect node 1: 9 files
+[17:56:15] collect node 2: 9 files
+[17:56:16] collect node 3: 9 files
+[17:56:16] p2-scale600-r3: DONE (55 files collected, 234 s)
+[17:56:16] ===== p2-load5s-r1 (D4: a need every 5 s per client (2x load))
+[17:56:40] 3 nodes started (run p2-load5s-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[17:56:50] simulator on A, B, C: 100 clients each, 180 s: ok
+[17:57:20] p2-load5s-r1: load running, 149 s left
+[17:57:50] p2-load5s-r1: load running, 119 s left
+[17:58:20] p2-load5s-r1: load running, 89 s left
+[17:58:50] p2-load5s-r1: load running, 59 s left
+[17:59:20] p2-load5s-r1: load running, 29 s left
+[17:59:54] wait for the load to finish: ok
+[17:59:54]     Client A | wrote results/p2-load5s-r1
+[17:59:54]     Client B | wrote results/p2-load5s-r1
+[17:59:54]     Client C | wrote results/p2-load5s-r1
+[17:59:58] collect client A: 10 files
+[18:00:00] collect client B: 9 files
+[18:00:02] collect client C: 9 files
+[18:00:03] collect node 1: 9 files
+[18:00:03] collect node 2: 9 files
+[18:00:04] collect node 3: 9 files
+[18:00:04] p2-load5s-r1: DONE (55 files collected, 228 s)
+[18:00:04] ===== p2-load5s-r2 (D4: a need every 5 s per client (2x load))
+[18:00:30] 3 nodes started (run p2-load5s-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[18:00:40] simulator on A, B, C: 100 clients each, 180 s: ok
+[18:01:10] p2-load5s-r2: load running, 149 s left
+[18:01:40] p2-load5s-r2: load running, 119 s left
+[18:02:10] p2-load5s-r2: load running, 89 s left
+[18:02:40] p2-load5s-r2: load running, 59 s left
+[18:03:10] p2-load5s-r2: load running, 29 s left
+[18:03:44] wait for the load to finish: ok
+[18:03:44]     Client A | wrote results/p2-load5s-r2
+[18:03:44]     Client B | wrote results/p2-load5s-r2
+[18:03:44]     Client C | wrote results/p2-load5s-r2
+[18:03:49] collect client A: 10 files
+[18:03:51] collect client B: 9 files
+[18:03:52] collect client C: 9 files
+[18:03:53] collect node 1: 9 files
+[18:03:54] collect node 2: 9 files
+[18:03:54] collect node 3: 9 files
+[18:03:54] p2-load5s-r2: DONE (55 files collected, 230 s)
+[18:03:54] ===== p2-load5s-r3 (D4: a need every 5 s per client (2x load))
+[18:04:22] 3 nodes started (run p2-load5s-r3; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[18:04:32] simulator on A, B, C: 100 clients each, 180 s: ok
+[18:05:02] p2-load5s-r3: load running, 149 s left
+[18:05:32] p2-load5s-r3: load running, 119 s left
+[18:06:02] p2-load5s-r3: load running, 89 s left
+[18:06:32] p2-load5s-r3: load running, 59 s left
+[18:07:02] p2-load5s-r3: load running, 29 s left
+[18:07:34] wait for the load to finish: ok
+[18:07:34]     Client A | wrote results/p2-load5s-r3
+[18:07:34]     Client B | wrote results/p2-load5s-r3
+[18:07:34]     Client C | wrote results/p2-load5s-r3
+[18:07:39] collect client A: 10 files
+[18:07:40] collect client B: 9 files
+[18:07:42] collect client C: 9 files
+[18:07:43] collect node 1: 9 files
+[18:07:43] collect node 2: 9 files
+[18:07:44] collect node 3: 9 files
+[18:07:44] p2-load5s-r3: DONE (55 files collected, 230 s)
+[18:07:44] ===== p2-load2s-r1 (D4: a need every 2 s per client (5x load))
+[18:08:09] 3 nodes started (run p2-load2s-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[18:08:19] simulator on A, B, C: 100 clients each, 180 s: ok
+[18:08:49] p2-load2s-r1: load running, 149 s left
+[18:09:19] p2-load2s-r1: load running, 119 s left
+[18:09:49] p2-load2s-r1: load running, 89 s left
+[18:10:19] p2-load2s-r1: load running, 59 s left
+[18:10:49] p2-load2s-r1: load running, 29 s left
+[18:11:22] wait for the load to finish: ok
+[18:11:22]     Client A | wrote results/p2-load2s-r1
+[18:11:22]     Client B | wrote results/p2-load2s-r1
+[18:11:22]     Client C | wrote results/p2-load2s-r1
+[18:11:28] collect client A: 10 files
+[18:11:31] collect client B: 9 files
+[18:11:35] collect client C: 9 files
+[18:11:36] collect node 1: 9 files
+[18:11:37] collect node 2: 9 files
+[18:11:37] collect node 3: 9 files
+[18:11:37] p2-load2s-r1: DONE (55 files collected, 234 s)
+[18:11:37] ===== p2-load2s-r2 (D4: a need every 2 s per client (5x load))
+[18:12:10] 3 nodes started (run p2-load2s-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[18:12:20] simulator on A, B, C: 100 clients each, 180 s: ok
+[18:12:50] p2-load2s-r2: load running, 149 s left
+[18:13:20] p2-load2s-r2: load running, 119 s left
+[18:13:50] p2-load2s-r2: load running, 89 s left
+[18:14:20] p2-load2s-r2: load running, 59 s left
+[18:14:50] p2-load2s-r2: load running, 29 s left
+[18:15:20] wait for the load to finish: ok
+[18:15:20]     Client A | wrote results/p2-load2s-r2
+[18:15:20]     Client B | wrote results/p2-load2s-r2
+[18:15:20]     Client C | wrote results/p2-load2s-r2
+[18:15:28] collect client A: 10 files
+[18:15:32] collect client B: 9 files
+[18:15:36] collect client C: 9 files
+[18:15:37] collect node 1: 9 files
+[18:15:38] collect node 2: 9 files
+[18:15:39] collect node 3: 9 files
+[18:15:39] p2-load2s-r2: DONE (55 files collected, 241 s)
+[18:15:39] ===== p2-load2s-r3 (D4: a need every 2 s per client (5x load))
+[18:16:15] 3 nodes started (run p2-load2s-r3; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[18:16:25] simulator on A, B, C: 100 clients each, 180 s: ok
+[18:16:55] p2-load2s-r3: load running, 149 s left
+[18:17:25] p2-load2s-r3: load running, 119 s left
+[18:17:55] p2-load2s-r3: load running, 89 s left
+[18:18:25] p2-load2s-r3: load running, 59 s left
+[18:18:55] p2-load2s-r3: load running, 29 s left
+[18:19:25] wait for the load to finish: ok
+[18:19:25]     Client A | wrote results/p2-load2s-r3
+[18:19:25]     Client B | wrote results/p2-load2s-r3
+[18:19:25]     Client C | wrote results/p2-load2s-r3
+[18:19:31] collect client A: 10 files
+[18:19:34] collect client B: 9 files
+[18:19:38] collect client C: 9 files
+[18:19:39] collect node 1: 9 files
+[18:19:40] collect node 2: 9 files
+[18:19:41] collect node 3: 9 files
+[18:19:41] p2-load2s-r3: DONE (55 files collected, 242 s)
+[18:19:41] ===== p2-soak-r1 (D5: 25 minutes at 300 clients: stability, memory)
+[18:20:09] 3 nodes started (run p2-soak-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[18:20:19] simulator on A, B, C: 100 clients each, 1500 s: ok
+[18:20:49] p2-soak-r1: load running, 1469 s left
+[18:21:19] p2-soak-r1: load running, 1439 s left
+[18:21:49] p2-soak-r1: load running, 1409 s left
+[18:22:19] p2-soak-r1: load running, 1379 s left
+[18:22:49] p2-soak-r1: load running, 1349 s left
+[18:23:19] p2-soak-r1: load running, 1319 s left
+[18:23:49] p2-soak-r1: load running, 1289 s left
+[18:24:19] p2-soak-r1: load running, 1259 s left
+[18:24:49] p2-soak-r1: load running, 1229 s left
+[18:25:19] p2-soak-r1: load running, 1199 s left
+[18:25:49] p2-soak-r1: load running, 1169 s left
+[18:26:19] p2-soak-r1: load running, 1139 s left
+[18:26:49] p2-soak-r1: load running, 1109 s left
+[18:27:19] p2-soak-r1: load running, 1079 s left
+[18:27:49] p2-soak-r1: load running, 1049 s left
+[18:28:19] p2-soak-r1: load running, 1019 s left
+[18:28:49] p2-soak-r1: load running, 989 s left
+[18:29:19] p2-soak-r1: load running, 959 s left
+[18:29:49] p2-soak-r1: load running, 929 s left
+[18:30:19] p2-soak-r1: load running, 899 s left
+[18:30:49] p2-soak-r1: load running, 869 s left
+[18:31:19] p2-soak-r1: load running, 839 s left
+[18:31:49] p2-soak-r1: load running, 809 s left
+[18:32:19] p2-soak-r1: load running, 779 s left
+[18:32:49] p2-soak-r1: load running, 749 s left
+[18:33:19] p2-soak-r1: load running, 719 s left
+[18:33:49] p2-soak-r1: load running, 689 s left
+[18:34:19] p2-soak-r1: load running, 659 s left
+[18:34:49] p2-soak-r1: load running, 629 s left
+[18:35:19] p2-soak-r1: load running, 599 s left
+[18:35:49] p2-soak-r1: load running, 569 s left
+[18:36:19] p2-soak-r1: load running, 539 s left
+[18:36:49] p2-soak-r1: load running, 509 s left
+[18:37:19] p2-soak-r1: load running, 479 s left
+[18:37:49] p2-soak-r1: load running, 449 s left
+[18:38:19] p2-soak-r1: load running, 419 s left
+[18:38:49] p2-soak-r1: load running, 389 s left
+[18:39:19] p2-soak-r1: load running, 359 s left
+[18:39:49] p2-soak-r1: load running, 329 s left
+[18:40:19] p2-soak-r1: load running, 299 s left
+[18:40:49] p2-soak-r1: load running, 269 s left
+[18:41:19] p2-soak-r1: load running, 239 s left
+[18:41:49] p2-soak-r1: load running, 209 s left
+[18:42:19] p2-soak-r1: load running, 179 s left
+[18:42:49] p2-soak-r1: load running, 149 s left
+[18:43:19] p2-soak-r1: load running, 119 s left
+[18:43:49] p2-soak-r1: load running, 89 s left
+[18:44:19] p2-soak-r1: load running, 59 s left
+[18:44:49] p2-soak-r1: load running, 29 s left
+[18:45:22] wait for the load to finish: ok
+[18:45:22]     Client A | wrote results/p2-soak-r1
+[18:45:22]     Client B | wrote results/p2-soak-r1
+[18:45:22]     Client C | wrote results/p2-soak-r1
+[18:45:31] collect client A: 10 files
+[18:45:36] collect client B: 9 files
+[18:45:44] collect client C: 9 files
+[18:45:46] collect node 1: 9 files
+[18:45:48] collect node 2: 9 files
+[18:45:49] collect node 3: 9 files
+[18:45:50] p2-soak-r1: DONE (55 files collected, 1569 s)
+[18:45:50] ===== p2-hops2-r1 (E1: hop limit 2 (3 = p2-base))
+[18:46:13] 3 nodes started (run p2-hops2-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[18:46:23] simulator on A, B, C: 100 clients each, 180 s, --hop-limit 2: ok
+[18:46:53] p2-hops2-r1: load running, 149 s left
+[18:47:23] p2-hops2-r1: load running, 119 s left
+[18:47:53] p2-hops2-r1: load running, 89 s left
+[18:48:23] p2-hops2-r1: load running, 59 s left
+[18:48:53] p2-hops2-r1: load running, 29 s left
+[18:49:24] wait for the load to finish: ok
+[18:49:24]     Client A | wrote results/p2-hops2-r1
+[18:49:24]     Client B | wrote results/p2-hops2-r1
+[18:49:24]     Client C | wrote results/p2-hops2-r1
+[18:49:28] collect client A: 10 files
+[18:49:29] collect client B: 9 files
+[18:49:30] collect client C: 9 files
+[18:49:31] collect node 1: 9 files
+[18:49:31] collect node 2: 9 files
+[18:49:32] collect node 3: 9 files
+[18:49:32] p2-hops2-r1: DONE (55 files collected, 222 s)
+[18:49:32] ===== p2-hops2-r2 (E1: hop limit 2 (3 = p2-base))
+[18:49:55] 3 nodes started (run p2-hops2-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[18:50:05] simulator on A, B, C: 100 clients each, 180 s, --hop-limit 2: ok
+[18:50:35] p2-hops2-r2: load running, 149 s left
+[18:51:05] p2-hops2-r2: load running, 119 s left
+[18:51:35] p2-hops2-r2: load running, 89 s left
+[18:52:05] p2-hops2-r2: load running, 59 s left
+[18:52:35] p2-hops2-r2: load running, 29 s left
+[18:53:09] wait for the load to finish: ok
+[18:53:09]     Client A | wrote results/p2-hops2-r2
+[18:53:09]     Client B | wrote results/p2-hops2-r2
+[18:53:09]     Client C | wrote results/p2-hops2-r2
+[18:53:13] collect client A: 10 files
+[18:53:14] collect client B: 9 files
+[18:53:16] collect client C: 9 files
+[18:53:16] collect node 1: 9 files
+[18:53:17] collect node 2: 9 files
+[18:53:17] collect node 3: 9 files
+[18:53:17] p2-hops2-r2: DONE (55 files collected, 226 s)
+[18:53:17] ===== p2-hops2-r3 (E1: hop limit 2 (3 = p2-base))
+[18:53:41] 3 nodes started (run p2-hops2-r3; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[18:53:51] simulator on A, B, C: 100 clients each, 180 s, --hop-limit 2: ok
+[18:54:21] p2-hops2-r3: load running, 149 s left
+[18:54:51] p2-hops2-r3: load running, 119 s left
+[18:55:21] p2-hops2-r3: load running, 89 s left
+[18:55:51] p2-hops2-r3: load running, 59 s left
+[18:56:21] p2-hops2-r3: load running, 29 s left
+[18:56:51] wait for the load to finish: ok
+[18:56:51]     Client A | wrote results/p2-hops2-r3
+[18:56:51]     Client B | wrote results/p2-hops2-r3
+[18:56:51]     Client C | wrote results/p2-hops2-r3
+[18:56:55] collect client A: 10 files
+[18:56:56] collect client B: 9 files
+[18:56:58] collect client C: 9 files
+[18:56:58] collect node 1: 9 files
+[18:56:59] collect node 2: 9 files
+[18:56:59] collect node 3: 9 files
+[18:56:59] p2-hops2-r3: DONE (55 files collected, 222 s)
+[18:56:59] ===== p2-hops4-r1 (E1: hop limit 4)
+[18:57:23] 3 nodes started (run p2-hops4-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[18:57:33] simulator on A, B, C: 100 clients each, 180 s, --hop-limit 4: ok
+[18:58:03] p2-hops4-r1: load running, 149 s left
+[18:58:33] p2-hops4-r1: load running, 119 s left
+[18:59:03] p2-hops4-r1: load running, 89 s left
+[18:59:33] p2-hops4-r1: load running, 59 s left
+[19:00:03] p2-hops4-r1: load running, 29 s left
+[19:00:18] stop the 3 nodes: ok
+===== RESTART Fri Dec  4 07:00:18 PM EET 2026: essential tests first (p2-churn, p2-nodestop, p2-conflict); p2-hops4-r1 interrupted, redone later
+[19:00:18] plan: p2-churn, p2-nodestop, p2-conflict, default runs each
+[19:00:19] build, commit and clock on all 6 PCs: ok
+[19:00:19]   Client A  commit 22b35fa
+[19:00:19]   Client B  commit 22b35fa
+[19:00:19]   Client C  commit 22b35fa
+[19:00:19]   Node 1    commit 22b35fa (uncommitted changes)
+[19:00:19]   Node 2    commit 22b35fa (uncommitted changes)
+[19:00:19]   Node 3    commit 22b35fa (uncommitted changes)
+[19:00:19] same commit on all 6: yes (22b35fa); this PC: 22b35fa
+[19:00:19] ===== p2-churn-r1 (F1: every client goes offline about once a minute (2-20 s, 20% killed): notes, reconciliation)
+[19:00:43] 3 nodes started (run p2-churn-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[19:00:53] simulator on A, B, C: 100 clients each, 180 s: ok
+[19:01:23] p2-churn-r1: load running, 149 s left
+[19:01:53] p2-churn-r1: load running, 119 s left
+[19:02:23] p2-churn-r1: load running, 89 s left
+[19:02:53] p2-churn-r1: load running, 59 s left
+[19:03:23] p2-churn-r1: load running, 29 s left
+[19:03:53] wait for the load to finish: ok
+[19:03:53]     Client A | wrote results/p2-churn-r1
+[19:03:53]     Client B | wrote results/p2-churn-r1
+[19:03:53]     Client C | wrote results/p2-churn-r1
+[19:03:57] collect client A: 10 files
+[19:03:58] collect client B: 9 files
+[19:03:59] collect client C: 9 files
+[19:04:00] collect node 1: 9 files
+[19:04:01] collect node 2: 9 files
+[19:04:01] collect node 3: 9 files
+[19:04:01] p2-churn-r1: DONE (55 files collected, 222 s)
+[19:04:01] ===== p2-churn-r2 (F1: every client goes offline about once a minute (2-20 s, 20% killed): notes, reconciliation)
+[19:04:18] 3 nodes started (run p2-churn-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[19:04:28] simulator on A, B, C: 100 clients each, 180 s: ok
+[19:04:58] p2-churn-r2: load running, 149 s left
+[19:05:28] p2-churn-r2: load running, 119 s left
+[19:05:58] p2-churn-r2: load running, 89 s left
+[19:06:28] p2-churn-r2: load running, 59 s left
+[19:06:58] p2-churn-r2: load running, 29 s left
+[19:07:29] wait for the load to finish: ok
+[19:07:29]     Client A | wrote results/p2-churn-r2
+[19:07:29]     Client B | wrote results/p2-churn-r2
+[19:07:29]     Client C | wrote results/p2-churn-r2
+[19:07:32] collect client A: 10 files
+[19:07:33] collect client B: 9 files
+[19:07:35] collect client C: 9 files
+[19:07:35] collect node 1: 9 files
+[19:07:36] collect node 2: 9 files
+[19:07:36] collect node 3: 9 files
+[19:07:36] p2-churn-r2: DONE (55 files collected, 215 s)
+[19:07:36] ===== p2-churn-r3 (F1: every client goes offline about once a minute (2-20 s, 20% killed): notes, reconciliation)
+[19:07:55] 3 nodes started (run p2-churn-r3; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[19:08:05] simulator on A, B, C: 100 clients each, 180 s: ok
+[19:08:35] p2-churn-r3: load running, 149 s left
+[19:09:05] p2-churn-r3: load running, 119 s left
+[19:09:35] p2-churn-r3: load running, 89 s left
+[19:10:05] p2-churn-r3: load running, 59 s left
+[19:10:35] p2-churn-r3: load running, 29 s left
+[19:11:06] wait for the load to finish: ok
+[19:11:06]     Client A | wrote results/p2-churn-r3
+[19:11:06]     Client B | wrote results/p2-churn-r3
+[19:11:06]     Client C | wrote results/p2-churn-r3
+[19:11:10] collect client A: 10 files
+[19:11:11] collect client B: 9 files
+[19:11:12] collect client C: 9 files
+[19:11:13] collect node 1: 9 files
+[19:11:13] collect node 2: 9 files
+[19:11:14] collect node 3: 9 files
+[19:11:14] p2-churn-r3: DONE (55 files collected, 218 s)
+[19:11:14] ===== p2-nodestop-r1 (F2: node 2's program stopped at 40% for 30 s, then restarted: clients go on through nodes 1 and 3)
+[19:11:32] 3 nodes started (run p2-nodestop-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[19:11:42] simulator on A, B, C: 100 clients each, 180 s: ok
+[19:12:12] p2-nodestop-r1: load running, 149 s left
+[19:12:42] p2-nodestop-r1: load running, 119 s left
+[19:12:54] STOP node 2's program: ok
+[19:13:12] p2-nodestop-r1: load running, 89 s left
+[19:13:25] restart node 2 (same run ID): ok
+[19:13:42] p2-nodestop-r1: load running, 59 s left
+[19:14:12] p2-nodestop-r1: load running, 29 s left
+[19:14:42] wait for the load to finish: ok
+[19:14:42]     Client A | wrote results/p2-nodestop-r1
+[19:14:42]     Client B | wrote results/p2-nodestop-r1
+[19:14:42]     Client C | wrote results/p2-nodestop-r1
+[19:14:46] collect client A: 10 files
+[19:14:47] collect client B: 9 files
+[19:14:48] collect client C: 9 files
+[19:14:49] collect node 1: 9 files
+[19:14:49] collect node 2: 9 files
+[19:14:49] collect node 3: 9 files
+[19:14:49] p2-nodestop-r1: DONE (55 files collected, 216 s)
+[19:14:49] ===== p2-nodestop-r2 (F2: node 2's program stopped at 40% for 30 s, then restarted: clients go on through nodes 1 and 3)
+[19:15:10] 3 nodes started (run p2-nodestop-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[19:15:20] simulator on A, B, C: 100 clients each, 180 s: ok
+[19:15:50] p2-nodestop-r2: load running, 149 s left
+[19:16:20] p2-nodestop-r2: load running, 119 s left
+[19:16:33] STOP node 2's program: ok
+[19:16:50] p2-nodestop-r2: load running, 89 s left
+[19:17:04] restart node 2 (same run ID): ok
+[19:17:20] p2-nodestop-r2: load running, 59 s left
+[19:17:50] p2-nodestop-r2: load running, 29 s left
+[19:18:21] wait for the load to finish: ok
+[19:18:21]     Client A | wrote results/p2-nodestop-r2
+[19:18:21]     Client B | wrote results/p2-nodestop-r2
+[19:18:21]     Client C | wrote results/p2-nodestop-r2
+[19:18:24] collect client A: 10 files
+[19:18:25] collect client B: 9 files
+[19:18:27] collect client C: 9 files
+[19:18:27] collect node 1: 9 files
+[19:18:28] collect node 2: 9 files
+[19:18:28] collect node 3: 9 files
+[19:18:28] p2-nodestop-r2: DONE (55 files collected, 219 s)
+[19:18:28] ===== p2-nodestop-r3 (F2: node 2's program stopped at 40% for 30 s, then restarted: clients go on through nodes 1 and 3)
+[19:18:50] 3 nodes started (run p2-nodestop-r3; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[19:19:00] simulator on A, B, C: 100 clients each, 180 s: ok
+[19:19:30] p2-nodestop-r3: load running, 149 s left
+[19:20:00] p2-nodestop-r3: load running, 119 s left
+[19:20:12] STOP node 2's program: ok
+[19:20:30] p2-nodestop-r3: load running, 89 s left
+[19:20:43] restart node 2 (same run ID): ok
+[19:21:00] p2-nodestop-r3: load running, 59 s left
+[19:21:30] p2-nodestop-r3: load running, 29 s left
+[19:22:00] wait for the load to finish: ok
+[19:22:00]     Client A | wrote results/p2-nodestop-r3
+[19:22:00]     Client B | wrote results/p2-nodestop-r3
+[19:22:00]     Client C | wrote results/p2-nodestop-r3
+[19:22:04] collect client A: 10 files
+[19:22:05] collect client B: 9 files
+[19:22:07] collect client C: 9 files
+[19:22:07] collect node 1: 9 files
+[19:22:08] collect node 2: 9 files
+[19:22:08] collect node 3: 9 files
+[19:22:08] p2-nodestop-r3: DONE (55 files collected, 220 s)
+[19:22:08] ===== p2-conflict-r1 (G1: few owners, frequent needs, frequent churn: conflicts by type, the no-double-hold audit)
+[19:22:30] 3 nodes started (run p2-conflict-r1; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[19:22:40] simulator on A, B, C: 100 clients each, 180 s: ok
+[19:23:10] p2-conflict-r1: load running, 149 s left
+[19:23:40] p2-conflict-r1: load running, 119 s left
+[19:24:10] p2-conflict-r1: load running, 89 s left
+[19:24:40] p2-conflict-r1: load running, 59 s left
+[19:25:10] p2-conflict-r1: load running, 29 s left
+[19:25:46] wait for the load to finish: ok
+[19:25:46]     Client A | wrote results/p2-conflict-r1
+[19:25:46]     Client B | wrote results/p2-conflict-r1
+[19:25:46]     Client C | wrote results/p2-conflict-r1
+[19:25:49] collect client A: 10 files
+[19:25:50] collect client B: 9 files
+[19:25:51] collect client C: 9 files
+[19:25:52] collect node 1: 9 files
+[19:25:53] collect node 2: 9 files
+[19:25:53] collect node 3: 9 files
+[19:25:53] p2-conflict-r1: DONE (55 files collected, 225 s)
+[19:25:53] ===== p2-conflict-r2 (G1: few owners, frequent needs, frequent churn: conflicts by type, the no-double-hold audit)
+[19:26:11] 3 nodes started (run p2-conflict-r2; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[19:26:21] simulator on A, B, C: 100 clients each, 180 s: ok
+[19:26:51] p2-conflict-r2: load running, 149 s left
+[19:27:21] p2-conflict-r2: load running, 119 s left
+[19:27:51] p2-conflict-r2: load running, 89 s left
+[19:28:21] p2-conflict-r2: load running, 59 s left
+[19:28:51] p2-conflict-r2: load running, 29 s left
+[19:29:23] wait for the load to finish: ok
+[19:29:23]     Client A | wrote results/p2-conflict-r2
+[19:29:23]     Client B | wrote results/p2-conflict-r2
+[19:29:23]     Client C | wrote results/p2-conflict-r2
+[19:29:27] collect client A: 10 files
+[19:29:28] collect client B: 9 files
+[19:29:29] collect client C: 9 files
+[19:29:30] collect node 1: 9 files
+[19:29:31] collect node 2: 9 files
+[19:29:31] collect node 3: 9 files
+[19:29:31] p2-conflict-r2: DONE (55 files collected, 218 s)
+[19:29:31] ===== p2-conflict-r3 (G1: few owners, frequent needs, frequent churn: conflicts by type, the no-double-hold audit)
+[19:29:51] 3 nodes started (run p2-conflict-r3; node 1 --resource-count 0, node 2 --resource-count 0, node 3 --resource-count 0)
+[19:30:01] simulator on A, B, C: 100 clients each, 180 s: ok
+[19:30:31] p2-conflict-r3: load running, 149 s left
+[19:31:01] p2-conflict-r3: load running, 119 s left
+[19:31:31] p2-conflict-r3: load running, 89 s left
+[19:32:01] p2-conflict-r3: load running, 59 s left
+[19:32:31] p2-conflict-r3: load running, 29 s left
+[19:33:03] wait for the load to finish: ok
+[19:33:03]     Client A | wrote results/p2-conflict-r3
+[19:33:03]     Client B | wrote results/p2-conflict-r3
+[19:33:03]     Client C | wrote results/p2-conflict-r3
+[19:33:07] collect client A: 10 files
+[19:33:08] collect client B: 9 files
+[19:33:09] collect client C: 9 files
+[19:33:09] collect node 1: 9 files
+[19:33:10] collect node 2: 9 files
+[19:33:10] collect node 3: 9 files
+[19:33:10] p2-conflict-r3: DONE (55 files collected, 219 s)
+[19:33:11] plan finished: 9 runs done, 0 failed. Next: python3 scripts/lab/testplan.py analyze p2-churn p2-nodestop p2-conflict

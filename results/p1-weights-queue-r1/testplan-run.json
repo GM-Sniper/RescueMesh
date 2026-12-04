@@ -1,0 +1,21 @@
+{
+ "run_id": "p1-weights-queue-r1",
+ "test": "p1-weights-queue",
+ "rep": 1,
+ "seed": 1,
+ "what": "B5 (N7): B2 with the load score = queue length only",
+ "tier": 3,
+ "started": "2026-12-04T15:31:06+0200",
+ "control_pc_commit": "22b35fa",
+ "events": [],
+ "load_start_us": 1796391090341409,
+ "load": {
+  "stages": "2,4,8,16",
+  "stage_secs": 30
+ },
+ "load_end_us": 1796391213043393,
+ "ok": true,
+ "note": "31 files collected",
+ "took_s": 152.1,
+ "ended": "2026-12-04T15:33:38+0200"
+}

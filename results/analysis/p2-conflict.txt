@@ -1,0 +1,156 @@
+# p2-conflict: G1: few owners, frequent needs, frequent churn: conflicts by type, the no-double-hold audit
+# runs: p2-conflict-r1, p2-conflict-r2, p2-conflict-r3
+
+## phase2
+== run p2-conflict-r1 (/home/g3/Group3/RescueMesh/results/p2-conflict-r1)
+loadgen version: 22b35fa
+files read: 18
+discovery query latency (client Query): n 71850, mean 1.32 ms, p50 1.03, p95 2.91, p99 4.96, max 35.01
+peer delivery latency (answered calls, by call):
+  Forward          n 129422, mean 1.39 ms, p50 0.99, p95 3.44, p99 4.90, max 40.80
+  PushUpdate       n 2730, mean 0.84 ms, p50 0.79, p95 1.53, p99 1.93, max 3.35
+  Release          n 827, mean 0.67 ms, p50 0.63, p95 1.18, p99 1.52, max 2.62
+  Renew            n 279, mean 0.80 ms, p50 0.59, p95 1.72, p99 6.32, max 6.83
+  RequestResource  n 59442, mean 0.65 ms, p50 0.58, p95 1.34, p99 1.77, max 32.47
+  Subscribe        n 1389, mean 0.53 ms, p50 0.47, p95 0.98, p99 1.45, max 5.09
+  SubscribeZones   n 13308, mean 1.66 ms, p50 0.62, p95 8.85, p99 21.11, max 41.09
+  UnsubscribeZones n 2565, mean 1.90 ms, p50 1.87, p95 4.89, p99 6.24, max 8.40
+silent peer calls: 23.62% (65174 of 275935)
+duplicate rate (Forward): 67.96% (87951 of 129422) answered from the transport's cache; dissemination duplicates 0.00% (0 of 41473)
+forwarding overhead: 10224 messages; 19.86 copies per message, 4.90 copies per client reached
+dissemination convergence (originate to last new receive; cross-machine clocks): n 5752, mean 4.58 ms, p50 5.06, p95 8.11, p99 9.98, max 35.72
+needs (simulator): 10224: granted 1135, none_available 4075, offline 5014
+time to a resource (granted needs): n 1135, mean 3132.31 ms, p50 3037.99, p95 8075.87, p99 10118.32, max 15116.56
+conflicts: 300 leases (ended_release 40, ended_renew 4, stale_release 44, stale_renew 212)
+offline reconciliation delay: n 283, mean 173.55 ms, p50 0.94, p95 1001.39, p99 1002.19, max 1002.52; IN_RECONCILIATION verdicts 113 (lease_ended 112, stale_version 1)
+node 1 use (187 s): cpu 8.3% (peak 17.8), mem 38.0 MB (peak 46.6), rx 24141.4 kbit/s (peak 60201.1), tx 24362.2 kbit/s (peak 71357.2), queue 0.57 (peak 3)
+node 2 use (187 s): cpu 14.9% (peak 49.7), mem 37.3 MB (peak 46.0), rx 27144.8 kbit/s (peak 82683.4), tx 28643.2 kbit/s (peak 87714.1), queue 0.49 (peak 4)
+node 3 use (187 s): cpu 9.0% (peak 19.0), mem 38.0 MB (peak 46.8), rx 25463.4 kbit/s (peak 78297.2), tx 25904.3 kbit/s (peak 68706.9), queue 0.63 (peak 4)
+
+== run p2-conflict-r2 (/home/g3/Group3/RescueMesh/results/p2-conflict-r2)
+loadgen version: 22b35fa
+files read: 18
+discovery query latency (client Query): n 75093, mean 1.43 ms, p50 1.08, p95 3.28, p99 5.41, max 44.55
+peer delivery latency (answered calls, by call):
+  Forward          n 140679, mean 1.49 ms, p50 1.02, p95 3.79, p99 5.59, max 46.97
+  PushUpdate       n 2429, mean 0.74 ms, p50 0.73, p95 1.40, p99 1.82, max 10.39
+  Release          n 734, mean 0.56 ms, p50 0.55, p95 1.07, p99 1.29, max 7.93
+  Renew            n 210, mean 0.70 ms, p50 0.54, p95 1.56, p99 4.58, max 4.91
+  RequestResource  n 47801, mean 0.59 ms, p50 0.52, p95 1.25, p99 1.72, max 25.26
+  Subscribe        n 1147, mean 0.44 ms, p50 0.43, p95 0.89, p99 1.08, max 3.41
+  SubscribeZones   n 14472, mean 1.69 ms, p50 0.62, p95 8.23, p99 20.82, max 29.99
+  UnsubscribeZones n 2396, mean 1.70 ms, p50 1.51, p95 3.89, p99 6.30, max 8.35
+silent peer calls: 23.42% (64428 of 275076)
+duplicate rate (Forward): 68.24% (96005 of 140679) answered from the transport's cache; dissemination duplicates 0.00% (0 of 44677)
+forwarding overhead: 10120 messages; 21.70 copies per message, 4.92 copies per client reached
+dissemination convergence (originate to last new receive; cross-machine clocks): n 5776, mean 4.55 ms, p50 4.98, p95 8.18, p99 9.68, max 41.16
+needs (simulator): 10120: granted 934, none_available 4333, offline 4819, queued_too_long 34
+time to a resource (granted needs): n 934, mean 3138.82 ms, p50 3025.29, p95 8112.03, p99 13185.46, max 17200.88
+conflicts: 248 leases (ended_release 39, ended_renew 2, stale_release 37, stale_renew 170)
+offline reconciliation delay: n 224, mean 174.22 ms, p50 0.74, p95 1001.47, p99 1001.96, max 1002.43; IN_RECONCILIATION verdicts 92 (lease_ended 86, stale_version 6)
+node 1 use (184 s): cpu 8.2% (peak 17.0), mem 37.4 MB (peak 47.2), rx 22507.5 kbit/s (peak 52427.2), tx 22951.3 kbit/s (peak 53305.5), queue 0.59 (peak 4)
+node 2 use (184 s): cpu 14.4% (peak 47.6), mem 36.1 MB (peak 45.3), rx 25594.9 kbit/s (peak 65429.8), tx 26886.5 kbit/s (peak 68884.9), queue 0.58 (peak 4)
+node 3 use (184 s): cpu 9.4% (peak 19.5), mem 36.8 MB (peak 46.5), rx 23605.4 kbit/s (peak 48389.7), tx 24236.2 kbit/s (peak 49232.4), queue 0.52 (peak 4)
+
+== run p2-conflict-r3 (/home/g3/Group3/RescueMesh/results/p2-conflict-r3)
+loadgen version: 22b35fa
+files read: 18
+discovery query latency (client Query): n 72530, mean 1.37 ms, p50 1.04, p95 3.07, p99 5.01, max 41.66
+peer delivery latency (answered calls, by call):
+  Forward          n 132357, mean 1.42 ms, p50 1.01, p95 3.55, p99 5.08, max 43.63
+  PushUpdate       n 2242, mean 0.81 ms, p50 0.78, p95 1.47, p99 1.79, max 2.96
+  Release          n 680, mean 0.66 ms, p50 0.62, p95 1.19, p99 1.64, max 1.81
+  Renew            n 207, mean 0.85 ms, p50 0.61, p95 1.54, p99 6.91, max 8.49
+  RequestResource  n 44402, mean 0.68 ms, p50 0.60, p95 1.35, p99 1.79, max 61.14
+  Subscribe        n 1122, mean 0.51 ms, p50 0.47, p95 0.98, p99 1.25, max 3.33
+  SubscribeZones   n 13955, mean 1.70 ms, p50 0.62, p95 8.13, p99 25.49, max 56.96
+  UnsubscribeZones n 2216, mean 1.42 ms, p50 1.33, p95 3.74, p99 4.92, max 6.50
+silent peer calls: 23.71% (61487 of 259370)
+duplicate rate (Forward): 67.87% (89828 of 132357) answered from the transport's cache; dissemination duplicates 0.00% (0 of 42531)
+forwarding overhead: 10275 messages; 19.98 copies per message, 4.83 copies per client reached
+dissemination convergence (originate to last new receive; cross-machine clocks): n 5839, mean 3.88 ms, p50 4.20, p95 6.78, p99 8.40, max 41.59
+needs (simulator): 10275: granted 938, none_available 4379, offline 4958
+time to a resource (granted needs): n 938, mean 3142.85 ms, p50 2046.54, p95 9119.52, p99 13143.76, max 16158.33
+conflicts: 227 leases (ended_release 15, ended_renew 2, stale_release 44, stale_renew 166)
+offline reconciliation delay: n 240, mean 215.24 ms, p50 0.78, p95 1001.44, p99 1002.05, max 1002.92; IN_RECONCILIATION verdicts 87 (lease_ended 82, stale_version 5)
+node 1 use (184 s): cpu 8.4% (peak 22.8), mem 37.8 MB (peak 46.2), rx 22838.1 kbit/s (peak 69568.4), tx 23202.1 kbit/s (peak 55238.0), queue 0.61 (peak 4)
+node 2 use (184 s): cpu 13.9% (peak 49.7), mem 36.2 MB (peak 44.6), rx 24594.9 kbit/s (peak 54967.1), tx 25920.6 kbit/s (peak 69076.2), queue 0.58 (peak 4)
+node 3 use (184 s): cpu 9.5% (peak 22.3), mem 36.4 MB (peak 45.1), rx 23390.8 kbit/s (peak 56801.9), tx 23850.1 kbit/s (peak 50161.2), queue 0.55 (peak 4)
+
+== across 3 runs: mean ± standard deviation (only runs under the same conditions belong together)
+  discovery p50 ms                   1.05 ± 0.02  over 3 runs
+  discovery p95 ms                   3.09 ± 0.18  over 3 runs
+  peer latency p50 ms (all calls)    0.77 ± 0.04  over 3 runs
+  silent peer calls %                23.58 ± 0.15  over 3 runs
+  Forward duplicate rate %           68.02 ± 0.20  over 3 runs
+  copies per message                 20.51 ± 1.03  over 3 runs
+  dissemination convergence p50 ms   4.75 ± 0.48  over 3 runs
+  needs granted %                    9.82 ± 1.11  over 3 runs
+  conflicts                          258.33 ± 37.58  over 3 runs
+  offline IN_RECONCILIATION          97.33 ± 13.80  over 3 runs
+  reconciliation delay p50 ms        0.82 ± 0.11  over 3 runs
+  node cpu mean %                    10.65 ± 0.08  over 3 runs
+  node mem mean MB                   37.11 ± 0.56  over 3 runs
+
+
+## lease audit
+== p2-conflict-r1
+   owners 29, events {'GRANTED': 1389, 'REFUSED_BUSY': 58053, 'RELEASED': 735, 'EXPIRED': 580, 'STALE': 308, 'RENEWED': 63}
+   no double hold: 1389 grants checked, 0 double holds (PASS)
+   conflicts: 308 STALE rows on 300 leases, by type {'ended_renew': 4, 'stale_renew': 212, 'ended_release': 40, 'stale_release': 52}; 5.087 per 1000 owner calls
+   lease reports: 2767 sent; on nodes {'3_of_3': 2766, '2_of_3': 0, '1_of_3': 0, '0_of_3': 1}; quorum (2+ of 3) 99.96%, all 3 99.96%
+   each lease's last version: quorum 99.93%, all 3 99.93% (1389 leases)
+== p2-conflict-r2
+   owners 22, events {'GRANTED': 1147, 'REFUSED_BUSY': 46654, 'RELEASED': 651, 'EXPIRED': 436, 'STALE': 257, 'RENEWED': 36}
+   no double hold: 1147 grants checked, 0 double holds (PASS)
+   conflicts: 257 STALE rows on 248 leases, by type {'stale_renew': 172, 'ended_release': 39, 'stale_release': 44, 'ended_renew': 2}; 5.272 per 1000 owner calls
+   lease reports: 2270 sent; on nodes {'3_of_3': 2270, '2_of_3': 0, '1_of_3': 0, '0_of_3': 0}; quorum (2+ of 3) 100.00%, all 3 100.00%
+   each lease's last version: quorum 100.00%, all 3 100.00% (1147 leases)
+== p2-conflict-r3
+   owners 22, events {'GRANTED': 1122, 'REFUSED_BUSY': 43280, 'RELEASED': 617, 'EXPIRED': 445, 'STALE': 231, 'RENEWED': 39}
+   no double hold: 1122 grants checked, 0 double holds (PASS)
+   conflicts: 231 STALE rows on 227 leases, by type {'stale_renew': 166, 'ended_release': 15, 'stale_release': 48, 'ended_renew': 2}; 5.101 per 1000 owner calls
+   lease reports: 2223 sent; on nodes {'3_of_3': 2221, '2_of_3': 0, '1_of_3': 0, '0_of_3': 2}; quorum (2+ of 3) 99.91%, all 3 99.91%
+   each lease's last version: quorum 99.82%, all 3 99.82% (1122 leases)
+== mean +- SD over 3 runs
+   grants_checked               1219.333 +- 147.466 (n=3)
+   double_holds                 0.000 +- 0.000 (n=3)
+   stale_rows                   265.333 +- 39.171 (n=3)
+   conflict_leases              258.333 +- 37.581 (n=3)
+   stale_per_1000_owner_calls   5.153 +- 0.103 (n=3)
+   updates_quorum_pct           99.958 +- 0.045 (n=3)
+   updates_all3_pct             99.958 +- 0.045 (n=3)
+   final_version_quorum_pct     99.917 +- 0.090 (n=3)
+   final_version_all3_pct       99.917 +- 0.090 (n=3)
+
+
+## directory (first run)
+nodes: 1, 2, 3; call rows 311710, sync rows 21, digest rows 123
+
+1. Call handling time on the nodes (discovery latency = query)
+  query: n=188071 p50 0.45 ms, p95 3.59 ms, p99 6.13 ms, max 14.90 ms
+    query on node 1: n=62683 p50 0.34 ms, p95 2.49 ms, p99 4.50 ms, max 14.90 ms
+    query on node 2: n=62683 p50 0.62 ms, p95 4.17 ms, p99 6.87 ms, max 12.31 ms
+    query on node 3: n=62705 p50 0.50 ms, p95 3.79 ms, p99 6.29 ms, max 13.07 ms
+  ack_notes: n=1188 p50 0.18 ms, p95 1.23 ms, p99 2.34 ms, max 5.67 ms
+  assignment_update: n=8298 p50 0.00 ms, p95 0.01 ms, p99 0.02 ms, max 0.63 ms
+  deregister: n=900 p50 0.00 ms, p95 0.01 ms, p99 0.02 ms, max 0.04 ms
+  heartbeat: n=11928 p50 0.00 ms, p95 0.18 ms, p99 0.68 ms, max 3.73 ms
+  leave_note: n=48222 p50 0.04 ms, p95 0.34 ms, p99 1.08 ms, max 6.46 ms
+  register: n=4881 p50 0.01 ms, p95 0.19 ms, p99 0.88 ms, max 2.43 ms
+  report_suspect: n=48222 p50 0.00 ms, p95 0.20 ms, p99 0.79 ms, max 4.39 ms
+
+2. Register propagation (first node's row to the last node's, same client_id and epoch)
+  registrations: 1625; reached all 3 nodes: 1625; fewer nodes: 0
+  spread first -> last node: n=1625 p50 1.19 ms, p95 5.57 ms, p99 9.15 ms, max 43.31 ms
+
+3. Presence-table convergence (digest samples)
+  samples: 123; all 3 nodes equal and ready at 4 (3.3%)
+  Register -> all digests equal: n=1625 p50 46750.82 ms, p95 144209.78 ms, p99 152221.05 ms, max 154881.45 ms  (resolution: the 5 s sample period)
+
+4. Anti-entropy rounds
+  node 1: rounds 7 (ok 7, start 1), moved entries in 0, pulled 0, pushed 0, duration p50 0.49 ms, max 0.93 ms
+  node 2: rounds 7 (ok 6, start 1), moved entries in 0, pulled 0, pushed 0, duration p50 0.47 ms, max 1.39 ms
+    start round: no_peer
+  node 3: rounds 7 (ok 7, start 1), moved entries in 0, pulled 0, pushed 0, duration p50 0.60 ms, max 0.99 ms
+

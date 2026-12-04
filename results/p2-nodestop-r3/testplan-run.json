@@ -1,0 +1,39 @@
+{
+ "run_id": "p2-nodestop-r3",
+ "test": "p2-nodestop",
+ "rep": 3,
+ "seed": 3,
+ "what": "F2: node 2's program stopped at 40% for 30 s, then restarted: clients go on through nodes 1 and 3",
+ "tier": 1,
+ "started": "2026-12-04T19:18:28+0200",
+ "control_pc_commit": "22b35fa",
+ "events": [
+  {
+   "event": "node_stop",
+   "node": 2,
+   "wall_ts_us": 1796404812949621
+  },
+  {
+   "event": "node_start",
+   "node": 2,
+   "ok": true,
+   "wall_ts_us": 1796404843763986
+  }
+ ],
+ "load_start_us": 1796404737791666,
+ "sim": {
+  "clients_total": 300,
+  "secs": 180,
+  "owner_share": 0.3,
+  "need_every_ms": 10000,
+  "offline_every_ms": 0,
+  "kill_share": 0.2,
+  "extra": "",
+  "clients_per_pc": 100
+ },
+ "load_end_us": 1796404920519371,
+ "ok": true,
+ "note": "55 files collected",
+ "took_s": 220.2,
+ "ended": "2026-12-04T19:22:08+0200"
+}
