@@ -82,6 +82,8 @@ async fn main() -> Result<(), Error> {
 
     let offers: Vec<pb::Offer> = offer_cfgs.iter().map(|o| offer(me, identity.zone, o)).collect();
     let owner = Arc::new(TempOwner::new(&offers));
+    // Every owner decision, as the simulator logs it (client::lease_log).
+    owner.set_log(Arc::new(client::lease_log::LeaseLog::open(format!("{log_dir}/leases-{me}.csv"), &run_id)?));
     owner.set_recovery_ready(false);
     let cloud: Vec<String> = cluster.nodes.iter().map(|n| n.addr.clone()).collect();
     let assignment_sender = cloud_assign::AssignmentSender::new(&cloud)?;

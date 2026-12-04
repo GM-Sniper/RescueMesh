@@ -296,6 +296,28 @@ impl LeaseManager {
         &self.reconciliation
     }
 
+    /// How many updates are queued (not yet taken). With [`Self::updates_from`], the lease log
+    /// reads the updates one call queued without taking them.
+    pub fn queued_updates(&self) -> usize {
+        self.updates.len()
+    }
+
+    /// The queued updates from position `start` on (empty if `start` is past the end).
+    pub fn updates_from(&self, start: usize) -> &[pb::AssignmentUpdate] {
+        &self.updates[start.min(self.updates.len())..]
+    }
+
+    /// Units this owner offers of `resource_id` (0 if it offers none).
+    pub fn capacity(&self, resource_id: u64) -> u32 {
+        self.offers.get(&resource_id).map_or(0, |o| o.quantity)
+    }
+
+    /// The owner's record of `lease_id`, live or ended: (version, holder, resource_id, units).
+    /// None if this owner never granted it (or not since its restart).
+    pub fn lease_info(&self, lease_id: &str) -> Option<(u64, u32, u64, u32)> {
+        self.leases.get(lease_id).map(|l| (l.version, l.holder, l.resource_id, l.quantity))
+    }
+
     pub fn live(&self, now_ms: u64) -> Vec<EndedLease> {
         let mut v: Vec<EndedLease> = self
             .leases

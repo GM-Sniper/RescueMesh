@@ -13,13 +13,14 @@
 //!   three cloud nodes. `reload` puts active records back after a restart.
 
 use std::sync::{
-    Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::pb;
 
+use crate::lease_log::{LeaseLog, LeaseRow};
 use crate::leases::{EndedLease, LeaseManager, ReconciliationRecord};
 
 /// One lease this owner granted, as `status` prints it.
@@ -58,6 +59,8 @@ struct State {
 pub struct TempOwner {
     state: Mutex<State>,
     recovery_ready: AtomicBool,
+    /// The lease log (`lease_log.rs`), once the program sets one. No log = no rows.
+    log: OnceLock<Arc<LeaseLog>>,
 }
 
 impl TempOwner {
@@ -70,7 +73,14 @@ impl TempOwner {
         TempOwner {
             state: Mutex::new(State { mgr, origin: Instant::now(), origin_ms: wall_ms() }),
             recovery_ready: AtomicBool::new(true),
+            log: OnceLock::new(),
         }
+    }
+
+    /// Every decision from now on is written to `log` (one row each). Set once; later calls
+    /// are ignored.
+    pub fn set_log(&self, log: Arc<LeaseLog>) {
+        let _ = self.log.set(log);
     }
 
     /// Prevents new grants until the owner's durable assignment state has been recovered.
@@ -96,51 +106,158 @@ impl TempOwner {
 
     /// RequestResource.
     pub fn request(&self, req: &pb::ResourceRequest, now: Instant) -> pb::ResourceReply {
+        let mut s = self.state.lock().unwrap();
+        let now_ms = s.at(now);
         if !self.recovery_ready.load(Ordering::Acquire) {
-            return pb::ResourceReply {
+            let reply = pb::ResourceReply {
                 status: pb::ResourceStatus::RefusedBusy as i32,
                 busy_for_ms: 1_000,
                 ..Default::default()
             };
+            self.log_refusal(&s, req, "REFUSED_BUSY", now_ms);
+            return reply;
         }
-        let mut s = self.state.lock().unwrap();
-        let now_ms = s.at(now);
-        s.mgr.request(req, now_ms)
+        let start = s.mgr.queued_updates();
+        let reply = s.mgr.request(req, now_ms);
+        match pb::ResourceStatus::try_from(reply.status) {
+            Ok(pb::ResourceStatus::Granted) => {
+                self.log_updates(&s, start, "GRANTED", &req.message_id, Some(req.urgency), now_ms)
+            }
+            Ok(pb::ResourceStatus::RefusedUnknown) => self.log_refusal(&s, req, "REFUSED_UNKNOWN", now_ms),
+            _ => self.log_refusal(&s, req, "REFUSED_BUSY", now_ms),
+        }
+        reply
     }
 
     /// Renew: only the current version of a live lease. Never shortens it.
     pub fn renew(&self, req: &pb::RenewRequest, now: Instant) -> pb::RenewReply {
         let mut s = self.state.lock().unwrap();
         let now_ms = s.at(now);
-        s.mgr.renew(req, now_ms)
+        let start = s.mgr.queued_updates();
+        let reply = s.mgr.renew(req, now_ms);
+        if reply.status == pb::RenewStatus::Granted as i32 {
+            self.log_updates(&s, start, "RENEWED", &req.message_id, None, now_ms);
+        } else {
+            self.log_stale(&s, &req.lease_id, req.version, "renew", &req.message_id, now_ms);
+        }
+        reply
     }
 
     /// Release: only the current version of a live lease.
     pub fn release(&self, req: &pb::ReleaseRequest, now: Instant) -> pb::ReleaseReply {
         let mut s = self.state.lock().unwrap();
         let now_ms = s.at(now);
-        s.mgr.release(req, now_ms)
+        let start = s.mgr.queued_updates();
+        let reply = s.mgr.release(req, now_ms);
+        if reply.status == pb::ReleaseStatus::Ok as i32 {
+            self.log_updates(&s, start, "RELEASED", &req.message_id, None, now_ms);
+        } else {
+            self.log_stale(&s, &req.lease_id, req.version, "release", &req.message_id, now_ms);
+        }
+        reply
     }
 
     /// Ends every live lease whose time is up (this owner's clock).
     pub fn expire(&self, now: Instant) -> Vec<Ended> {
         let mut s = self.state.lock().unwrap();
         let now_ms = s.at(now);
-        s.mgr.expire(now_ms).into_iter().map(ended).collect()
+        let start = s.mgr.queued_updates();
+        let gone: Vec<Ended> = s.mgr.expire(now_ms).into_iter().map(ended).collect();
+        self.log_updates(&s, start, "EXPIRED", "", None, now_ms);
+        gone
     }
 
     /// The owner takes a resource back early: `lease_id`, or its only live lease if empty.
     pub fn revoke(&self, lease_id: &str, now: Instant) -> Option<Ended> {
         let mut s = self.state.lock().unwrap();
         let now_ms = s.at(now);
-        s.mgr.revoke(lease_id, now_ms).map(ended)
+        let start = s.mgr.queued_updates();
+        let taken = s.mgr.revoke(lease_id, now_ms).map(ended);
+        self.log_updates(&s, start, "REVOKED", "", None, now_ms);
+        taken
     }
 
     /// After a restart: active records selected from `Assignments.AuditAssignments(owner)`.
+    /// A record that ran out while the owner was away is ended at the next version (EXPIRED).
     pub fn reload(&self, records: &[pb::AssignmentUpdate], now: Instant) {
         let mut s = self.state.lock().unwrap();
         let now_ms = s.at(now);
+        let start = s.mgr.queued_updates();
         s.mgr.reload_active(records, now_ms);
+        self.log_updates(&s, start, "EXPIRED", "", None, now_ms);
+    }
+
+    // ---- the lease log (lease_log.rs); called with the state locked, so rows follow decisions
+
+    /// One row per AssignmentUpdate the last call queued (from position `start`). The update is
+    /// what the three nodes are told, so the log and the cloud's record cannot disagree.
+    fn log_updates(&self, s: &State, start: usize, event: &'static str, message_id: &str, urgency: Option<u32>, now_ms: u64) {
+        let Some(log) = self.log.get() else { return };
+        for u in s.mgr.updates_from(start) {
+            let live = u.state == pb::LeaseState::Active as i32;
+            log.record(LeaseRow {
+                owner: u.owner,
+                resource_id: u.resource_id,
+                lease_id: u.lease_id.clone(),
+                holder: u.holder,
+                version: u.version,
+                event,
+                urgency,
+                message_id: message_id.to_string(),
+                units: u.units,
+                capacity: s.mgr.capacity(u.resource_id),
+                owner_ms: now_ms,
+                ends_at_ms: live.then_some(u.expires_at_ms),
+                update_id: u.request_id.clone(),
+                ..Default::default()
+            });
+        }
+    }
+
+    /// A refused request: no lease, nothing sent to the cloud.
+    fn log_refusal(&self, s: &State, req: &pb::ResourceRequest, event: &'static str, now_ms: u64) {
+        let Some(log) = self.log.get() else { return };
+        log.record(LeaseRow {
+            owner: s.mgr.owner_id(),
+            resource_id: req.resource_id,
+            holder: req.from,
+            event,
+            urgency: Some(req.urgency),
+            message_id: req.message_id.clone(),
+            units: req.quantity.max(1),
+            capacity: s.mgr.capacity(req.resource_id),
+            owner_ms: now_ms,
+            ..Default::default()
+        });
+    }
+
+    /// A renew or release that was refused: the version check failed (STALE). The type says why.
+    fn log_stale(&self, s: &State, lease_id: &str, sent: u64, action: &str, message_id: &str, now_ms: u64) {
+        let Some(log) = self.log.get() else { return };
+        let info = s.mgr.lease_info(lease_id);
+        let conflict_type = match (info, action) {
+            (None, _) => "unknown_lease",
+            (Some((cur, ..)), "renew") if sent != cur => "stale_renew",
+            (Some((cur, ..)), _) if sent != cur => "stale_release",
+            (Some(_), "renew") => "ended_renew",
+            (Some(_), _) => "ended_release",
+        };
+        let (current, holder, resource_id, units) = info.map_or((None, 0, 0, 0), |(v, h, r, u)| (Some(v), h, r, u));
+        log.record(LeaseRow {
+            owner: s.mgr.owner_id(),
+            resource_id,
+            lease_id: lease_id.to_string(),
+            holder,
+            version: sent,
+            event: "STALE",
+            conflict_type,
+            message_id: message_id.to_string(),
+            units,
+            capacity: s.mgr.capacity(resource_id),
+            owner_ms: now_ms,
+            current_version: current,
+            ..Default::default()
+        });
     }
 
     /// Assignment updates queued since the last call (grant, renew, release, expiry, revoke).
@@ -325,6 +442,61 @@ mod tests {
 
         assert_eq!(o.free(7, t), 2);
         assert_eq!(o.live(t)[0].quantity, 3);
+    }
+
+    #[test]
+    fn every_decision_is_one_lease_log_row_tied_to_its_cloud_update() {
+        let o = owner();
+        let log = Arc::new(LeaseLog::in_memory());
+        o.set_log(log.clone());
+        let t = Instant::now();
+        let lease = o.request(&ask(10_002, 4_000), t).lease.unwrap();
+        o.request(&ask(10_003, 4_000), t); // busy
+        let renew = |version| pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id.clone(), version, duration_ms: 1_000 };
+        o.renew(&renew(1), t);
+        o.renew(&renew(1), t); // the old version again: STALE
+        o.release(&pb::ReleaseRequest { message_id: "x".into(), lease_id: lease.lease_id.clone(), version: 2 }, t);
+        o.release(&pb::ReleaseRequest { message_id: "y".into(), lease_id: "never-granted".into(), version: 1 }, t);
+        let again = o.request(&ask(10_003, 1_000), t).lease.unwrap();
+        o.expire(t + Duration::from_millis(1_000));
+
+        let rows = log.rows();
+        let events: Vec<_> = rows.iter().map(|r| (r.event, r.conflict_type, r.version)).collect();
+        assert_eq!(
+            events,
+            vec![
+                ("GRANTED", "", 1),
+                ("REFUSED_BUSY", "", 0),
+                ("RENEWED", "", 2),
+                ("STALE", "stale_renew", 1),
+                ("RELEASED", "", 3),
+                ("STALE", "unknown_lease", 1),
+                ("GRANTED", "", 1),
+                ("EXPIRED", "", 2),
+            ]
+        );
+        assert_eq!(rows[3].current_version, Some(2), "the stale row shows both versions");
+        assert_eq!((rows[1].holder, rows[1].capacity), (10_003, 1));
+        assert!(rows[0].ends_at_ms.is_some() && rows[4].ends_at_ms.is_none(), "only live leases have an end time");
+        assert_eq!(rows[6].lease_id, again.lease_id);
+        // Each state change names the update sent to the nodes; refusals and STALE send none.
+        let updates = o.take_updates();
+        let sent: Vec<&str> = updates.iter().map(|u| u.request_id.as_str()).collect();
+        let logged: Vec<&str> = rows.iter().filter(|r| !r.update_id.is_empty()).map(|r| r.update_id.as_str()).collect();
+        assert_eq!(logged, sent);
+    }
+
+    #[test]
+    fn a_renewal_after_the_owner_ended_the_lease_is_an_ended_conflict() {
+        let o = owner();
+        let log = Arc::new(LeaseLog::in_memory());
+        o.set_log(log.clone());
+        let t = Instant::now();
+        let lease = o.request(&ask(10_002, 1_000), t).lease.unwrap();
+        // The holder still sends version 1, but the lease ran out at 1 s on the owner's clock.
+        o.renew(&pb::RenewRequest { message_id: "r".into(), lease_id: lease.lease_id, version: 1, duration_ms: 0 }, t + Duration::from_millis(1_500));
+        let last = log.rows().pop().unwrap();
+        assert_eq!((last.event, last.conflict_type, last.current_version), ("STALE", "ended_renew", Some(1)));
     }
 
     #[test]

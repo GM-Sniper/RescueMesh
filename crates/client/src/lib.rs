@@ -16,6 +16,7 @@ pub mod workflow; // P1, #101: incident -> cloud plan -> owner, peer to peer
 pub mod offline; // P3, Phase 2: what notes mean, held leases, offline log and reconnect check
 pub mod owner; // P2, Phase 2: owner-side lease manager and status
 pub mod leases; // P2, Phase 2: authoritative lease state and AssignmentUpdate records
+pub mod lease_log; // the owner's lease log (leases-<pc>.csv): conflicts and the no-double-hold audit
 pub mod cloud_assign; // P2, Phase 2: assignment delivery and restart audit recovery
 pub mod dissemination; // P6, Phase 2: forwarding with a hop limit and duplicate suppression
 

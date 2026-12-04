@@ -48,6 +48,7 @@
 //!   incidents-<pc>.csv      --flow incident: one row per responder, the same columns as P1's peer program
 //!   client-faults-<pc>.csv  every fault the simulator applied
 //!   offline-<pc>.csv        P3's offline log: notes, actions while offline, reconnect verdicts
+//!   leases-<pc>.csv         every owner decision (client::lease_log): conflicts, the no-double-hold audit
 //! and `<out>/<run_id>/sim-meta-<pc>.txt`: the command, seed, git commit and totals.
 
 use std::collections::HashMap;
@@ -65,6 +66,7 @@ use client::acquire::{Acquired, Answer, Need, acquire};
 use client::cloud_assign::{self, AssignmentSender};
 use client::dissemination::{self, Dissemination, DisseminationLog, Peer, PeerSource, WithDissemination};
 use client::offline::{LeaseChecker, Offline, OfflineCsv, OfflineSettings, OwnerInbox, OwnerView, ReconnectReport};
+use client::lease_log::LeaseLog;
 use client::owner::TempOwner;
 use client::peer::{CallResult, PeerConfig, PeerHandler, PeerLog, PeerNode, new_message_id};
 use client::presence::{DirectoryResolver, Presence};
@@ -214,6 +216,9 @@ async fn main() -> anyhow::Result<()> {
     let node_addrs: Vec<(u32, &str)> = nodes.iter().map(|(n, a)| (*n, a.as_str())).collect();
     let cloud = ClientMiddleware::for_nodes(&node_addrs, workflow::submit_policy())?;
     let offline_csv = Arc::new(OfflineCsv::open(logs.join(format!("offline-{}.csv", args.pc)), &run_id)?); // P3's, shared by every client
+    // Every owner decision (grant, refusal, renew, release, expiry, STALE): conflicts and the
+    // no-double-hold audit (client::lease_log), shared by every owner of this process.
+    let lease_log = Arc::new(LeaseLog::open(logs.join(format!("leases-{}.csv", args.pc)), &run_id)?);
     let totals = Arc::new(Totals::default());
     let (stop_tx, stop_rx) = watch::channel(false);
 
@@ -234,7 +239,7 @@ async fn main() -> anyhow::Result<()> {
     let mut clients = Vec::new();
     for i in 0..args.clients {
         let id = args.first_id + i;
-        let c = start_client(&args, &cluster, &nodes, id, i, &peer_log, &diss_log, &offline_csv, &totals)
+        let c = start_client(&args, &cluster, &nodes, id, i, &peer_log, &diss_log, &offline_csv, &lease_log, &totals)
             .await
             .with_context(|| format!("client {id}"))?;
         clients.push(c);
@@ -306,6 +311,7 @@ async fn main() -> anyhow::Result<()> {
     }
     while leaving.join_next().await.is_some() {}
     peer_log.flush();
+    lease_log.flush();
 
     let t = |a: &AtomicU64| a.load(Ordering::Relaxed);
     let summary = format!(
@@ -548,6 +554,7 @@ async fn start_client(
     peer_log: &Arc<PeerLog>,
     diss_log: &Arc<DisseminationLog>,
     offline_csv: &Arc<OfflineCsv>,
+    lease_log: &Arc<LeaseLog>,
     totals: &Arc<Totals>,
 ) -> anyhow::Result<SimClient> {
     let mut rng = Rng::new(args.seed, id, 0);
@@ -579,6 +586,7 @@ async fn start_client(
     let peers = Arc::new(ZonePeers::default());
     let (diss, mut delivered) = Dissemination::new(id, dissemination_config(args), peers.clone(), diss_log.clone());
     let owner_side = Arc::new(TempOwner::new(&offers));
+    owner_side.set_log(lease_log.clone()); // before the listener opens: no decision goes unlogged
     let sim_handler = Arc::new(SimHandler { owner: owner_side.clone(), offline: OnceLock::new() });
     let handler = Arc::new(WithDissemination::new(sim_handler.clone(), diss.clone()));
     let listen: SocketAddr = format!("0.0.0.0:{port}").parse()?;
