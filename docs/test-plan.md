@@ -50,7 +50,7 @@ tiers. **Main** (3 runs each, run first, about 2.3 h): e2e, p1-ramp, p1-failreco
 p1-reliability, p1-imbalance, p2-base, p2-scale100/200, p2-churn, p2-conflict, p2-nodestop (now
 with churn), p2-nodemute, p2-storage. **Extra** (2 runs each, about 2.4 h): p2-scale400/500/600,
 hops and fan-out, p2-clientfreeze, p2-load5s/2s, p2-autofaults, the p1 weights, p1-ramp-plenty and
-a 15-minute soak. Phase 1 tests now resolve incidents after up to 1 s with 100 resources. The
+a 25-minute soak. Phase 1 tests now resolve incidents after up to 1 s with 100 resources. The
 "Tier" column below is from the first plan.
 
 | ID | Tier | What it changes | What it proves | Evidence |

@@ -134,8 +134,8 @@ TESTS = [
          what="B5 (N7): B2 with the load score = service time only"),
     dict(id="p1-ramp-plenty", tier=2, kind="p1", load=P1_RAMP, resources=1000,
          what="B6 (N9): the ramp with 1000 resources, so conflicts are rare: is the ceiling the storage or the conflicts?"),
-    dict(id="p2-soak", tier=2, kind="p2", reps=1, sim={"secs": 900},
-         what="D5: 15 minutes at 300 clients: memory and update latency stay flat (fix 1 forgets ended leases after 10 min)"),
+    dict(id="p2-soak", tier=2, kind="p2", reps=1, sim={"secs": 1500},
+         what="D5: 25 minutes at 300 clients: memory and update latency stay flat after the first 10 min (fix 1 forgets ended leases after 10 min)"),
 ]
 TIER_NAMES = {"main": 1, "extra": 2, "tier1": 1, "tier2": 2}
 DEFAULT_REPS = {1: 3, 2: 2}
