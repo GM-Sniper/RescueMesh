@@ -220,6 +220,7 @@ class P2State:
         self.peers = {}        # name -> PeerSession
         self.events = deque(maxlen=400)
         self.exp = None        # the experiment queue's progress
+        self.story = {"step": None, "status": "idle", "run_id": None, "steps": {}}   # the Phase 2 story (story.py)
 
     def reset(self):
         with getattr(self, "lock", threading.RLock()):
@@ -232,6 +233,9 @@ class P2State:
             self.dir_calls = Counter()
             self.recon = deque(maxlen=40)
             self.runs = {}
+            self.zones = {}        # simulated client -> (x, y), from clients-<pc>.csv
+            self.waves = {}        # message_id -> {"rows": [...], "first": ms}: messages named clients started
+            self.pushes = {}       # message_id -> {"name", "zone", "t"}: from the named client's PUSHED line
 
     def bucket(self, s):
         b = self.sec.get(s)
@@ -268,6 +272,35 @@ class P2State:
             for e in c.get("ev") or []:
                 self.recon.append({"t": now_ms(), "text": e})
                 self.event("conflict", e)
+            if self.story.get("run_id") and c.get("run") != self.story["run_id"]:
+                return   # the story's zones and gossip come from its own run only (not an older folder)
+            for cid, x, y in c.get("zones") or []:
+                self.zones[cid] = (x, y)
+            for key, rows in (("rows", c.get("dr")), ("fwd", c.get("fr"))):
+                for r in rows or []:
+                    w = self.waves.get(r[2])
+                    if w is None:
+                        w = self.waves[r[2]] = {"rows": [], "fwd": [], "first": now_ms()}
+                        for k in sorted(self.waves, key=lambda k: self.waves[k]["first"])[:-12]:
+                            del self.waves[k]
+                    w[key].append(r)
+
+    def wave_view(self, mid):
+        """One message's spread for the story view: every copy (who from, hops left, new or
+        duplicate, when) and every client of its zone, so coverage = reached / members."""
+        w = self.waves.get(mid)
+        push = self.pushes.get(mid) or {}
+        if not w and not push:
+            return None
+        rows = sorted((w or {}).get("rows", []), key=lambda r: (r[8], r[1] == 0))
+        zone = tuple(push.get("zone") or ())
+        origin = next((r[3] for r in rows), None)
+        named = {str(p.info["id"]): n for n, p in self.peers.items()}
+        members = [cid for cid, z in self.zones.items() if z == zone]
+        members += [p.info["id"] for p in self.peers.values() if tuple(p.zone) == zone and p.state in ("online", "offline")]
+        fwd = sorted((w or {}).get("fwd", []), key=lambda r: r[4])
+        return {"id": mid, "zone": list(zone), "origin": origin, "rows": rows, "fwd": fwd, "members": sorted(set(members)),
+                "names": named, "from": push.get("name"), "t": push.get("t")}
 
     def ingest_node(self, st, msg):
         d = msg.get("dir")
@@ -322,7 +355,12 @@ class P2State:
                 "registers": sum(n for k, n in self.dir_calls.items() if k.lower().startswith("register")),
             }
             peers = {n: p.view() for n, p in self.peers.items()}
-            return {"series": ser, "kpi": kpi, "peers": peers, "clients": client_files_cached(),
+            st = copy.deepcopy(self.story)
+            zc = Counter("%d,%d" % z for z in self.zones.values())
+            st["zone_counts"] = dict(zc)
+            st["sim_clients"] = len(self.zones)
+            st["wave"] = self.wave_view(st.get("message")) if st.get("message") else None
+            return {"series": ser, "kpi": kpi, "peers": peers, "clients": client_files_cached(), "story": st,
                     "events": list(self.events)[-150:], "recon": list(self.recon)[-20:], "runs": dict(self.runs),
                     "exp": copy.deepcopy(self.exp), "presets": PRESETS}
 
@@ -430,7 +468,8 @@ exec ./target/release/peer --me @@me@@ --cluster @@cfg@@ --log-dir results/@@rid
         elif head in ("NONE", "OFFLINE") and "tried=" in line:
             E("warn", "%s found no resource: %s" % (self.name, line), self.name, None)
         elif head == "RELEASED":
-            h = self.held.pop(kv.get("lease"), None) or next((v for k, v in self.held.items() if k.startswith(kv.get("lease", "~"))), None)
+            key = next((k for k in self.held if k.startswith(kv.get("lease", "~"))), None)
+            h = self.held.pop(key, None) if key else None
             E("release", "%s: %s" % (self.name, line), self.name, h and h["owner"])
         elif head == "RENEWED":
             for k, h in self.held.items():
@@ -453,6 +492,17 @@ exec ./target/release/peer --me @@me@@ --cluster @@cfg@@ --log-dir results/@@rid
             E("move", "%s: %s" % (self.name, line), self.name, "cloud")
         elif head == "FOUND":
             E("query", "%s queried the directory: %s" % (self.name, line[6:]), self.name, "cloud")
+            hits = [{"id": int(i), "zone": [int(x), int(y)], "epoch": int(e), "name": self.who(i)}
+                    for i, x, y, e in re.findall(r"(\d+)@\((\d+),(\d+)\)e(\d+)", line)]
+            P.story["found"] = {"by": self.name, "answered_by": (re.search(r"node(\d+)", line) or [None, None])[1],
+                                "hits": hits, "t": now_ms()}
+        elif head == "PUSHED":
+            z = re.search(r"zone=\((\d+),(\d+)\)", line)
+            mid = kv.get("message")
+            if mid:
+                P.pushes[mid] = {"name": self.name, "zone": [int(z.group(1)), int(z.group(2))] if z else list(self.zone), "t": now_ms()}
+                P.story["message"] = mid
+            E("summary", "%s sent an incident report to its zone (message %s)" % (self.name, (mid or "?")[:8]), self.name, None)
         elif head == "DEREGISTERED":
             self.state = "quit"
             E("info", "%s left the directory (Deregister)" % self.name, self.name, "cloud")

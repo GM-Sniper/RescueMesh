@@ -49,6 +49,7 @@ with open(os.path.join(HERE, "agent.py"), encoding="utf-8") as _f:
 sys.path.insert(0, HERE)
 import phase2  # noqa: E402  (Phase 2: live data, named clients, experiments, collection)
 import results  # noqa: E402  (the Results tab: numbers and figures from collected runs)
+import story  # noqa: E402  (the Phase 2 Story tab: the guided demo)
 
 NODE_IDS = (1, 2, 3)
 CLIENT_NAMES = ("A", "B", "C")
@@ -1138,7 +1139,7 @@ PYEOF
 }
 
 
-class Actions(phase2.Phase2Actions):
+class Actions(phase2.Phase2Actions, story.StoryActions):
     def __init__(self, hub):
         self.hub = hub
 
@@ -1692,6 +1693,7 @@ TITLES = {
     "collect": "Collect logs", "demo_run": "Demo run", "demo_stop": "Stop the demo run",
 }
 TITLES.update(phase2.TITLES2)
+TITLES["p2_story"] = "Phase 2 story"
 
 
 # ======================================================================== demo run

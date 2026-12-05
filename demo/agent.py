@@ -313,7 +313,8 @@ def client_reader(name):
 
     # Phase 2: the newest run folder's logs (the simulator writes results/<run>/logs/, and the
     # panel starts the named peers with the same --log-dir). Counted here, sent as totals.
-    p2s = {"dir": None, "tails": {}, "started": True, "sim_out": None}
+    p2s = {"dir": None, "tails": {}, "started": True, "sim_out": None,
+           "named": {}}   # message IDs started by a named client (dissemination-* is read before peer-*)
 
     def p2_dir():
         best, best_t = None, 0
@@ -348,17 +349,27 @@ def client_reader(name):
         except OSError:
             names = []
         c = {"run": os.path.basename(os.path.dirname(d)), "ans": 0, "silent": 0, "lat": [], "cloud": {}, "qlat": [],
-             "needs": {}, "acq": [], "new": 0, "dup": 0, "orig": 0, "off": {}, "cf": {}, "ev": []}
+             "needs": {}, "acq": [], "new": 0, "dup": 0, "orig": 0, "off": {}, "cf": {}, "ev": [], "dr": [], "fr": [], "zones": []}
         for f in names:
             path = os.path.join(d, f)
             t = p2s["tails"].get(path)
             if t is None:
-                t = p2s["tails"][path] = Tail(path, from_end=first)
+                # clients-<pc>.csv (each simulated client's zone) is small and written once at the
+                # start: always read it whole, so the story view knows who is in which zone.
+                t = p2s["tails"][path] = Tail(path, from_end=first and not f.startswith("clients-"))
             kind = f.split("-")[0]
             for line in t.read(2000000):
                 p = line.split(",")
                 try:
                     if f.startswith("peer") and len(p) >= 11:       # peer-calls / peer-<client>
+                        # The story view's gossip replay: who passed a named client's message to
+                        # whom (out) and the copies a receiver dropped as repeats (in, repeat=1).
+                        # [client, peer, message, 0 = sent / 1 = repeat dropped, ms]
+                        if p[3] == "Forward" and p[6] in p2s["named"] and len(c["fr"]) < 3000:
+                            if p[2] == "out":
+                                c["fr"].append([int(p[1]), int(p[4] or 0), p[6], 0, int(p[10]) // 1000])
+                            elif p[2] == "in" and p[8] == "1":
+                                c["fr"].append([int(p[1]), 0, p[6], 1, int(p[10]) // 1000])
                         if p[2] == "out":
                             if p[7] in ("SILENT", "DISCONNECTED") or p[7].startswith("ERR"):
                                 c["silent"] += 1
@@ -381,6 +392,18 @@ def client_reader(name):
                             c["new"] += 1
                         elif p[8] == "duplicate":
                             c["dup"] += 1
+                        # Every copy of a message a named client started (their IDs are below the
+                        # simulator's 11000), for the story view's gossip replay:
+                        # [client, originate?, message, origin, hops_left, from, result, forwarded_to, ms]
+                        if int(p[4] or 0) < 11000 and len(c["dr"]) < 3000:
+                            p2s["named"][p[3]] = True
+                            while len(p2s["named"]) > 200:
+                                p2s["named"].pop(next(iter(p2s["named"])))
+                            c["dr"].append([int(p[1]), 1 if p[2] == "originate" else 0, p[3], int(p[4]), int(p[6] or 0),
+                                            int(p[7] or 0), {"new": 0, "duplicate": 1}.get(p[8], 2), int(p[9] or 0),
+                                            int(p[10]) // 1000])
+                    elif kind == "clients" and len(p) >= 4:           # clients-<pc>: client, zone x, zone y
+                        c["zones"].append([int(p[1]), int(p[2]), int(p[3])])
                     elif kind == "offline" and len(p) >= 9:
                         k = p[6] if p[2] == "decided" else p[2]
                         c["off"][k] = c["off"].get(k, 0) + 1

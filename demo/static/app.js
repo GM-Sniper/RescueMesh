@@ -849,6 +849,7 @@ function render(snap) {
   if (S.view === "console") renderConsoles(snap);
   renderRun(snap);
   if (typeof renderP2 === "function") renderP2(snap, S.view);   // p2.js: Peers (P2) and Experiments tabs
+  if (S.view === "story" && typeof renderStory === "function") renderStory(snap);   // story.js: Phase 2 Story tab
 }
 
 function onSnap(snap) {

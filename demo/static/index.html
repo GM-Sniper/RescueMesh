@@ -19,6 +19,7 @@
     </div>
   </div>
   <nav class="tabs" id="tabs">
+    <button data-view="story" class="story-tab">Phase 2 Story</button>
     <button data-view="live" class="active">Cloud (P1)</button>
     <button data-view="p2">Peers (P2)</button>
     <button data-view="exp">Experiments <span class="tab-badge" id="exp-badge"></span></button>
@@ -35,6 +36,46 @@
 </header>
 
 <main>
+<!-- ===================================================== PHASE 2 STORY (story.js) -->
+<section class="view" id="v-story">
+  <div class="st-top">
+    <div class="st-head">
+      <div class="st-kicker">RescueMesh · Phase 2</div>
+      <h1>Clients that help each other</h1>
+    </div>
+    <ol class="st-steps" id="st-steps"></ol>
+    <div class="st-tools">
+      <button class="btn ghost xs" id="st-notes-btn" title="N">Speaker notes</button>
+      <button class="btn ghost xs" id="st-full-btn" title="F">Full screen</button>
+    </div>
+  </div>
+  <div class="st-body">
+    <div class="st-stage card">
+      <svg id="st-svg" viewBox="0 0 1000 640" preserveAspectRatio="xMidYMid meet"></svg>
+      <div class="st-caption" id="st-caption"></div>
+    </div>
+    <aside class="st-side">
+      <div class="card st-card">
+        <div class="st-num" id="st-num"></div>
+        <h2 id="st-title"></h2>
+        <p class="st-explain" id="st-explain"></p>
+        <div class="row wrap">
+          <button class="btn go big" id="st-go">▶</button>
+          <button class="btn info" id="st-replay">↻ Replay</button>
+          <label class="fld hidden" id="st-crowd-wrap">responders per client PC<input id="st-crowd" type="number" min="10" max="200" value="100"></label>
+        </div>
+        <div class="st-state" id="st-state"></div>
+        <ul class="checks st-checks" id="st-checks"></ul>
+      </div>
+      <div class="card st-card">
+        <h3>What just happened</h3>
+        <div class="st-feed" id="st-feed"></div>
+      </div>
+    </aside>
+  </div>
+  <div class="st-notes hidden" id="st-notes-box"></div>
+</section>
+
 <!-- ===================================================== MISSION CONTROL -->
 <section class="view active" id="v-live">
   <div class="run-banner hidden" id="run-banner"></div>
@@ -418,5 +459,6 @@
 <script src="charts.js"></script>
 <script src="p2.js"></script>
 <script src="results.js"></script>
+<script src="story.js"></script>
 </body>
 </html>

@@ -21,6 +21,26 @@ programs the team built and reads the logs they already write.
    ```
    It can run on one of the node PCs (e.g. N1). Not on port 8080: that is SeaweedFS's volume port.
 
+## The Phase 2 demo: the Story tab
+
+A five-minute guided demo of what the clients do for each other, made to be shown on a projector.
+Open `http://localhost:8090/#story` (keys: **Enter** runs the step, **← →** move between steps,
+**N** speaker notes, **F** full screen, **R** replays the gossip).
+
+| Step | What happens | What the audience sees |
+|---|---|---|
+| ★ The scene (press it before the audience arrives, ~1 min) | Brings the cloud up if needed, starts a quiet crowd of 300 simulated responders (registered, nothing scheduled), then the 4 named clients | The city grid with the crowd by zone, the 4 organisations, the 3 directory copies with the same entries and digest |
+| 1 Discover | The shelter asks the directory who owns an ambulance | The node that answered, and both owners (hospital, clinic) ringed |
+| 2 Borrow | The fire station asks the hospital directly and gets a 20 s lease | A green lease link with its countdown |
+| 3 Spread the word | The fire station sends an incident report to its zone | A replay of the real spread, hop by hop: who passed it to whom (the senders' peer-call logs), the repeats dropped, the clients not reached, the coverage and real time |
+| 4 Same ambulance | The shelter and the fire station claim the hospital's ambulance at the same moment | One lease, one "busy" refusal, the loser served by the clinic |
+| 5 Offline | The holder goes offline for 26 s and uses the ambulance offline; its 15 s lease ends and the hospital lends it to the other client; on reconnect the check flags the clash | The four phases ticking, then IN_RECONCILIATION |
+
+It only sends the peer program's own commands and reads what the programs print and log; nothing
+is killed. Each step ticks its own checks and can be run again. Everything is in one run folder
+(`results/story-<date>-<time>/` on the client PCs), so its logs can be collected like any run.
+`?step=3#story` opens a step directly.
+
 ## Using it
 
 - **Setup:** fill in the 6 IPs (and SSH user if it differs), save, then press **One-click bring-up**.
@@ -61,7 +81,8 @@ If the page shows "panel server unreachable" behind a proxy, open `http://localh
 | `server.py` | settings, SSH commands, joins the live data, serves the page |
 | `agent.py` | sent over SSH to each lab PC; streams new log rows and CPU/memory once a second |
 | `phase2.py` | Phase 2: live data, the named clients over SSH, the experiment queue, collecting a run |
+| `story.py` | the Story tab's steps (the Phase 2 demo) |
 | `results.py` | reads run folders: every metric, figure data, mean ± SD, the report bundle |
-| `static/` | the page (`index.html`, `style.css`, `app.js`, `p2.js`, `results.js`, `charts.js`) |
+| `static/` | the page (`index.html`, `style.css`, `app.js`, `p2.js`, `results.js`, `charts.js`, `story.js`) |
 | `settings.json` | your saved settings (created on first save, not committed) |
 | `collected/` | logs downloaded with **Collect logs** |
