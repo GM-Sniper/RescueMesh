@@ -230,3 +230,81 @@ written during the run are in `results/FOLLOW-UPS.md`.
 - **L8. A transient storage error at a node start.** "LIST incarnations/2/: HTTP 404" right after
   the bucket reset that follows the storage test (p2-scale400-r1). The runner's retry started the
   node 11 s later.
+
+## Dec 5: the second round of fixes, after the rerun
+
+### L6 found: the gossip relay sent every copy to the same few peers (fixed)
+
+- **What we saw:** coverage stayed at about 78% at 300 clients whatever the hop limit (2, 3, 4) or
+  fan-out (2, 3, 4). It fell as zones grew: 95% at 100 clients, 73% at 400 and more.
+- **Reproduced on one laptop:** 3 simulators of 100 clients, started 1 s apart as the lab's 3
+  client PCs are. Coverage 77.2% (lab 78.2%), 34.7 copies per message (lab 35.2), 73.8% repeats (lab
+  73.8%).
+- **Why, two causes together:**
+  1. **Members join at different times.** A client subscribes at the zone members already
+     registered, so the first PC's clients never subscribed at the later PCs' clients. Messages
+     from a later PC reached about 33% of the first PC's zone members. That is realistic (clients
+     join over time), and it is what passing messages on should cover.
+  2. **Passing on did not spread.** A client picks the peers it passes a message to by a hash of
+     (message ID, peer). Every client of a zone sees about the same candidates, so every client
+     passing on the same message picked the same 3 peers. Passing on reached almost nobody new,
+     which is why the hop limit and fan-out changed nothing.
+- **Fix:** the hash now includes the client's own ID: (message ID, this client, peer). Each client
+  still picks the same peers for one message every time, so runs repeat.
+  - Code: `crates/client/src/dissemination/mod.rs` (`pick_targets`), with a new test.
+  - Nothing else changed: no node, no protocol, and the defaults are the same (hop limit 3,
+    fan-out 3).
+- **Effect, same laptop setup:**
+
+  | | Coverage | Messages reaching every zone member | Copies per message | Copies per client reached |
+  |---|---|---|---|---|
+  | Before | 77.2% | 37% | 34.7 | 3.82 |
+  | After | 97.1% | 81% | 39.2 | 3.43 |
+
+  More of the zone is reached with fewer copies per client reached.
+- **The hop and fan-out sweep is rerun with this fix** (base, hops 2/4, fan-out 2/4). The defaults
+  stay; if another setting wins on coverage against copies, the report names it as the
+  recommended setting.
+- **Coverage figures from before this fix are not used:** the scale, churn and load runs of the
+  first rerun still show about 73-78%.
+
+### L5, node memory: not fixed, reported as a known limitation
+
+- Two things on a node grow by one entry per incident:
+  - the election history (`crates/node/src/election.rs`, never cleaned: a leftover TODO);
+  - the peer copy of every committed plan and resolution (`crates/node/src/peer_sync.rs`). This
+    one is by design: it is a copy of the store's records, so a restarted node can refill from a
+    peer (Phase 1 feedback N12).
+- In the 25-minute soak that is about 74 MB per node over about 36,000 incidents, about 2 KB per
+  incident (about 3 MB/min at 300 clients). Lease-update latency stays flat, which is what fix 1
+  was for.
+- Pruning only the election history would slow the growth, but not stop it. Kept as future work:
+  prune decided elections after a few minutes, and keep the peer copies as periodic snapshots.
+
+### L1: the Phase 1 failure tests now run below capacity
+
+- With 100 resources, p1-failrecover and p1-reliability ran past capacity (18-22% met), so their
+  numbers mixed the failure with the queue collapse.
+- They now run with 1000 resources, as p1-ramp-plenty does, and so do p1-imbalance and the three
+  weights tests. p1-ramp keeps 100 resources: it is the "past capacity" test.
+- Failover stays about 2.1 s: it is bounded by the client's 2 s per-attempt timeout.
+
+### New tests and checks for the Phase 1 feedback
+
+- **p1-nodestop (N12):** node 2's program is stopped for 30 s under Phase 1 load and restarted. The
+  restarted node's log says where its copy came from ("peer-sync: copy refilled"); the client's
+  log shows nothing was lost.
+- **`scripts/lab/feedback_checks.py`:** reads a run's logs and prints:
+  - **N5:** for each mute, the requests in progress on the muted node, then every client request
+    the mute caught, each followed by its request_id through every node's log to the node that
+    finished it;
+  - **N6:** split elections, how many had a missing bid, how often a node waited the full 300 ms
+    bid timeout, late bids, and duration percentiles;
+  - **N8:** clock offsets before and after the run, with error bars;
+  - **N12:** the peer-copy refill lines.
+
+  `testplan.py analyze` runs it for every Phase 1 test.
+- **Named lists in `testplan.py`:**
+  - `run dec5`: base, hops 2/4, fan-out 2/4, then p1-failrecover, p1-reliability, p1-nodestop
+    (about 75 min).
+  - `run dec5-extra`: scale600, p1-imbalance and the three weights tests (about 35 min).
