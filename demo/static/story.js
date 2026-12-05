@@ -88,15 +88,15 @@ const STEPS = [
               ["ambulance owners found", !!fresh && f.hits.length >= 2, fresh ? f.hits.length + " owners" : "-"],
               ["directory copies identical", !!snap.p2.kpi.agree, snap.p2.kpi.agree ? "yes" : "not yet"]];
     } },
-  { id: "lend", group: "Part 2 · the scenarios", short: "6 Borrow", title: "Scenario 6 · Direct exchange: borrow",
-    explain: () => `The fire station needs an ambulance. It calls the nearest owner, the hospital, <b>directly</b>: no server in the middle. The hospital decides and grants a <b>lease</b>: the ambulance is the fire station's for 20 seconds, then it goes back unless the lease is renewed.`,
-    say: "The cloud was asked once, for the directory lookup. The request and the lease went between the two clients only. Watch the countdown on the green link.",
-    button: "Fire station: borrow an ambulance", wait: "asking the owner…",
+  { id: "lend", group: "Part 2 · the scenarios", short: "6 Borrow & renew", title: "Scenario 6 · Direct exchange: borrow and renew",
+    explain: () => `The fire station needs an ambulance. It calls the nearest owner, the hospital, <b>directly</b>: no server in the middle. The hospital decides and grants a <b>lease</b>: the ambulance is the fire station's for 20 seconds, then it goes back on its own. Still busy, the fire station <b>renews</b> the lease before it runs out: the hospital adds 20 seconds and the lease's <b>version goes up</b> (v1 → v2), so an old copy can always be told from the current one.`,
+    say: "The cloud was asked once, for the directory lookup. The request, the lease and the renewal went between the two clients only. Watch the countdown on the green link jump up by 20 s when it is renewed.",
+    button: "Fire station: borrow, then renew", wait: "asking the owner, then renewing…",
     checks: snap => {
       const l = storyOf(snap).lend, fresh = l && l.t >= sinceStep(snap, "lend");
       const lent = lentBy(snap, "hospital").concat(lentBy(snap, "clinic"));
       return [["the owner granted a lease", !!fresh, fresh ? `${nice(l.owner)} → Fire station` : "-"],
-              ["lease version", !!fresh, fresh ? l.v : "-"],
+              ["renewed before it ran out", !!fresh && !!l.renewed, fresh && l.renewed ? `${l.v} → ${l.renewed.v}` : "-"],
               ["both sides hold the same lease", !!fresh && lent.some(([id]) => id === l.lease), fresh && lent.some(([id]) => id === l.lease) ? "yes" : "ended"]];
     } },
   { id: "gossip", group: "Part 2 · the scenarios", short: "6 Gossip", title: "Scenario 6 · Direct exchange: gossip",
@@ -606,7 +606,7 @@ function renderScale(snap) {
 // not ready yet), waits for it to finish, leaves it on screen long enough to be read, then moves on.
 // Any click on a step, ← / → or P stops it.
 const DWELL = { prepare: 7000, pipeline: PSTAGES.length * 3200 + 7000, resolve: 8000, discover: 10000,
-                lend: 10000, gossip: 11000, offline: 9000, claim: 10000, scale: 14000 };
+                lend: 9000, gossip: 11000, offline: 9000, claim: 10000, scale: 14000 };
 const AUTO = { on: false, timer: null, i: 0, phase: "", started: 0, doneAt: 0 };
 function toggleAuto() { if (AUTO.on) stopAutoAll(); else startAutoAll(); }
 function stopAutoAll() {

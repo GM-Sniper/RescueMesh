@@ -481,6 +481,10 @@ exec ./target/release/peer --me @@me@@ --cluster @@cfg@@ --log-dir results/@@rid
             for k, h in self.held.items():
                 if k.startswith(kv.get("lease", "~")):
                     h["v"], h["ms"], h["at"] = w[2] if len(w) > 2 else h["v"], kv.get("ms"), now_ms()
+                    # the owner prints nothing when it renews: restart its side of the lease too
+                    for o in list(P.peers.values()):
+                        if k in o.lent:
+                            o.lent[k].update(at=now_ms(), ms=kv.get("ms") or o.lent[k].get("ms"), v=h["v"])
                     E("renew", "%s renewed lease %s (%s)" % (self.name, k[:8], h["v"]), self.name, h["owner"])
         elif head == "USED":
             E("info", "%s: %s" % (self.name, line), self.name)

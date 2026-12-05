@@ -294,10 +294,21 @@ class StoryActions:
         if not h:
             return False, "the fire station got no ambulance in 12 s"
         lease, v = next(iter(h.items()))
+        v = dict(v)                                   # a copy: the live record changes on renewal
         with self.p2().lock:
             self._st()["lend"] = {"holder": "fire-station", "owner": v["owner"], "lease": lease, "v": v["v"],
                                   "resource": v["resource"], "ms": v["ms"], "t": now_ms()}
-        return True, "%s lent ambulance %s to the fire station (lease %s %s, %s ms)" % (v["owner"], v["resource"], lease[:8], v["v"], v["ms"])
+        # A few seconds later, before the lease runs out, the fire station renews it: the owner
+        # grants a fresh period and the lease's version goes up by one.
+        time.sleep(5)
+        self._send(a, "fire-station", "renew %s" % lease[:8])
+        r = self._wait(lambda: (self._held("fire-station").get(lease) or {}).get("v") not in (None, v["v"]) and self._held("fire-station")[lease], 8)
+        if not r:
+            return False, "the fire station's renewal got no answer in 8 s"
+        with self.p2().lock:
+            self._st()["lend"]["renewed"] = {"v": r["v"], "ms": r["ms"], "t": now_ms()}
+        return True, "%s lent ambulance %s to the fire station (lease %s %s, %s ms), renewed to %s" % (
+            v["owner"], v["resource"], lease[:8], v["v"], v["ms"], r["v"])
 
     def _story_gossip(self, a, p, rec):
         t0 = now_ms()
