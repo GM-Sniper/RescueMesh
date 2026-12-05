@@ -30,7 +30,7 @@ def now_ms():
 
 NAMES = ("hospital", "clinic", "fire-station", "shelter")
 QUIET_SIM = {"owner_share": 0.3, "need_every_ms": 86400000, "offline_every_ms": 0, "kill_share": 0,
-             "disseminate": False, "secs": 7200}
+             "disseminate": False, "secs": 43200}
 STEPS = ("prepare", "pipeline", "resolve", "discover", "lend", "gossip", "claim", "offline", "scale")
 
 
