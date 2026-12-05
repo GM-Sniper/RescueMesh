@@ -186,3 +186,47 @@ aside as `results-<commit>` (nothing deleted) and the plan starts again.
 | R4 | Nodes 1-3 failed "clean tree": `scripts/lab-seaweedfs.sh` had mode 100755 locally, 100644 in git (same content). | `results/BUILD-CHECKS.md`, first check | The file is executable in git (the runner starts it as `./scripts/lab-seaweedfs.sh`). | `0b5a2d6` | none (before the plan) |
 | R5 | e2e-r1 failed: "the nodes did not start answering within 30 s". Node 1 could not listen: `Address already in use` on port 50051. Another group's node (`/home/cse1/G208-rescuemesh-run`, `./node --id n2`) listens on `10.7.57.240:50051` on client A. The e2e's port check only connected to `127.0.0.1:50051`, which that listener does not answer, so it passed. | `results-0b5a2d6/e2e-r1/client-A/e2e/node1.out` | The e2e uses its own cluster file `config/nodes.e2e.toml` (localhost, ports 50071-50073; no one else uses them). Its port check now tries to listen on `0.0.0.0:<port>` as the nodes do, so a listener on any address of the PC counts as busy. | `6feef8d` | e2e-r1 (failed) and the interrupted e2e-r2: all of `results-0b5a2d6/` |
 | R6 | The client-side "move an earlier attempt aside" step ran only for load runs, not for the e2e. On client A, `results/e2e-r1` still held the Dec 4 summary (`summary-folder/e2e-20261204-145733`) and the failed 23:00 attempt's files, and the new e2e wrote into the same folder, so the collected run mixed attempts. The new files themselves were correct (summary.md: commit 465b33c, 15 of 15). | `results-465b33c/e2e-r1/client-A/summary-folder/` | The step now runs first for every kind of run, the e2e included. | `cea3e10` | e2e-r1 (and the interrupted e2e-r2): all of `results-465b33c/` |
+
+## Findings of the rerun (all runs on `cddb1cf`; not fixed yet)
+
+The full report with every number is in `results/analysis/REPORT.md`. The follow-ups as they were
+written during the run are in `results/FOLLOW-UPS.md`.
+
+- **L1. Past capacity, the Phase 1 queue collapses.** This is a limitation, by decision, to test
+  separately later.
+  - With 100 resources at 2 per plan, capacity is about 50-60 met/s.
+  - Above it, a "queued" answer returns in about 2 ms and the loadgen sends again at once. The
+    queue has no admission limit and is served oldest first.
+  - p1-ramp met 29.9 ± 0.9%, and its stages swing (stage 2: 45.7 ± 17.0 met/s). 20 requests timed
+    out at the peak (p1-ramp-r3: 2; p1-weights-service-r1: 18).
+  - p1-ramp-plenty (1000 resources) meets 100% at up to 158 met/s.
+  - To test later: cap the queue or answer "retry later"; pace the loadgen after "queued".
+- **L2. Busy refusals per grant did not fall (fix 5).**
+  - 22-31 per grant at 300 clients (Dec 4: 17.7 and 22.3). They grow with clients (6.7 at 100 to
+    50 at 600) and with load (74-93 at a need every 2 s).
+  - Only 28% of grants come from the recommended owner. Owners really are full, and the plans'
+    offers are stale.
+- **L3. stale_renew fell to 0, but the same events now count as stale_check.**
+  - Every stale_check in p2-churn-r1 (497) is a lease that **expired while its holder was
+    offline**, checked with the old version about 8-9 s later. These are real conflicts.
+  - The owner tests the version before the state, so they are labelled stale_check, not
+    ended_check.
+- **L4. Silent peer calls did not fall (fix 4).** churn 11.8% (Dec 4: 12.0%), conflict 23.6% (23.6%).
+  A client only remembers peers silent to itself, and rarely calls the same absent peer twice
+  within 10 s.
+- **L5. Node memory still grows without limit (a bug).**
+  - In the 25-min soak, memory went 32 → 106 MB, about 3 MB/min after 10 min, the same as Dec 4.
+  - Lease-update latency is now flat (p95 0.007 ms; Dec 4 rose to 37 ms), so fix 1 works for
+    latency.
+  - The election table keeps one entry per request forever (`crates/node/src/election.rs`,
+    "Entries are never removed… TODO(P3)"): about 36k entries per node in the soak.
+  - A fix (prune decided entries) changes the node, so it needs a full rerun of the plan.
+- **L6. Dissemination coverage stays at about 78% at 300 clients, whatever the hop limit or
+  fan-out.** hops 2/3/4: 77.7 / 78.2 / 78.7%; fan-out 2/3/4: 78.6 / 78.2 / 81.1%. Fan-out 2 gives the
+  same coverage with 24% fewer copies. The missing 22% is not reach-limited: check how coverage is
+  counted, and members that join a zone after the message.
+- **L7. Time to a resource is bimodal.** It is fast when granted at once and about 2 s or more when
+  queued. p2-base p50 per run: 73 / 50 / 1556 ms.
+- **L8. A transient storage error at a node start.** "LIST incarnations/2/: HTTP 404" right after
+  the bucket reset that follows the storage test (p2-scale400-r1). The runner's retry started the
+  node 11 s later.
