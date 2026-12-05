@@ -176,9 +176,15 @@ impl Disseminator {
     }
 
     /// Up to `fanout` peers from `candidates`, never this client, the message's origin or the
-    /// peer it came from. The choice is spread by a hash of (message_id, peer): different
-    /// messages go to different peers, and the same message always picks the same ones, so a
-    /// run can be repeated and tested without a random generator.
+    /// peer it came from. The choice is spread by a hash of (message_id, this client, peer):
+    /// different messages go to different peers, and so do different clients passing on the
+    /// same message, while one client always picks the same peers for one message, so a run can
+    /// be repeated and tested without a random generator.
+    ///
+    /// This client's ID is in the hash because every client of a zone sees about the same
+    /// candidates. Without it, every client passing on a message picked the same few peers, so
+    /// passing it on reached almost nobody new and coverage stayed at about 78% whatever the hop
+    /// limit or fan-out (lab rerun of Dec 5, docs/phase2-fixes-after-run.md).
     fn pick_targets(&self, message: &ForwardMessage, candidates: &[ClientId], from: Option<ClientId>) -> Vec<ClientId> {
         let unique: BTreeSet<ClientId> = candidates
             .iter()
@@ -189,7 +195,7 @@ impl Disseminator {
             .into_iter()
             .map(|peer| {
                 let mut h = DefaultHasher::new();
-                (&message.message_id, peer).hash(&mut h);
+                (&message.message_id, self.me, peer).hash(&mut h);
                 (h.finish(), peer)
             })
             .collect();
@@ -365,6 +371,25 @@ mod tests {
         let mut x = Disseminator::new(1050, Config::default());
         let mut y = Disseminator::new(1050, Config::default());
         assert_eq!(x.on_receive(&m, None, &candidates, 0), y.on_receive(&m, None, &candidates, 0));
+    }
+
+    /// Two clients passing on the same message choose different peers (Dec 5 fix): with the
+    /// same candidates, the old hash made every client pick the same ones.
+    #[test]
+    fn different_clients_pass_the_same_message_to_different_peers() {
+        let candidates: Vec<ClientId> = (1001..1041).collect();
+        let m = ForwardMessage { message_id: "same".into(), origin: 1000, kind: 1, hops_left: 2, ..Default::default() };
+        let picks: Vec<Vec<ClientId>> = (2001..2011)
+            .map(|me| {
+                let Received::New { targets, .. } = Disseminator::new(me, Config::default()).on_receive(&m, None, &candidates, 0) else {
+                    panic!()
+                };
+                targets
+            })
+            .collect();
+        let distinct: BTreeSet<ClientId> = picks.iter().flatten().copied().collect();
+        assert!(distinct.len() > 3 * 2, "10 clients x fan-out 3 reached only {} peers: {picks:?}", distinct.len());
+        assert!(picks.windows(2).any(|w| w[0] != w[1]));
     }
 
     #[test]
