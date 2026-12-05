@@ -7,6 +7,7 @@ demo/server.py and demo/phase2.py, so both drive the lab PCs the same way). Stan
     python3 scripts/lab/testplan.py check                       # SSH, binaries, same commit on all 6 PCs
     python3 scripts/lab/testplan.py run main                    # main, extra, all, or test IDs: run p2-base p2-churn
     python3 scripts/lab/testplan.py run all                     # main first (3 runs each), then extra (2 each)
+    python3 scripts/lab/testplan.py run dec5                    # a named list (GROUPS): dec5, dec5-extra
     python3 scripts/lab/testplan.py analyze all                 # phase1 / phase2 / lease audit / e2e steps per test
     python3 scripts/lab/testplan.py stop [--weed]               # stop simulators, loadgen, nodes (and SeaweedFS)
 
@@ -85,14 +86,22 @@ TESTS = [
     # ---- B: Phase 1 on the final build
     dict(id="p1-ramp", tier=1, kind="p1", load=P1_RAMP, what="B1: load ramp 1-16 clients: latency, throughput, "
          "elections, which node wins as load grows"),
-    dict(id="p1-failrecover", tier=1, kind="p1", load={"stages": "1,2,4,8", "stage_secs": 15},
+    # The failure and load-balancing tests run below capacity (1000 resources, as p1-ramp-plenty),
+    # so their numbers show the failure or the election, not the queue collapse past capacity
+    # (Dec 5 rerun, finding L1). p1-ramp keeps 100 resources: it shows behaviour past capacity.
+    dict(id="p1-failrecover", tier=1, kind="p1", load={"stages": "1,2,4,8", "stage_secs": 15}, resources=1000,
          faults=[("mute", 17, 8.4, 2), ("mute", 47, 8, 3)],
-         what="B3: nodes 2 and 3 muted in turn under the ramp: detection, failover, recovery time"),
-    dict(id="p1-reliability", tier=1, kind="p1", load={"stages": "4", "stage_secs": 50},
-         faults=[("mute", 10, 10, 2), ("mute", 30, 8, 3)], what="B4: reliability with two nodes muted in turn"),
-    dict(id="p1-imbalance", tier=1, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30},
+         what="B3: nodes 2 and 3 muted in turn under the ramp (1000 resources): detection, failover, recovery time; "
+              "N5: the interrupted requests by request_id"),
+    dict(id="p1-reliability", tier=1, kind="p1", load={"stages": "4", "stage_secs": 50}, resources=1000,
+         faults=[("mute", 10, 10, 2), ("mute", 30, 8, 3)], what="B4: reliability with two nodes muted in turn (1000 resources)"),
+    dict(id="p1-nodestop", tier=1, kind="p1", load={"stages": "4", "stage_secs": 60}, resources=1000,
+         faults=[("node_stop", 20, 30, 2)],
+         what="N12: node 2's program stopped 30 s under Phase 1 load, then restarted: it refills its copy of the "
+              "committed plans from a peer; nothing lost"),
+    dict(id="p1-imbalance", tier=1, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30}, resources=1000,
          node_extra={2: "--planner-iterations 30000"},
-         what="B2: node 2 slowed (10x planner work): its win share drops"),
+         what="B2: node 2 slowed (10x planner work, 1000 resources): its win share drops"),
     # ---- D: Phase 2 baseline and scale (300 clients = the default; the cloud owns nothing)
     dict(id="p2-base", tier=1, kind="p2", what="D1: baseline, 300 clients: every Phase 2 metric"),
     dict(id="p2-scale100", tier=1, kind="p2", sim={"clients_total": 100}, what="D2: 100 clients"),
@@ -123,13 +132,13 @@ TESTS = [
     dict(id="p2-load2s", tier=2, kind="p2", sim={"need_every_ms": 2000}, what="D4: a need every 2 s per client (5x load)"),
     dict(id="p2-autofaults", tier=2, kind="p2", auto_faults=True, sim={"secs": 300},
          what="F4: the nodes' own elected random faults (up to 20 s) during a 5-minute Phase 2 run"),
-    dict(id="p1-weights-queue", tier=2, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30},
+    dict(id="p1-weights-queue", tier=2, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30}, resources=1000,
          node_extra={2: "--planner-iterations 30000"}, weights=(1.0, 0.0, 0.0),
          what="B5 (N7): B2 with the load score = queue length only"),
-    dict(id="p1-weights-cpu", tier=2, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30},
+    dict(id="p1-weights-cpu", tier=2, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30}, resources=1000,
          node_extra={2: "--planner-iterations 30000"}, weights=(0.0, 1.0, 0.0),
          what="B5 (N7): B2 with the load score = CPU only"),
-    dict(id="p1-weights-service", tier=2, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30},
+    dict(id="p1-weights-service", tier=2, kind="p1", load={"stages": "2,4,8,16", "stage_secs": 30}, resources=1000,
          node_extra={2: "--planner-iterations 30000"}, weights=(0.0, 0.0, 1.0),
          what="B5 (N7): B2 with the load score = service time only"),
     dict(id="p1-ramp-plenty", tier=2, kind="p1", load=P1_RAMP, resources=1000,
@@ -138,6 +147,12 @@ TESTS = [
          what="D5: 25 minutes at 300 clients: memory and update latency stay flat after the first 10 min (fix 1 forgets ended leases after 10 min)"),
 ]
 TIER_NAMES = {"main": 1, "extra": 2, "tier1": 1, "tier2": 2}
+# Named lists, in run order (docs/phase2-fixes-after-run.md, Dec 5): the reruns after the gossip fix.
+GROUPS = {
+    "dec5": ["p2-base", "p2-hops2", "p2-hops4", "p2-fanout2", "p2-fanout4",
+             "p1-failrecover", "p1-reliability", "p1-nodestop"],
+    "dec5-extra": ["p2-scale600", "p1-imbalance", "p1-weights-queue", "p1-weights-cpu", "p1-weights-service"],
+}
 DEFAULT_REPS = {1: 3, 2: 2}
 BY_ID = {t["id"]: t for t in TESTS}
 
@@ -149,6 +164,8 @@ def select(names):
             out += TESTS
         elif n in TIER_NAMES:
             out += [t for t in TESTS if t["tier"] == TIER_NAMES[n]]
+        elif n in GROUPS:
+            out += [BY_ID[i] for i in GROUPS[n]]
         elif n in BY_ID:
             out.append(BY_ID[n])
         else:
@@ -700,6 +717,8 @@ def cmd_analyze(lab, args):
         cmds = []
         if t["kind"] == "p1":
             cmds.append(("phase1", local_bin("phase1") + runs))
+            cmds.append(("Phase 1 feedback checks (N5 interrupted requests, N6 elections, N8 clocks, N12 peer copies)",
+                         [sys.executable, os.path.join(HERE, "feedback_checks.py")] + runs))
         elif t["kind"] == "p2":
             cmds.append(("phase2", local_bin("phase2") + runs))
             cmds.append(("lease audit", [sys.executable, os.path.join(HERE, "lease_audit.py")] + runs))
