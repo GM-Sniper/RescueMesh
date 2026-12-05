@@ -1,14 +1,19 @@
 """The Phase 2 story (the "Phase 2 Story" tab): a short guided demo of what the clients do for
 each other, driven step by step from the browser.
 
-  prepare   the four named clients (hospital, clinic, fire station, shelter), then a quiet crowd
-            of simulated clients (registered, nothing scheduled), in the same run folder
+  prepare   fresh nodes with no cloud resources (every resource is a client's offer), the four
+            named clients (the shelter moves next to the hospital), then a quiet crowd of
+            simulated responders, 30% of them owning a resource, all in one run folder
+  pipeline  one incident end to end: the shelter reports a fire; the nodes elect a planner; the
+            plan's resources are leased from their owners directly; the zone is told by gossip
+  resolve   the incident is closed: its leases released, the cloud told
   discover  the shelter asks the directory who has an ambulance; any of the 3 nodes answers
   lend      the fire station borrows an ambulance straight from its owner: a lease, no cloud
   gossip    the fire station reports an incident to its zone: it spreads client to client
   claim     the shelter and the fire station ask for the same ambulance at the same moment
   offline   the holder goes offline past its lease: the owner moves on, and on reconnect the
             clash is surfaced (IN_RECONCILIATION), never silently overwritten
+  scale     the live directory next to the scale results measured in the lab
 
 Like the rest of the panel it only sends the peer program's own commands (need, release, use,
 incident, query, disconnect) and reads what the programs print and log. Nothing is killed.
@@ -24,9 +29,9 @@ def now_ms():
 
 
 NAMES = ("hospital", "clinic", "fire-station", "shelter")
-QUIET_SIM = {"owner_share": 0, "need_every_ms": 86400000, "offline_every_ms": 0, "kill_share": 0,
+QUIET_SIM = {"owner_share": 0.3, "need_every_ms": 86400000, "offline_every_ms": 0, "kill_share": 0,
              "disseminate": False, "secs": 7200}
-STEPS = ("prepare", "discover", "lend", "gossip", "claim", "offline")
+STEPS = ("prepare", "pipeline", "resolve", "discover", "lend", "gossip", "claim", "offline", "scale")
 
 
 class StoryActions:
@@ -70,11 +75,40 @@ class StoryActions:
         return [e for e in self.p2().events if e["t"] >= t0]
 
     def _release_all(self, a, names):
+        self._close_incident(a)
         for n in names:
             for lease in list(self._held(n)):
                 self._send(a, n, "release %s" % lease[:8])
         self._wait(lambda: not any(self._held(n) for n in names), 8)
         self._wait(lambda: not self._lent("hospital") and not self._lent("clinic"), 4)
+
+    def _resolve(self, a, out):
+        """Resolve the reported incident. Returns its RESOLVED record, or one with mode "ttl" when the
+        incident had already closed itself (the peer's workflow closes an incident 15 s after it was
+        reported and returns its leases; the incident leases themselves last 10 s)."""
+        st = self._st()
+        res = st.get("resolved")
+        if res and res.get("incident") == out["incident"]:
+            return res
+        t0 = now_ms()
+        self._send(a, out["by"], "resolve %s" % out["incident"])
+        sess = self._sess(out["by"])
+        err = lambda: sess and any(t >= t0 and l.startswith("ERR") and "incident" in l for t, l in list(sess.lines))
+        self._wait(lambda: (self._st().get("resolved") or {}).get("t", 0) >= t0 or err(), 10)
+        r = self._st().get("resolved")
+        if r and r.get("t", 0) >= t0:
+            r["mode"] = "resolved"
+            return r
+        if err():
+            r = {"by": out["by"], "incident": out["incident"], "released": 0, "mode": "ttl", "t": now_ms()}
+            st["resolved"] = r
+            return r
+        return None
+
+    def _close_incident(self, a):
+        out = self._st().get("pipeline_out")
+        if out and out.get("incident"):
+            self._resolve(a, out)
 
     def _nodes_up(self):
         snap = self.hub.snapshot()["machines"]
@@ -106,21 +140,30 @@ class StoryActions:
     # ---------------- the steps
     def _story_prepare(self, a, p, rec):
         P2 = self.p2()
-        if self._nodes_up() < 3:
-            self.step(a, "Fewer than 3 nodes online: one-click bring-up")
-            if not self.do_bringup(a, {}):
-                return False, "the cloud did not come up: see Consoles"
         # A clean slate: the named clients leave the directory (Deregister), the old crowd stops.
         for s in list(P2.peers.values()):
             s.stop()
         self._wait(lambda: all(s.proc.poll() is not None for s in P2.peers.values()), 10)
         self.do_p2_sim_stop(a, {})
+        if self._nodes_up() < 3:
+            self.step(a, "Fewer than 3 nodes online: one-click bring-up")
+            if not self.do_bringup(a, {}):
+                return False, "the cloud did not come up: see Consoles"
+        # The final system (design B): no cloud resources, every resource is a client's offer, so
+        # the cloud's plan recommends owners among the clients. Fresh nodes, empty logs.
+        self.do_nodes_stop(a, {})
+        if not self.do_nodes_start(a, {"resource_count": 0, "clear_logs": True}):
+            return False, "the nodes did not start: see Consoles"
+        if not self._wait(lambda: self._nodes_up() == 3, 40, step=1):
+            return False, "not all 3 nodes came back online"
         run_id = "story-" + time.strftime("%m%d-%H%M%S")
         per_pc = max(10, min(200, int(p.get("clients") or 100)))
+        share = max(0.0, min(1.0, float(p.get("owner_pct") if p.get("owner_pct") is not None else 30) / 100.0))
         with P2.lock:
             P2.reset()
             P2.peers.clear()
             P2.story.update(run_id=run_id, message=None, found=None, lend=None, claim=None, offline=None,
+                            pipeline_out=None, election=None, resolved=None, owner_types={}, home=None, owner_pct=round(share * 100),
                             crowd=per_pc * 3, steps={"prepare": rec})
         # The named clients first, then the crowd: as in the real system, every client subscribes
         # to the others in its zone when it starts, so the named clients have subscribers too and
@@ -131,17 +174,108 @@ class StoryActions:
         if not up:
             down = [n for n in NAMES if not (P2.peers.get(n) and P2.peers[n].state == "online")]
             return False, "not registered: " + ", ".join(down)
-        sim = dict(QUIET_SIM, clients=per_pc, seed=random.randint(1, 10 ** 6))
-        ok, _, ms = self.start_sim(a, run_id, sim, None)
+        sim = dict(QUIET_SIM, clients=per_pc, owner_share=share, seed=random.randint(1, 10 ** 6))
+        # Where the named clients stand. Owners are ranked available, then nearest, and owners
+        # equally near come in a shuffled order (fix 5), so the hospital is the one ambulance the
+        # fire station and the shelter ask first only if no simulated ambulance owner shares their
+        # zone. The same seed places the same clients in the same zones, so: a first crowd shows
+        # where the ambulance owners are, the named clients move to the zone nearest the centre
+        # with none (the clinic next door), then the crowd starts again with the same seed. It
+        # subscribes to the named clients in their new zone, so their zone news reaches everyone.
+        ok, _, ms = self.start_sim(a, run_id + "-placement", sim, None)
         if not ok:
             return False, "the simulated crowd did not start: see Consoles"
         want = per_pc * len(ms)
+        entries = lambda: [v or 0 for v in self.hub.snapshot()["p2"]["kpi"]["entries"].values()]
+        st = self.step(a, "Wait for %d simulated clients to register (placement)" % want)
+        got = self._wait(lambda: min(entries() or [0]) >= (want + len(NAMES)) * 0.97, 120, step=1)
+        st["status"] = "ok" if got else "fail"
+        if not got:
+            return False, "only %s of %d simulated clients registered" % (entries(), want)
+        home = self._pick_home(a)
+        self.do_p2_sim_stop(a, {})
+        if not home:
+            return False, "could not ask the directory for the ambulance owners"
+        (hx, hy), (cx, cy) = home
+        where = (("hospital", (hx, hy)), ("fire-station", (hx, hy)), ("shelter", (hx, hy)), ("clinic", (cx, cy)))
+        for n, (x, y) in where:
+            self._send(a, n, "move %d %d" % (x, y))
+        self._wait(lambda: all(list(P2.peers[n].zone) == list(z) for n, z in where), 10)
+        time.sleep(2)
+        with P2.lock:
+            P2.story["found"] = None
+            P2.story["home"] = [hx, hy]
+        ok, _, ms = self.start_sim(a, run_id, sim, None)
+        if not ok:
+            return False, "the simulated crowd did not start: see Consoles"
         st = self.step(a, "Wait for %d simulated clients to register" % want)
         got = self._wait(lambda: len(P2.zones) >= want * 0.97 and len(P2.zones), 120, step=1)
         st["status"] = "ok" if got else "fail"
         if not got:
             return False, "only %d of %d simulated clients registered" % (len(P2.zones), want)
-        return True, "%d simulated clients and the 4 named clients are registered (run %s)" % (len(P2.zones), run_id)
+        return True, "%d simulated responders (%d%% own a resource) and the 4 named clients are registered (run %s)" % (
+            len(P2.zones), round(share * 100), run_id)
+
+    def _pick_home(self, a):
+        """The zone for the named clients: no simulated ambulance owner in it, nearest (2,2)."""
+        t0 = now_ms()
+        self._send(a, "shelter", "query ambulance")
+        f = self._wait(lambda: (self._st().get("found") or {}).get("t", 0) >= t0 and self._st()["found"], 10)
+        if not f:
+            return None
+        taken = {tuple(h["zone"]) for h in f["hits"] if h.get("zone") and int(h["id"]) >= 11000}
+        free = [(x, y) for x in range(5) for y in range(5) if (x, y) not in taken]
+        if not free:
+            free = [(2, 2)]
+        hx, hy = min(free, key=lambda z: (abs(z[0] - 2) + abs(z[1] - 2), z))
+        return (hx, hy), ((hx + 1, hy) if hx < 4 else (hx - 1, hy))
+
+    def _story_pipeline(self, a, p, rec):
+        """One incident, end to end: the shelter reports a fire; the cloud elects a node, which
+        plans; the shelter gets each recommended resource from its owner directly; the zone is
+        told by gossip. One command; the page replays the stages from what it printed and logged."""
+        t0 = now_ms()
+        self._send(a, "shelter", "incident fire 8")
+        out = self._wait(lambda: (self._st().get("pipeline_out") or {}).get("t", 0) >= t0 and self._st()["pipeline_out"], 25)
+        if not out:
+            return False, "no answer to the incident in 25 s"
+        # The election that planned it: the newest one the nodes logged since the report.
+        el = self._wait(lambda: self.hub.last_election if self.hub.last_election and self.hub.last_election["srv"] >= t0 - 50 else None, 4)
+        with self.p2().lock:
+            self._st()["election"] = dict(el, t=now_ms()) if el else None
+        if out.get("message"):
+            self._wait(lambda: len((self.p2().waves.get(out["message"]) or {}).get("rows", [])) > 3, 6)
+            time.sleep(2.5)
+        # Labels for the page: which type each owner offers (the plan carries IDs only).
+        sess = self._sess("shelter")
+        for kind in ("ambulance", "fire_truck", "rescue_team", "supply_truck"):
+            with self.p2().lock:
+                sess.quiet.append(kind)
+            sess.send("query %s" % kind)
+        got = [r for r in out["responders"] if r["kind"] == "lease"]
+        return True, "incident %s: planned by node %s in %.1f ms; %d of %d resources leased from their owners" % (
+            out["incident"], el["winner"] if el else "?", out["plan_ms"], len(got), len(out["responders"]))
+
+    def _story_resolve(self, a, p, rec):
+        out = self._st().get("pipeline_out")
+        if not out or not out.get("incident"):
+            return False, "report the incident first"
+        st = self._st()
+        if (st.get("resolved") or {}).get("incident") == out["incident"]:
+            st["resolved"] = dict(st["resolved"], t=now_ms())
+            r = st["resolved"]
+        else:
+            r = self._resolve(a, out)
+        if not r:
+            return False, "no answer to resolve in 10 s"
+        if r.get("mode") == "ttl":
+            return True, "incident %s had already closed itself (15 s): its leases ran out and went back to their owners" % r["incident"]
+        return True, "incident %s resolved: %s lease(s) released, closed in the cloud" % (r["incident"], r["released"])
+
+    def _story_scale(self, a, p, rec):
+        k = self.hub.snapshot()["p2"]["kpi"]
+        return True, "live: %s clients in each directory copy, %s" % (
+            "/".join(str(v) for v in k["entries"].values()), "identical" if k["agree"] else "converging")
 
     def _story_discover(self, a, p, rec):
         t0 = now_ms()
@@ -149,8 +283,9 @@ class StoryActions:
         f = self._wait(lambda: (self._st().get("found") or {}).get("t", 0) >= t0 and self._st()["found"], 10)
         if not f:
             return False, "no answer from the directory in 10 s"
-        names = [h["name"] for h in f["hits"]]
-        return True, "node %s answered: ambulance owners %s" % (f["answered_by"], ", ".join(names) or "none")
+        named = [h["name"] for h in f["hits"] if not h["name"].isdigit()]
+        crowd = len(f["hits"]) - len(named)
+        return True, "node %s answered: %d ambulance owners (%s and %d responders)" % (f["answered_by"], len(f["hits"]), ", ".join(named) or "-", crowd)
 
     def _story_lend(self, a, p, rec):
         self._release_all(a, ["fire-station", "shelter"])
@@ -195,28 +330,32 @@ class StoryActions:
         if not both:
             return False, "not both served in 15 s: %s" % ", ".join("%s holds %s" % (n, h and h["owner"]) for n, h in held.items())
         win = [n for n, h in held.items() if h and h["owner"] == "hospital"]
-        return True, "%s got the hospital's ambulance; the other was refused (busy) and fell back to %s" % (
+        return True, "%s got the hospital's ambulance; the other was refused (busy) and went on to owner %s" % (
             win[0] if win else "nobody", next((h["owner"] for n, h in held.items() if n not in win and h), "-"))
 
     def _story_offline(self, a, p, rec):
-        lent = self._lent("hospital")
-        if not lent:
-            return False, "the hospital has no ambulance lent: run step 4 (claim) first"
-        holder = next(iter(lent.values()))["to"]
-        other = "fire-station" if holder == "shelter" else "shelter"
+        # Self-contained: the shelter borrows the hospital's ambulance (15 s), then loses its link.
+        self._release_all(a, ["fire-station", "shelter"])
+        time.sleep(1.0)
+        self._send(a, "shelter", "need ambulance 1 9 15000")
+        if not self._wait(lambda: any(v["owner"] == "hospital" for v in self._held("shelter").values()), 12):
+            return False, "the shelter did not get the hospital's ambulance"
+        holder, other = "shelter", "fire-station"
+        lease = next(k for k, v in self._held("shelter").items() if v["owner"] == "hospital")
         t0 = now_ms()
         with self.p2().lock:
             self._st()["offline"] = {"holder": holder, "other": other, "t": t0, "phase": "offline"}
         # Offline for longer than the lease: the hospital's 15 s run out while it is away.
         self._send(a, holder, "disconnect 26")
         time.sleep(1.5)
-        self._send(a, holder, "use")    # sent to the incident while offline: logged, checked later
+        self._send(a, holder, "use %s" % lease[:8])   # sent to an incident while offline: logged, checked later
         exp = self._wait(lambda: not self._lent("hospital"), 25, step=0.5)
         with self.p2().lock:
             self._st()["offline"]["phase"] = "expired" if exp else "still lent"
         if exp:
             # The ambulance is free again: the other client, still waiting for one, takes it.
             self._release_all(a, [other])
+            time.sleep(1.5)   # the hospital's offer shows as free again in the directory
             self._send(a, other, "need ambulance 1 9")
             self._wait(lambda: any(v["owner"] == "hospital" for v in self._held(other).values()), 10)
         with self.p2().lock:

@@ -360,6 +360,11 @@ class P2State:
             st["zone_counts"] = dict(zc)
             st["sim_clients"] = len(self.zones)
             st["wave"] = self.wave_view(st.get("message")) if st.get("message") else None
+            # Where the crowd's owners are, for leases a named client holds from one of them.
+            ids = {int(h["owner"]) for p in self.peers.values() for h in p.held.values() if str(h.get("owner", "")).isdigit()}
+            ids |= {r["owner"] for r in ((st.get("pipeline_out") or {}).get("responders") or []) if r.get("owner")}
+            ids |= {r["rec_owner"] for r in ((st.get("pipeline_out") or {}).get("responders") or []) if r.get("rec_owner")}
+            st["owner_zones"] = {i: list(self.zones[i]) for i in ids if i in self.zones}
             return {"series": ser, "kpi": kpi, "peers": peers, "clients": client_files_cached(), "story": st,
                     "events": list(self.events)[-150:], "recon": list(self.recon)[-20:], "runs": dict(self.runs),
                     "exp": copy.deepcopy(self.exp), "presets": PRESETS}
@@ -395,6 +400,7 @@ class PeerSession:
         self.lent = {}   # lease -> {to, resource, ms, at}
         self.started = now_ms()
         self.run_id = run_id
+        self.quiet = deque()   # resource types of queries the story sends for labels only (no event)
         ip = (m.get("ip") or "").strip()
         me = "results/%s/%s.toml" % (run_id, name)
         self.me = me
@@ -491,9 +497,15 @@ exec ./target/release/peer --me @@me@@ --cluster @@cfg@@ --log-dir results/@@rid
                 self.zone = [int(z.group(1)), int(z.group(2))]
             E("move", "%s: %s" % (self.name, line), self.name, "cloud")
         elif head == "FOUND":
-            E("query", "%s queried the directory: %s" % (self.name, line[6:]), self.name, "cloud")
             hits = [{"id": int(i), "zone": [int(x), int(y)], "epoch": int(e), "name": self.who(i)}
                     for i, x, y, e in re.findall(r"(\d+)@\((\d+),(\d+)\)e(\d+)", line)]
+            if self.quiet:
+                kind = self.quiet.popleft()
+                tm = P.story.setdefault("owner_types", {})
+                for h in hits:
+                    tm[h["id"]] = kind
+                return
+            E("query", "%s queried the directory: %s" % (self.name, line[6:]), self.name, "cloud")
             P.story["found"] = {"by": self.name, "answered_by": (re.search(r"node(\d+)", line) or [None, None])[1],
                                 "hits": hits, "t": now_ms()}
         elif head == "PUSHED":
@@ -506,6 +518,30 @@ exec ./target/release/peer --me @@me@@ --cluster @@cfg@@ --log-dir results/@@rid
         elif head == "DEREGISTERED":
             self.state = "quit"
             E("info", "%s left the directory (Deregister)" % self.name, self.name, "cloud")
+        elif head == "INCIDENT":
+            # The spec's workflow in one line: the cloud's plan, then each recommended resource and
+            # what its owner answered, then the zone summary (PUSHED ...).
+            resp = []
+            for ro, rr, got, go, gr, lease, fb in re.findall(r"(\d+)/(\d+)->(cloud|none|(\d+)/(\d+):lease=([0-9a-f-]+))(:fallback)?", line):
+                resp.append({"rec_owner": int(ro), "rec_res": int(rr), "kind": "lease" if go else got,
+                             "owner": int(go) if go else None, "res": int(gr) if gr else None, "lease": lease or None,
+                             "fallback": bool(fb), "owner_name": self.who(go) if go else None, "rec_name": self.who(ro)})
+            z = re.search(r"zone=\((\d+),(\d+)\)", line)
+            mid = kv.get("message")
+            to = re.search(r"to=\[([^\]]*)\]", line)
+            P.story["pipeline_out"] = {"by": self.name, "incident": kv.get("id"), "via": kv.get("via"),
+                                       "plan_ms": float(kv.get("plan_ms") or 0), "queued_ms": int(kv.get("queued_ms") or 0),
+                                       "responders": resp, "message": mid,
+                                       "pushed_to": len([x for x in (to.group(1).split(",") if to else []) if x.strip()]),
+                                       "t": now_ms()}
+            if mid:
+                P.pushes[mid] = {"name": self.name, "zone": [int(z.group(1)), int(z.group(2))] if z else list(self.zone), "t": now_ms()}
+                P.story["message"] = mid
+            E("summary", "%s reported an incident: the cloud planned it in %s ms; %d resource(s) recommended" % (
+                self.name, kv.get("plan_ms"), len(resp)), self.name, "cloud")
+        elif head == "RESOLVED":
+            P.story["resolved"] = {"by": self.name, "incident": kv.get("incident"), "released": kv.get("released"), "t": now_ms()}
+            E("release", "%s resolved incident %s: %s lease(s) released, the cloud closed it" % (self.name, kv.get("incident"), kv.get("released")), self.name, "cloud")
         elif head == "SENT" or head.startswith("INCIDENT"):
             E("summary", "%s: %s" % (self.name, line), self.name, None)
         elif head == "EVENT":

@@ -1206,10 +1206,11 @@ class Actions(phase2.Phase2Actions, story.StoryActions):
         return {"cfg": shlex.quote(s["paths"]["config"]), "py": shlex.quote(s["paths"]["python"] or "python3"),
                 "weed": shlex.quote(s["paths"]["weed"]), "run": shlex.quote(s["cluster"]["run_id"])}
 
-    def res_arg(self):
+    def res_arg(self, p=None):
         # 0 = no cloud resources (design B, the final system: every resource is a client's offer).
-        # Only a missing value falls back to the node's default.
-        v = self.hub.settings["cluster"].get("resource_count")
+        # Only a missing value falls back to the node's default. p["resource_count"] overrides
+        # the setting for one start (the Phase 2 story starts the nodes with 0).
+        v = (p or {}).get("resource_count", self.hub.settings["cluster"].get("resource_count"))
         if v is None or v == "":
             return ""
         return "--resource-count %d" % max(0, int(v))
@@ -1293,7 +1294,7 @@ class Actions(phase2.Phase2Actions, story.StoryActions):
         for m in nodes:
             self.hub.slowed.pop(int(m["id"]), None)
         ok = self.par(a, "Start node(s) %s" % ", ".join(str(m["id"]) for m in nodes), nodes,
-                      lambda m: fill(SCRIPTS["node_start"], id=m["id"], clear=clear, extra=self.res_arg(), **c), timeout=55)
+                      lambda m: fill(SCRIPTS["node_start"], id=m["id"], clear=clear, extra=self.res_arg(p), **c), timeout=55)
         a["summary"] = "nodes running" if ok else "a node did not start (see its log)"
         return ok
 

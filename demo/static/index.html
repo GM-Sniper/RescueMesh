@@ -42,7 +42,7 @@
   <div class="st-top">
     <div class="st-head">
       <div class="st-kicker">RescueMesh · Phase 2</div>
-      <h1>Clients that help each other</h1>
+      <h1>One incident, then each scenario</h1>
     </div>
     <ol class="st-steps" id="st-steps"></ol>
     <div class="st-tools">
@@ -50,6 +50,7 @@
       <button class="btn ghost xs" id="st-full-btn" title="F">Full screen</button>
     </div>
   </div>
+  <div class="st-strip hidden" id="st-strip"></div>
   <div class="st-body">
     <div class="st-stage card">
       <svg id="st-svg" viewBox="0 0 1000 640" preserveAspectRatio="xMidYMid meet"></svg>
@@ -64,6 +65,7 @@
           <button class="btn go big" id="st-go">▶</button>
           <button class="btn info" id="st-replay">↻ Replay</button>
           <label class="fld hidden" id="st-crowd-wrap">responders per client PC<input id="st-crowd" type="number" min="10" max="200" value="100"></label>
+          <label class="fld hidden" id="st-owners-wrap">% that own a resource<input id="st-owners" type="number" min="0" max="100" value="30"></label>
         </div>
         <div class="st-state" id="st-state"></div>
         <ul class="checks st-checks" id="st-checks"></ul>
