@@ -153,21 +153,24 @@ function buildStory() {
     html += `<li data-i="${i}"><span class="n">${mark}</span>${esc(s.short)}</li>`;
   });
   $("#st-steps").innerHTML = html;
-  $$("#st-steps li[data-i]").forEach(li => li.addEventListener("click", () => goStep(+li.dataset.i)));
+  $$("#st-steps li[data-i]").forEach(li => li.addEventListener("click", () => { stopAutoAll(); goStep(+li.dataset.i); }));
   $("#st-notes-btn").addEventListener("click", () => toggleNotes());
   $("#st-full-btn").addEventListener("click", () => toggleFull());
   $("#st-replay").addEventListener("click", () => replay());
+  $("#st-auto-btn").addEventListener("click", () => toggleAuto());
   document.addEventListener("keydown", e => {
     if (S.view !== "story" || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
     const k = e.key;
-    if (k === "ArrowRight" || k === "PageDown") { next(+1); e.preventDefault(); }
-    else if (k === "ArrowLeft" || k === "PageUp") { next(-1); e.preventDefault(); }
+    if (k === "p" || k === "P") { toggleAuto(); return; }
+    if (k === "ArrowRight" || k === "PageDown") { stopAutoAll(); next(+1); e.preventDefault(); }
+    else if (k === "ArrowLeft" || k === "PageUp") { stopAutoAll(); next(-1); e.preventDefault(); }
     else if (k === "Enter" || k === " ") { $("#st-go").click(); e.preventDefault(); }
     else if (k === "n" || k === "N") toggleNotes();
     else if (k === "f" || k === "F") toggleFull();
     else if (k === "r" || k === "R") replay();
   });
   $("#st-go").addEventListener("click", e => runAction("p2_story", { step: STEPS[ST.cur].id, clients: +($("#st-crowd").value || 100), owner_pct: +($("#st-owners").value || 30) }, e.target));
+  if (/[?&]auto/.test(location.search)) setTimeout(() => toggleAuto(), 1500);   // ?auto#story starts Play all
   if (/[?&]still/.test(location.search)) document.body.classList.add("st-still");
   ST.built = true;
   const m = location.search.match(/[?&]step=(\d)/);   // ?step=3#story opens a step directly
@@ -597,3 +600,51 @@ function renderScale(snap) {
   svg.innerHTML = g;
   $("#st-caption").innerHTML = `<span class="muted">Left: measured in the lab. Discovery stays near 1 ms up to 300 clients and grows past 400 as the node CPU rises (10% at 300, 40% at 600). Right: live from this run.</span>`;
 }
+
+/* ---------------------------------------------------------------- Play all */
+// Runs every step in order by itself: shows the step, presses its button (the scene only if it is
+// not ready yet), waits for it to finish, leaves it on screen long enough to be read, then moves on.
+// Any click on a step, ← / → or P stops it.
+const DWELL = { prepare: 7000, pipeline: PSTAGES.length * 3200 + 7000, resolve: 8000, discover: 10000,
+                lend: 10000, gossip: 11000, offline: 9000, claim: 10000, scale: 14000 };
+const AUTO = { on: false, timer: null, i: 0, phase: "", started: 0, doneAt: 0 };
+function toggleAuto() { if (AUTO.on) stopAutoAll(); else startAutoAll(); }
+function stopAutoAll() {
+  if (!AUTO.on) return;
+  AUTO.on = false; clearInterval(AUTO.timer); AUTO.timer = null;
+  $("#st-auto-btn").textContent = "▶ Play all"; $("#st-auto-btn").classList.remove("on");
+}
+function startAutoAll() {
+  AUTO.on = true; AUTO.i = ST.cur; AUTO.phase = "show";
+  $("#st-auto-btn").classList.add("on");
+  autoTick(); AUTO.timer = setInterval(autoTick, 400);
+}
+function autoTick() {
+  if (!AUTO.on || !S.snap) return;
+  const s = STEPS[AUTO.i], st = storyOf(S.snap), rec = stepRec(S.snap, s.id), now = Date.now();
+  if (AUTO.phase === "show") {
+    if (ST.cur !== AUTO.i) goStep(AUTO.i);
+    if (st.busy) { label(`waiting for “${st.busy}”`); return; }
+    // the scene is only set up once: if it is ready, just show it
+    const ready = s.id === "prepare" && rec && rec.status === "ok" && checksPass(S.snap, s);
+    if (ready) { AUTO.phase = "dwell"; AUTO.doneAt = now; return; }
+    AUTO.started = now; AUTO.phase = "run";
+    runAction("p2_story", { step: s.id, clients: +($("#st-crowd").value || 100), owner_pct: +($("#st-owners").value || 30) }, $("#st-go"));
+    return;
+  }
+  if (AUTO.phase === "run") {
+    const fresh = rec && rec.t >= AUTO.started - 3000;
+    if (!fresh || rec.status === "running" || st.busy) { label(`running ${s.short}…`); return; }
+    if (rec.status !== "ok") { stopAutoAll(); toast && toast("Play all stopped", `“${s.short}”: ${rec.note || "problem"}`, "fail"); return; }
+    AUTO.phase = "dwell"; AUTO.doneAt = now;
+    return;
+  }
+  if (AUTO.phase === "dwell") {
+    const left = DWELL[s.id] - (now - AUTO.doneAt);
+    if (left > 0) { label(AUTO.i < STEPS.length - 1 ? `next: ${STEPS[AUTO.i + 1].short} in ${Math.ceil(left / 1000)} s` : `finishing in ${Math.ceil(left / 1000)} s`); return; }
+    if (AUTO.i >= STEPS.length - 1) { stopAutoAll(); return; }
+    AUTO.i += 1; AUTO.phase = "show";
+  }
+}
+function checksPass(snap, s) { try { return s.checks(snap).every(c => c[1]); } catch (e) { return false; } }
+function label(t) { $("#st-auto-btn").textContent = "■ Stop · " + t; }

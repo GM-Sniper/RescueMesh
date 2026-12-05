@@ -570,3 +570,5 @@ body.st-still #st-svg .st-dup { opacity: .55; }
 #st-svg { max-height: calc(100vh - 290px); }
 .st-strip:not(.hidden) ~ .st-body #st-svg { max-height: calc(100vh - 370px); }
 body.st-still .st-pcap { animation: none; }
+#st-auto-btn { min-width: 120px; }
+#st-auto-btn.on { background: linear-gradient(180deg, rgba(96,165,250,0.45), rgba(96,165,250,0.2)); color: #fff; }

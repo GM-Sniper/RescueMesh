@@ -35,6 +35,11 @@ then **one showcase per Phase 2 scenario (5 to 9)**. Open `http://localhost:8090
 **Enter** runs the step, **← →** move between steps and through the incident's stages, **N** speaker
 notes, **F** full screen, **R** replays).
 
+**▶ Play all** (or **P**) runs the whole story by itself: each step is shown, run, and left on screen
+long enough to read (the incident's 6 stages play in turn), then the next one starts; about 3 minutes.
+The scene is only set up if it is not ready. Clicking a step, ← / → or P stops it, and a step that
+fails stops it with a message. `?auto#story` starts it when the page opens.
+
 | Step | What happens | What the audience sees |
 |---|---|---|
 | ★ The scene (press it before the audience arrives, ~1 min) | Fresh cloud nodes with no resources of their own (every resource is a client's), the 4 named clients, then a quiet crowd of 300 simulated responders of which 30% own a resource (both numbers can be set). The named clients are placed in the zone nearest the centre that has no simulated ambulance owner, so the hospital is the one ambulance the others ask first | The city grid with the crowd by zone, the 4 organisations, the 3 directory copies with the same entries and digest |
