@@ -21,6 +21,13 @@ programs the team built and reads the logs they already write.
    ```
    It can run on one of the node PCs (e.g. N1). Not on port 8080: that is SeaweedFS's volume port.
 
+## Tabs
+
+The menu shows **Phase 2** (the live view, opened first), **Phase 2 Story** (the guided demo) and
+**Legacy P1** (the Phase 1 cloud view, kept for reference). The other pages are off the menu but
+still open by URL: `#setup`, `#console`, `#exp`, `#results`, `#run`, `#script`
+(e.g. `http://localhost:8090/#setup`).
+
 ## The Phase 2 demo: the Story tab
 
 A five-minute guided demo of what the clients do for each other, made to be shown on a projector.

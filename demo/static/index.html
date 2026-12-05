@@ -15,19 +15,20 @@
     </svg>
     <div>
       <div class="brand-name">RescueMesh <span>Mission Control</span></div>
-      <div class="brand-sub">CSCE 4411 &middot; Phase 1 + Phase 2</div>
+      <div class="brand-sub">CSCE 4411 &middot; Phase 2</div>
     </div>
   </div>
   <nav class="tabs" id="tabs">
+    <button data-view="p2" class="active">Phase 2</button>
     <button data-view="story" class="story-tab">Phase 2 Story</button>
-    <button data-view="live" class="active">Cloud (P1)</button>
-    <button data-view="p2">Peers (P2)</button>
-    <button data-view="exp">Experiments <span class="tab-badge" id="exp-badge"></span></button>
-    <button data-view="results">Results</button>
-    <button data-view="run">Demo Run <span class="tab-badge" id="run-badge"></span></button>
-    <button data-view="script">Demo Script</button>
-    <button data-view="setup">Setup</button>
-    <button data-view="console">Consoles</button>
+    <button data-view="live" class="legacy" title="The Phase 1 cloud view, kept for reference">Legacy P1</button>
+    <!-- Off the menu, still open by URL (#exp, #results, #run, #script, #setup, #console). -->
+    <button data-view="exp" class="hidden">Experiments <span class="tab-badge" id="exp-badge"></span></button>
+    <button data-view="results" class="hidden">Results</button>
+    <button data-view="run" class="hidden">Demo Run <span class="tab-badge" id="run-badge"></span></button>
+    <button data-view="script" class="hidden">Demo Script</button>
+    <button data-view="setup" class="hidden">Setup</button>
+    <button data-view="console" class="hidden">Consoles</button>
   </nav>
   <div class="status-area">
     <div class="pill" id="cluster-pill"><span class="dot"></span><span id="cluster-text">connecting</span></div>
@@ -77,7 +78,7 @@
 </section>
 
 <!-- ===================================================== MISSION CONTROL -->
-<section class="view active" id="v-live">
+<section class="view" id="v-live">
   <div class="run-banner hidden" id="run-banner"></div>
   <div class="kpis" id="kpis">
     <div class="kpi accent-ok"><div class="k-label">Answered</div><div class="k-val" id="k-ok">0</div><div class="k-sub" id="k-ok-sub">of 0 sent</div></div>
@@ -206,7 +207,7 @@
 
 
 <!-- ===================================================== PHASE 2 LIVE -->
-<section class="view" id="v-p2">
+<section class="view active" id="v-p2">
   <div class="kpis" id="p2-kpis"></div>
   <div class="grid-p2">
     <div class="card zone-card">

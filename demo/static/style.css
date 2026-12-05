@@ -531,3 +531,5 @@ body.st-still #st-svg * { animation: none !important; }
 body.st-still #st-svg .st-wnode.hit { opacity: 1; }
 body.st-still #st-svg .st-edge { stroke-dashoffset: 0 !important; }
 body.st-still #st-svg .st-dup { opacity: .55; }
+.tabs button.legacy { margin-left: 14px; font-size: 12px; font-weight: 600; opacity: .55; border: 1px dashed var(--line2); }
+.tabs button.legacy:hover, .tabs button.legacy.active { opacity: 1; }

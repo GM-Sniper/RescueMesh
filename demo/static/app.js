@@ -9,7 +9,7 @@ const OK = "#34d399", WARN = "#fb923c", BAD = "#f87171", INFO = "#60a5fa", BID =
 window.addEventListener("error", e => { try { toast("Page error", e.message, "fail"); } catch (_) { /* toast not ready */ } });
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
-const S = { snap: null, settings: null, view: "live", mine: {}, seenStatus: {}, sticky: {}, logKey: null,
+const S = { snap: null, settings: null, view: "p2", mine: {}, seenStatus: {}, sticky: {}, logKey: null,
             openActions: new Set(), loadFormInit: false, rampStarted: false };
 
 function esc(x) { return String(x == null ? "" : x).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
