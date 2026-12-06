@@ -7,16 +7,18 @@ each other, driven step by step from the browser.
   pipeline  one incident end to end: the shelter reports a fire; the nodes elect a planner; the
             plan's resources are leased from their owners directly; the zone is told by gossip
   resolve   the incident is closed: its leases released, the cloud told
-  discover  the shelter asks the directory who has an ambulance; any of the 3 nodes answers
+  discover  who is online, who is in the shelter's zone, who has an ambulance (any of the 3 nodes
+            answers); then the clinic moves zone and the move reaches all 3 directory copies
   lend      the fire station borrows an ambulance straight from its owner: a lease, no cloud
   gossip    the fire station reports an incident to its zone: it spreads client to client
   claim     the shelter and the fire station ask for the same ambulance at the same moment
-  offline   the holder goes offline past its lease: the owner moves on, and on reconnect the
-            clash is surfaced (IN_RECONCILIATION), never silently overwritten
+  offline   the holder goes offline and uses the ambulance; the owner takes it back (a note waits
+            in the cloud) and lends it on; on reconnect the note comes first, then the clash is
+            surfaced (IN_RECONCILIATION), never silently overwritten
   scale     the live directory next to the scale results measured in the lab
 
 Like the rest of the panel it only sends the peer program's own commands (need, release, use,
-incident, query, disconnect) and reads what the programs print and log. Nothing is killed.
+incident, query, move, revoke, disconnect) and reads what the programs print and log. Nothing is killed.
 """
 import random
 import time
@@ -163,7 +165,7 @@ class StoryActions:
             P2.reset()
             P2.peers.clear()
             P2.story.update(run_id=run_id, message=None, found=None, lend=None, claim=None, offline=None,
-                            pipeline_out=None, election=None, resolved=None, owner_types={}, home=None, owner_pct=round(share * 100),
+                            pipeline_out=None, election=None, resolved=None, owner_types={}, online=None, disc=None, home=None, owner_pct=round(share * 100),
                             crowd=per_pc * 3, steps={"prepare": rec})
         # The named clients first, then the crowd: as in the real system, every client subscribes
         # to the others in its zone when it starts, so the named clients have subscribers too and
@@ -277,15 +279,62 @@ class StoryActions:
         return True, "live: %s clients in each directory copy, %s" % (
             "/".join(str(v) for v in k["entries"].values()), "identical" if k["agree"] else "converging")
 
+    def _digests(self):
+        d = self.hub.snapshot()["p2"]["kpi"].get("digests") or {}
+        return {k: (v or {}).get("digest") for k, v in d.items()}
+
     def _story_discover(self, a, p, rec):
+        """The directory's three questions (who is online, who is in my zone, who has a capability),
+        then a client moving zone: the move reaches all three copies (same new digest)."""
+        P2 = self.p2()
+        with P2.lock:
+            self._st()["disc"] = None
+        sess = self._sess("shelter")
         t0 = now_ms()
+        with P2.lock:
+            sess.quiet.append("*all")
+        self._send(a, "shelter", "query")
+        on = self._wait(lambda: (self._st().get("online") or {}).get("t", 0) >= t0 and self._st()["online"], 10)
+        if not on:
+            return False, "no answer to 'who is online' in 10 s"
+        t1 = now_ms()
         self._send(a, "shelter", "query ambulance")
-        f = self._wait(lambda: (self._st().get("found") or {}).get("t", 0) >= t0 and self._st()["found"], 10)
+        f = self._wait(lambda: (self._st().get("found") or {}).get("t", 0) >= t1 and self._st()["found"], 10)
         if not f:
-            return False, "no answer from the directory in 10 s"
-        named = [h["name"] for h in f["hits"] if not h["name"].isdigit()]
-        crowd = len(f["hits"]) - len(named)
-        return True, "node %s answered: %d ambulance owners (%s and %d responders)" % (f["answered_by"], len(f["hits"]), ", ".join(named) or "-", crowd)
+            return False, "no answer to 'who has an ambulance' in 10 s"
+        zone = list(sess.zone)
+        here = [h for h in on["hits"] if h.get("zone") == zone and h["name"] != "shelter"]
+        disc = {"online": len(on["hits"]), "online_by": on["answered_by"], "zone": zone, "in_zone": len(here),
+                "cap": len(f["hits"]), "cap_by": f["answered_by"], "t": now_ms()}
+        with P2.lock:
+            self._st()["disc"] = disc
+        # A user moving between zones: the clinic moves to the far corner and back.
+        clinic = self._sess("clinic")
+        old = list(clinic.zone)
+        far = [4, 0] if old != [4, 0] else [0, 4]
+        before = self._digests()
+        t2 = time.time()
+        self._send(a, "clinic", "move %d %d" % tuple(far))
+        conv, end = None, time.time() + 10
+        while time.time() < end:
+            d = self._digests()
+            vals = set(d.values())
+            if len(d) == 3 and len(vals) == 1 and None not in vals and not (vals & set(before.values())):
+                conv = {"digest": vals.pop(), "secs": round(time.time() - t2, 1)}
+                break
+            time.sleep(0.25)
+        with P2.lock:
+            disc["move"] = {"from": old, "to": far, "before": next(iter(before.values()), None),
+                            "after": conv and conv["digest"], "secs": conv and conv["secs"], "t": now_ms()}
+        time.sleep(4)   # the clinic is seen in the far corner, then goes back
+        self._send(a, "clinic", "move %d %d" % tuple(old))
+        self._wait(lambda: list(clinic.zone) == old, 6)
+        with P2.lock:
+            disc["move"]["back"] = True
+        if not conv:
+            return False, "the 3 directory copies did not agree on the move within 10 s"
+        return True, "%d online (node %s), %d in zone (%s), %d ambulance owners (node %s); a move reached all 3 copies in %.1f s" % (
+            disc["online"], disc["online_by"], disc["in_zone"], ",".join(map(str, zone)), disc["cap"], disc["cap_by"], conv["secs"])
 
     def _story_lend(self, a, p, rec):
         self._release_all(a, ["fire-station", "shelter"])
@@ -345,39 +394,48 @@ class StoryActions:
             win[0] if win else "nobody", next((h["owner"] for n, h in held.items() if n not in win and h), "-"))
 
     def _story_offline(self, a, p, rec):
-        # Self-contained: the shelter borrows the hospital's ambulance (15 s), then loses its link.
+        """The shelter borrows the hospital's ambulance and loses its link. Offline it uses it (logged,
+        speculative). Meanwhile the hospital takes it back (a push the shelter cannot get, and a note
+        left in the cloud) and lends it to the fire station. On reconnect the shelter handles the
+        note first, then checks what it did offline: the clash is IN_RECONCILIATION."""
         self._release_all(a, ["fire-station", "shelter"])
         time.sleep(1.0)
-        self._send(a, "shelter", "need ambulance 1 9 15000")
+        self._send(a, "shelter", "need ambulance 1 9 20000")
         if not self._wait(lambda: any(v["owner"] == "hospital" for v in self._held("shelter").values()), 12):
             return False, "the shelter did not get the hospital's ambulance"
         holder, other = "shelter", "fire-station"
         lease = next(k for k, v in self._held("shelter").items() if v["owner"] == "hospital")
         t0 = now_ms()
+        o = {"holder": holder, "other": other, "lease": lease[:8], "t": t0, "phase": "offline"}
         with self.p2().lock:
-            self._st()["offline"] = {"holder": holder, "other": other, "t": t0, "phase": "offline"}
-        # Offline for longer than the lease: the hospital's 15 s run out while it is away.
-        self._send(a, holder, "disconnect 26")
+            self._st()["offline"] = o
+        self._send(a, holder, "disconnect 16")
         time.sleep(1.5)
-        self._send(a, holder, "use %s" % lease[:8])   # sent to an incident while offline: logged, checked later
-        exp = self._wait(lambda: not self._lent("hospital"), 25, step=0.5)
+        self._send(a, holder, "use %s" % lease[:8])   # sent to an incident while offline: logged, speculative
+        used = self._wait(lambda: [e for e in self._events_since(t0) if e["kind"] == "offline" and "speculative" in e["text"]], 4)
         with self.p2().lock:
-            self._st()["offline"]["phase"] = "expired" if exp else "still lent"
-        if exp:
-            # The ambulance is free again: the other client, still waiting for one, takes it.
-            self._release_all(a, [other])
-            time.sleep(1.5)   # the hospital's offer shows as free again in the directory
-            self._send(a, other, "need ambulance 1 9")
-            self._wait(lambda: any(v["owner"] == "hospital" for v in self._held(other).values()), 10)
+            o["used"] = bool(used)
+        time.sleep(2.0)
+        # Elsewhere, while the shelter is away: the hospital needs its ambulance back.
+        self._send(a, "hospital", "revoke %s" % lease[:8])
+        rv = self._wait(lambda: lease not in self._lent("hospital"), 6)
         with self.p2().lock:
-            self._st()["offline"]["phase"] = "reassigned"
-        back = self._wait(lambda: [e for e in self._events_since(t0) if e["kind"] in ("conflict", "check") and e["from"] == holder], 30, step=0.5)
+            o["phase"] = "revoked" if rv else "not revoked"
+        if not rv:
+            return False, "the hospital could not take its ambulance back"
+        time.sleep(2.0)
+        self._send(a, other, "need ambulance 1 9")
+        got = self._wait(lambda: any(v["owner"] == "hospital" for v in self._held(other).values()), 10)
         with self.p2().lock:
-            o = self._st()["offline"]
+            o["phase"] = "reassigned" if got else o["phase"]
+        back = self._wait(lambda: [e for e in self._events_since(t0) if e["kind"] in ("conflict", "check") and e["from"] == holder], 25, step=0.5)
+        notes = [e for e in self._events_since(t0) if e["kind"] == "note" and e.get("to") == holder and "got a note" in e["text"]]
+        with self.p2().lock:
             o["phase"] = "reconciled" if back else "no check"
             o["checks"] = [e["text"] for e in (back or [])]
+            o["notes"] = len(notes)
         if not back:
             return False, "%s did not report its reconnect check in time" % holder
         conflict = any(e["kind"] == "conflict" for e in back)
-        return True, "%s came back: %s" % (holder, "its offline use is IN_RECONCILIATION (the lease ended while it was away)"
-                                           if conflict else "; ".join(e["text"] for e in back)[:200])
+        return True, "%s came back: %d note handled first, then %s" % (
+            holder, len(notes), "its offline use is IN_RECONCILIATION (taken back by the owner)" if conflict else "; ".join(o["checks"])[:200])

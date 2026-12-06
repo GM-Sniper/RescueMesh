@@ -30,7 +30,7 @@ still open by URL: `#setup`, `#console`, `#exp`, `#results`, `#run`, `#script`
 
 ## The Phase 2 demo: the Story tab
 
-A five-minute guided demo made to be shown on a projector, in two parts: **one incident end to end**,
+A five-minute guided demo of Phase 2 made to be shown on a projector (it covers the spec's Phase 2 scenarios 5 to 9, on top of the Phase 1 cloud), in two parts: **one incident end to end**,
 then **one showcase per Phase 2 scenario (5 to 9)**. Open `http://localhost:8090/#story` (keys:
 **Enter** runs the step, **← →** move between steps and through the incident's stages, **N** speaker
 notes, **F** full screen, **R** replays).
@@ -45,13 +45,14 @@ fails stops it with a message. `?auto#story` starts it when the page opens.
 | ★ The scene (press it before the audience arrives, ~1 min) | Fresh cloud nodes with no resources of their own (every resource is a client's), the 4 named clients, then a quiet crowd of 300 simulated responders of which 30% own a resource (both numbers can be set). The named clients are placed in the zone nearest the centre that has no simulated ambulance owner, so the hospital is the one ambulance the others ask first | The city grid with the crowd by zone, the 4 organisations, the 3 directory copies with the same entries and digest |
 | 1 A fire, end to end | The shelter reports a fire (`incident fire 8`): one command runs the whole workflow | Replayed in 6 stages that play by themselves (or with → / ←): **Report** to all 3 nodes, **Election** (each node's bid, the winner, how long it took), **Plan** (the recommended resources and their types), **Find the owners** in the directory, **Lease** from each owner directly (fallbacks shown), **Tell the zone** (the gossip replay below) |
 | 2 Resolved | The shelter resolves the incident: its leases are released and the cloud closes it. An incident also closes itself 15 s after it was reported (its leases last 10 s); the step then says so | The lease links go and each owner shows "returned" |
-| 5 Discovery | The shelter asks the directory who owns an ambulance | The node that answered, and every ambulance owner ringed |
-| 6 Borrow & renew | The fire station asks the hospital directly and gets a 20 s lease, then renews it 5 s later (20 s more, version v1 → v2) | A green lease link with its countdown, which jumps up on the renewal |
+| 5 Discovery | The shelter asks the directory who is online, who is in its zone and who owns an ambulance; then the clinic moves to the far corner and back | The numbers and the nodes that answered, every ambulance owner ringed, the shelter's zone outlined, and how long the move took to reach all 3 directory copies (the same new digest) |
+| 6 Borrow & renew | The fire station asks the hospital directly and gets a 20 s lease, then renews it 5 s later (20 s more, version v1 → v2) | A green lease link with its countdown, which jumps up on the renewal; each version of the assignment recorded on 3/3 nodes |
 | 6 Gossip | The fire station sends an update to its zone | A replay of the real spread, hop by hop: who passed it to whom (the senders' peer-call logs), the repeats dropped, the clients not reached, the coverage and real time |
-| 7 Offline | The shelter borrows the hospital's ambulance (15 s), goes offline for 26 s and uses it offline; the lease ends and the hospital lends it to the fire station; on reconnect the check flags the clash | The four phases ticking, then IN_RECONCILIATION |
+| 7 Offline | The shelter borrows the hospital's ambulance (20 s), goes offline for 16 s and uses it offline (logged, speculative); meanwhile the hospital takes it back (a note waits in the cloud) and lends it to the fire station; on reconnect the shelter handles the note first, then its check flags the clash | The four phases ticking, the note waiting, then IN_RECONCILIATION (the hospital flags it too) |
 | 8 Conflict | The shelter and the fire station claim the hospital's ambulance at the same moment | One lease, one "busy" refusal, the loser served by the next nearest owner |
 | 9 Scale | Reads the live directory numbers | The lab measurements from 100 to 600 clients (discovery p50/p95, node CPU, gossip coverage) next to the live numbers |
 
+Text on the page changes without popping: a new caption fades in once, and nothing pulses.
 It only sends the peer program's own commands and reads what the programs print and log; nothing
 is killed. Each step ticks its own checks and can be run again. Everything is in one run folder
 (`results/story-<date>-<time>/` on the client PCs), so its logs can be collected like any run.

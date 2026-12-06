@@ -487,7 +487,23 @@ exec ./target/release/peer --me @@me@@ --cluster @@cfg@@ --log-dir results/@@rid
                             o.lent[k].update(at=now_ms(), ms=kv.get("ms") or o.lent[k].get("ms"), v=h["v"])
                     E("renew", "%s renewed lease %s (%s)" % (self.name, k[:8], h["v"]), self.name, h["owner"])
         elif head == "USED":
-            E("info", "%s: %s" % (self.name, line), self.name)
+            if "offline=logged" in line:
+                E("offline", "%s used lease %s while offline: logged, speculative until checked" % (self.name, kv.get("lease", "")[:8]), self.name)
+            else:
+                E("info", "%s: %s" % (self.name, line), self.name)
+        elif head == "REVOKED":
+            l = self.lent.pop(kv.get("lease"), None)
+            to = self.who(kv.get("holder"))
+            E("note", "%s took lease %s back from %s (%s): told by push, and a note left in the cloud" % (
+                self.name, kv.get("lease", "")[:8], to, w[3] if len(w) > 3 else ""), self.name, to)
+        elif head == "INFO" and "assignment update quorum" in line:
+            m = re.search(r"lease=(\S+) (v\d+) acknowledgements=(\d+)/(\d+)", line)
+            if m:
+                q = P.story.setdefault("quorum", {})
+                q[m.group(1)] = {"v": m.group(2), "acks": int(m.group(3)), "of": int(m.group(4)), "t": now_ms()}
+                if len(q) > 60:
+                    for k in sorted(q, key=lambda k: q[k]["t"])[:20]:
+                        q.pop(k)
         elif head == "REFUSED":
             E("warn", "%s: %s" % (self.name, line), self.name)
         elif head == "DISCONNECTED":
@@ -503,6 +519,14 @@ exec ./target/release/peer --me @@me@@ --cluster @@cfg@@ --log-dir results/@@rid
         elif head == "FOUND":
             hits = [{"id": int(i), "zone": [int(x), int(y)], "epoch": int(e), "name": self.who(i)}
                     for i, x, y, e in re.findall(r"(\d+)@\((\d+),(\d+)\)e(\d+)", line)]
+            if self.quiet and self.quiet[0] == "*all":
+                # "query" with no type: everyone online, with their zones
+                self.quiet.popleft()
+                P.story["online"] = {"by": self.name, "answered_by": (re.search(r"node(\d+)", line) or [None, None])[1],
+                                     "hits": hits, "t": now_ms()}
+                E("query", "%s asked the directory who is online: %d clients (node %s)" % (
+                    self.name, len(hits), P.story["online"]["answered_by"]), self.name, "cloud")
+                return
             if self.quiet:
                 kind = self.quiet.popleft()
                 tm = P.story.setdefault("owner_types", {})
@@ -563,6 +587,10 @@ exec ./target/release/peer --me @@me@@ --cluster @@cfg@@ --log-dir results/@@rid
                 self.state, self.epoch = "online", kv.get("epoch")
                 E("ready", "%s reconnected: new epoch %s, %s notes handled first" % (self.name, self.epoch, kv.get("notes")), self.name, "cloud")
             elif ev == "NOTE":
+                if "RETURN_RESOURCE" in line:   # the holder drops its copy before anything else
+                    for k in list(self.held):
+                        if k == kv.get("lease"):
+                            self.held.pop(k)
                 E("note", "%s got a note: %s" % (self.name, line[11:]), self.who(kv.get("from")), self.name)
             elif ev == "CHECK":
                 kind = "conflict" if "IN_RECONCILIATION" in line else "check"
@@ -578,6 +606,10 @@ exec ./target/release/peer --me @@me@@ --cluster @@cfg@@ --log-dir results/@@rid
                 E("summary", "%s: forward from %s (%s hops left)" % (self.name, self.who(kv.get("from")), kv.get("hops_left")), self.who(kv.get("from")), self.name)
             elif ev == "UPDATE":
                 E("info", "%s: %s" % (self.name, line[6:]), self.name)
+            elif ev == "IN_RECONCILIATION":
+                E("conflict", "%s (the owner) also flags lease %s IN_RECONCILIATION: an old copy (%s) came back, current %s" % (
+                  self.name, kv.get("lease", "")[:8], (w[4] if len(w) > 4 else "").replace("attempted_", ""),
+                  (w[5] if len(w) > 5 else "").replace("current_", "")), self.name)
             elif ev == "RELEASE_SENT":
                 E("release", "%s sent a release made offline" % self.name, self.name)
             else:

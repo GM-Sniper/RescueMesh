@@ -572,3 +572,13 @@ body.st-still #st-svg .st-dup { opacity: .55; }
 body.st-still .st-pcap { animation: none; }
 #st-auto-btn { min-width: 120px; }
 #st-auto-btn.on { background: linear-gradient(180deg, rgba(96,165,250,0.45), rgba(96,165,250,0.2)); color: #fff; }
+/* story: calm text. Nothing pops, scales, bounces or blinks: a new caption fades in once, and
+   the pulsing and ripple rings are still (the text is only rewritten when it changes) */
+.st-pcap { animation: st-fadein .25s ease-out; }
+.st-feed .sf { animation: none; }
+.st-steps li.running .n { animation: none; }
+#st-svg .st-ring { animation: none; stroke-opacity: .9; }
+#st-svg .st-pulse { animation: none; }
+#st-svg .st-wnode.hit { animation-name: st-fadein; animation-duration: .35s; animation-timing-function: ease-out; }
+@keyframes st-fadein { from { opacity: 0; } to { opacity: 1; } }
+#st-svg .st-cell.mine { fill: rgba(96,165,250,0.10); stroke: rgba(96,165,250,0.7); stroke-width: 2; }

@@ -2,7 +2,9 @@
 // Phase 2 Story tab. Part 1: one incident end to end (the shelter reports a fire; the cloud
 // elects a planner; the plan's resources are leased from their owners directly; the zone is told
 // by gossip; then it is resolved), replayed stage by stage from what the programs printed and
-// logged. Part 2: one showcase per Phase 2 scenario of the spec (5 to 9).
+// logged. Part 2: one showcase per Phase 2 scenario of the spec (5 to 9): discovery (online, zone,
+// capability, a zone move on all 3 copies), direct exchange (lease, renewal, gossip), offline
+// (a note waits; reconciled on return), conflicting claim, scale.
 // Drawn from snap.p2 (demo/phase2.py) and snap.p2.story (demo/story.py); each step's button runs
 // the action p2_story {step}. Needs app.js ($, $$, esc, runAction, S, nodes, hhmmss, fmtInt, NODE_COL).
 
@@ -18,6 +20,7 @@ const IDS = { 10001: "hospital", 10002: "clinic", 10003: "fire-station", 10004: 
 const TYPE = { ambulance: "ambulance", fire_truck: "fire truck", rescue_team: "rescue team", supply_truck: "supply truck" };
 const nice = n => (PEOPLE[n] || {}).label || (IDS[n] ? PEOPLE[IDS[n]].label : /^\d+$/.test(String(n)) ? "Responder " + n : n);
 
+function setHTML(el, h) { if (el && el._h !== h) { el._h = h; el.innerHTML = h; } }
 function storyOf(snap) { return (snap.p2 && snap.p2.story) || { steps: {} }; }
 function stepRec(snap, id) { return storyOf(snap).steps[id] || null; }
 function peerOf(snap, n) { return (snap.p2 && snap.p2.peers && snap.p2.peers[n]) || null; }
@@ -79,25 +82,29 @@ const STEPS = [
               ["the incident is closed", !!fresh, !fresh ? "-" : ttl ? "closed itself (15 s)" : "resolved by the shelter"]];
     } },
   { id: "discover", group: "Part 2 · the scenarios", short: "5 Discovery", title: "Scenario 5 · Peer discovery",
-    explain: () => `The shelter asks the <b>cloud directory</b>: who owns an ambulance, and where? <b>Any of the three cloud nodes</b> can answer, from its own copy of the directory. The three copies are kept identical, so it does not matter which one answers.`,
-    say: "Point at the node that answered and at the owners ringed on the map: the two named ones and the responders with an ambulance. The cloud only says who has what; it does not hand out the ambulance.",
-    button: "Shelter: who has an ambulance?", wait: "asking the directory…",
+    explain: () => `The directory answers the three questions of the spec: <b>who is online</b>, <b>who is in my zone</b>, and <b>who has what I need</b> (here: an ambulance). <b>Any of the three cloud nodes</b> answers, from its own copy. Then the clinic <b>moves to another zone</b>: the move is written to all three copies, which show the <b>same new digest</b> a moment later, and the clinic moves back.`,
+    say: "Point at the tiles under the map: the number online, the shelter's zone, the ambulance owners (ringed). Then the clinic in the far corner: three copies, one digest. The cloud only says who is where and has what; it never hands out the ambulance.",
+    button: "Ask the directory, then move the clinic", wait: "asking the directory, then moving the clinic…",
     checks: snap => {
-      const f = storyOf(snap).found, fresh = f && f.t >= sinceStep(snap, "discover");
-      return [["a cloud node answered", !!fresh, fresh ? "node " + f.answered_by : "-"],
-              ["ambulance owners found", !!fresh && f.hits.length >= 2, fresh ? f.hits.length + " owners" : "-"],
+      const d = storyOf(snap).disc, fresh = d && d.t >= sinceStep(snap, "discover"), m = fresh && d.move;
+      return [["who is online", !!fresh, fresh ? `${d.online} clients (node ${d.online_by})` : "-"],
+              ["who is in the shelter's zone", !!fresh, fresh ? `${d.in_zone} in zone ${d.zone.join(",")}` : "-"],
+              ["who has an ambulance", !!fresh && d.cap >= 2, fresh ? `${d.cap} owners (node ${d.cap_by})` : "-"],
+              ["a zone move reached all 3 copies", !!m && !!m.after, m ? (m.after ? `same digest in ${m.secs} s` : "not yet") : "-"],
               ["directory copies identical", !!snap.p2.kpi.agree, snap.p2.kpi.agree ? "yes" : "not yet"]];
     } },
   { id: "lend", group: "Part 2 · the scenarios", short: "6 Borrow & renew", title: "Scenario 6 · Direct exchange: borrow and renew",
-    explain: () => `The fire station needs an ambulance. It calls the nearest owner, the hospital, <b>directly</b>: no server in the middle. The hospital decides and grants a <b>lease</b>: the ambulance is the fire station's for 20 seconds, then it goes back on its own. Still busy, the fire station <b>renews</b> the lease before it runs out: the hospital adds 20 seconds and the lease's <b>version goes up</b> (v1 → v2), so an old copy can always be told from the current one.`,
+    explain: () => `The fire station needs an ambulance. It calls the nearest owner, the hospital, <b>directly</b>: no server in the middle. The hospital decides and grants a <b>lease</b>: the ambulance is the fire station's for 20 seconds, then it goes back on its own. Still busy, the fire station <b>renews</b> the lease before it runs out: the hospital adds 20 seconds and the lease's <b>version goes up</b> (v1 → v2), so an old copy can always be told from the current one. The owner also records each version of the assignment (who holds what, until when) on <b>all three cloud nodes</b>, so the cloud knows it without carrying the exchange.`,
     say: "The cloud was asked once, for the directory lookup. The request, the lease and the renewal went between the two clients only. Watch the countdown on the green link jump up by 20 s when it is renewed.",
     button: "Fire station: borrow, then renew", wait: "asking the owner, then renewing…",
     checks: snap => {
       const l = storyOf(snap).lend, fresh = l && l.t >= sinceStep(snap, "lend");
       const lent = lentBy(snap, "hospital").concat(lentBy(snap, "clinic"));
+      const q = fresh ? (storyOf(snap).quorum || {})[l.lease] : null;
       return [["the owner granted a lease", !!fresh, fresh ? `${nice(l.owner)} → Fire station` : "-"],
               ["renewed before it ran out", !!fresh && !!l.renewed, fresh && l.renewed ? `${l.v} → ${l.renewed.v}` : "-"],
-              ["both sides hold the same lease", !!fresh && lent.some(([id]) => id === l.lease), fresh && lent.some(([id]) => id === l.lease) ? "yes" : "ended"]];
+              ["both sides hold the same lease", !!fresh && lent.some(([id]) => id === l.lease), fresh && lent.some(([id]) => id === l.lease) ? "yes" : "ended"],
+              ["the assignment is on record in the cloud", !!fresh && !!q && q.acks === q.of, q ? `${q.v} on ${q.acks}/${q.of} nodes` : "-"]];
     } },
   { id: "gossip", group: "Part 2 · the scenarios", short: "6 Gossip", title: "Scenario 6 · Direct exchange: gossip",
     explain: () => `The fire station sends an update to <b>the other clients in its zone</b>. The cloud does not carry it: the fire station sends it straight to the clients subscribed to its zone, and each one passes it on to <b>up to 3 others</b>, for <b>at most 3 hops</b>, so clients the fire station does not know get it too. A copy that arrives twice is dropped. It is best effort: in our test runs it reached <b>98%</b> of a zone on average.`,
@@ -110,16 +117,17 @@ const STEPS = [
               ["every repeat dropped", !!w, w ? `${w.dups} dropped` : "-"]];
     } },
   { id: "offline", group: "Part 2 · the scenarios", short: "7 Offline", title: "Scenario 7 · Offline peer",
-    explain: () => `The shelter borrows the hospital's ambulance for 15 s, then <b>loses its connection</b>. It keeps working: offline, it logs that it sent the ambulance to an incident. Its lease <b>runs out</b> at the hospital, which lends the ambulance to the fire station. When the shelter <b>reconnects</b>, it checks everything it did offline: the clash is <b>flagged for review</b> (IN_RECONCILIATION) and the current state is kept, never silently overwritten.`,
-    say: "About 30 seconds. Narrate the four phases shown above the map as they tick.",
-    button: "Shelter: borrow, then lose the link", wait: "offline, waiting for the lease to run out…",
+    explain: () => `The shelter borrows the hospital's ambulance, then <b>loses its connection</b> for 16 s. It keeps working: offline, it sends the ambulance to an incident, and that is <b>logged as speculative</b>. Meanwhile, elsewhere, the hospital <b>takes its ambulance back</b>: the shelter cannot hear it, so a <b>note waits in the cloud</b>; the ambulance goes to the fire station. When the shelter <b>reconnects</b> it reads its notes <b>first</b>, then checks what it did offline: the clash is <b>flagged for review</b> (IN_RECONCILIATION), never silently accepted.`,
+    say: "About 25 seconds. Narrate the four phases above the map. Best effort: offline actions stay speculative until checked; the owner's word wins; a clash is shown, not hidden. Both sides flag it, the shelter and the hospital.",
+    button: "Shelter: borrow, then lose the link", wait: "the shelter is offline…",
     checks: snap => {
       const o = storyOf(snap).offline, fresh = o && o.t >= sinceStep(snap, "offline");
-      const at = fresh ? ["offline", "expired", "reassigned", "reconciled"].indexOf(o.phase) : -1;
+      const at = fresh ? ["offline", "revoked", "reassigned", "reconciled"].indexOf(o.phase) : -1;
       return [["the holder went offline", !!fresh, fresh ? nice(o.holder) : "-"],
-              ["its lease expired at the owner", at >= 1, at >= 1 ? "expired" : "-"],
-              ["the ambulance went to the waiting client", at >= 2, at >= 2 ? nice(o.other) : "-"],
-              ["clash flagged on reconnect", at === 3 && (o.checks || []).some(t => t.includes("IN_RECONCILIATION")), at === 3 ? "IN_RECONCILIATION" : "-"]];
+              ["used offline, logged as speculative", !!fresh && !!o.used, fresh && o.used ? "logged" : "-"],
+              ["the owner took it back: a note waits", at >= 1, at >= 1 ? "note left" : "-"],
+              ["the ambulance went to the fire station", at >= 2, at >= 2 ? nice(o.other) : "-"],
+              ["on reconnect: the note first, then the check", at === 3 && (o.checks || []).some(t => t.includes("IN_RECONCILIATION")), at === 3 ? `${o.notes} note · IN_RECONCILIATION` : "-"]];
     } },
   { id: "claim", group: "Part 2 · the scenarios", short: "8 Conflict", title: "Scenario 8 · Conflicting claim",
     explain: () => `The shelter and the fire station ask the hospital for its one ambulance <b>at the same moment</b>. The owner serves <b>first come, first served</b>: one gets the lease, the other is told <b>busy</b> and moves on to the next nearest ambulance owner. There are never two leases on one ambulance.`,
@@ -220,8 +228,8 @@ function renderStory(snap) {
   const busy = st.busy;
   $("#st-num").textContent = s.group;
   $("#st-title").textContent = s.title;
-  $("#st-explain").innerHTML = s.explain();
-  $("#st-notes-box").innerHTML = `<b>Say:</b> ${esc(s.say)}`;
+  setHTML($("#st-explain"), s.explain());
+  setHTML($("#st-notes-box"), `<b>Say:</b> ${esc(s.say)}`);
   const go = $("#st-go");
   go.textContent = rec && rec.status === "ok" ? "↻ Run again" : "▶ " + s.button;
   go.disabled = !!busy;
@@ -229,13 +237,13 @@ function renderStory(snap) {
   $("#st-owners-wrap").classList.toggle("hidden", s.id !== "prepare");
   $("#st-replay").classList.toggle("hidden", !(s.id === "gossip" || (s.id === "pipeline" && o)));
   $("#st-replay").textContent = s.id === "pipeline" ? "↻ Replay the stages" : "↻ Replay";
-  $("#st-state").innerHTML = busy === s.id ? `<span class="chip run">running</span> ${esc(s.wait)}`
+  setHTML($("#st-state"), busy === s.id ? `<span class="chip run">running</span> ${esc(s.wait)}`
     : busy ? `<span class="chip run">busy</span> running "${esc(busy)}"`
     : rec ? `<span class="chip ${rec.status === "ok" ? "ok" : "fail"}">${rec.status === "ok" ? "done" : "problem"}</span> ${esc(rec.note || "")}`
-    : `<span class="muted">Press the button (or Enter). ← → move between steps.</span>`;
+    : `<span class="muted">Press the button (or Enter). ← → move between steps.</span>`);
   let checks = [];
   try { checks = s.checks(snap); } catch (e) { checks = []; }
-  $("#st-checks").innerHTML = checks.map(([label, ok, val]) => `<li class="${ok ? "pass" : ""}">${esc(label)}<span class="val">${esc(val)}</span></li>`).join("");
+  setHTML($("#st-checks"), checks.map(([label, ok, val]) => `<li class="${ok ? "pass" : ""}">${esc(label)}<span class="val">${esc(val)}</span></li>`).join(""));
   renderFeed(snap, s);
   $("#st-strip").classList.toggle("hidden", s.id !== "pipeline");
   if (s.id === "pipeline") renderStrip(o);
@@ -324,11 +332,13 @@ function renderCity(snap, s) {
   });
   // the grid and the crowd
   const zc = st.zone_counts || {};
+  const disc = s.id === "discover" && st.disc && st.disc.t >= sinceStep(snap, "discover") ? st.disc : null;
   const fireOn = (s.id === "pipeline" || s.id === "resolve") && o, fz = fireZone(snap);
   for (let x = 0; x < 5; x++) for (let y = 0; y < 5; y++) {
     const [cx, cy] = cellXY(x, y), n = zc[x + "," + y] || 0;
     const fire = fireOn && x === fz[0] && y === fz[1];
-    g += `<rect x="${cx + 3}" y="${cy + 3}" width="${G.cw - 6}" height="${G.ch - 6}" rx="10" class="st-cell ${fire ? "fire" : ""}"/>`
+    const mine = disc && x === disc.zone[0] && y === disc.zone[1];
+    g += `<rect x="${cx + 3}" y="${cy + 3}" width="${G.cw - 6}" height="${G.ch - 6}" rx="10" class="st-cell ${fire ? "fire" : ""} ${mine ? "mine" : ""}"/>`
       + `<text x="${cx + 12}" y="${cy + 20}" class="st-zone">zone ${x},${y}${n ? " · " + n : ""}</text>`;
     for (let i = 0; i < Math.min(n, 40); i++) {
       const k = x * 1000 + y * 100 + i;
@@ -369,6 +379,12 @@ function renderCity(snap, s) {
     }
     g += arc(pos.shelter, [NODE_X(answered), NODE_Y + 24], 30, "st-call info").d;
   }
+  if (disc && disc.move) {
+    const m = disc.move, [ax, ay] = cellXY(m.from[0], m.from[1]), [bx, by] = cellXY(m.to[0], m.to[1]);
+    const a = [ax + G.cw / 2, ay + G.ch / 2], b = [bx + G.cw / 2, by + G.ch / 2];
+    g += `<path d="M${a[0]} ${a[1]} L${b[0]} ${b[1]}" class="st-plan"/>`;
+    g += tag(b[0], b[1] - 30, m.back ? "moved here and back ✓" : m.after ? `all 3 copies: ${String(m.after).slice(0, 8)} ✓` : "moving…", m.after ? "ok" : "info");
+  }
   if (stage >= 0) g += pipelineLayer(snap, pos, o, stage);
   if (s.id === "resolve" && o) {
     const r = st.resolved, done = r && r.t >= sinceStep(snap, "resolve");
@@ -390,18 +406,31 @@ function renderCity(snap, s) {
   }
   // scenario 7's phases
   if (s.id === "offline" && st.offline && st.offline.t >= sinceStep(snap, "offline")) {
-    const at = ["offline", "expired", "reassigned", "reconciled"].indexOf(st.offline.phase);
-    ["holder offline", "lease expired", "ambulance reassigned", "back & checked"].forEach((t, i) => {
+    const at = ["offline", "revoked", "reassigned", "reconciled"].indexOf(st.offline.phase);
+    if ((at === 1 || at === 2) && peerOf(snap, "shelter") && peerOf(snap, "shelter").state === "offline") g += tag(500, 152, "a note for the shelter waits in the cloud", "warn");
+    if (at === 3) g += tag(pos.shelter[0], pos.shelter[1] + 62, "IN_RECONCILIATION", "bad");
+    ["shelter offline, uses it", "hospital takes it back", "lent to the fire station", "back: note, then check"].forEach((t, i) => {
       g += `<text x="${175 + i * 230}" y="${G.top - 12}" class="st-phase ${i < at ? "ok" : i === at ? "cur" : ""}" text-anchor="middle">${i + 1}. ${t}${i < at || (i === at && i === 3) ? " ✓" : ""}</text>`;
     });
   }
   svg.innerHTML = g;
-  $("#st-caption").innerHTML = stage >= 0 ? pipelineCaption(snap, o, stage)
+  setHTML($("#st-caption"), stage >= 0 ? pipelineCaption(snap, o, stage)
     : s.id === "pipeline" ? `<span class="muted">Press “Shelter: report a fire”. The stages above then play one by one.</span>`
     : s.id === "prepare" ? `<span class="muted">Grey dots: simulated responders, by zone (${ownPct()}% of them own a resource). Coloured: the four named organisations. Green arcs: leases (owner → holder).</span>`
-    : s.id === "discover" && answered != null ? `<span class="muted">Big rings: the named owners. Small rings: responders who own an ambulance (${st.found.hits.length} owners in all; answered by node ${answered}).</span>`
+    : s.id === "discover" ? discoverCaption(snap)
     : s.id === "resolve" && o ? `<span class="muted">${st.resolved && st.resolved.t >= sinceStep(snap, "resolve") ? (st.resolved.mode === "ttl" ? "The incident had already closed itself, 15 s after the report: its leases ran out and every owner has its resource back." : `Incident closed: ${st.resolved.released} lease${st.resolved.released === 1 ? "" : "s"} released, every owner has its resource back.`) : "Green arcs: the incident's leases, still held by the shelter."}</span>`
-    : "";
+    : "");
+}
+
+function discoverCaption(snap) {
+  const d = storyOf(snap).disc;
+  if (!d || d.t < sinceStep(snap, "discover")) return `<span class="muted">Press the button: three questions to the directory, then a zone move.</span>`;
+  const m = d.move;
+  return `<div class="st-stats">`
+    + `<div><b>${d.online}</b><span>online (node ${esc(d.online_by)} answered)</span></div>`
+    + `<div><b>${d.in_zone}</b><span>in the shelter's zone ${esc(d.zone.join(","))}</span></div>`
+    + `<div><b>${d.cap}</b><span>ambulance owners, ringed (node ${esc(d.cap_by)})</span></div>`
+    + `<div><b>${m ? (m.after ? m.secs + " s" : "…") : "…"}</b><span>${m ? `clinic ${m.from.join(",")} → ${m.to.join(",")}: all 3 copies agree` : "a zone move"}</span></div></div>`;
 }
 
 /* ---------------------------------------------------------------- the pipeline */
@@ -445,7 +474,7 @@ function pipelineCaption(snap, o, stage) {
   const bids = el ? String(el.bids || "").split(";").filter(Boolean).map(x => x.split(":")).map(([i, v]) => `N${i} ${(+v).toFixed(4)}`).join(" · ") : "";
   const res = r => `<b>${esc(resLabel(st, r.rec_owner))}</b>`;
   const txt = [
-    `The shelter sends the incident (fire, severity 8, zone ${fireZone(snap).join(",")}) to <b>all three cloud nodes at once</b>, with one request ID, so it gets exactly one plan whichever node makes it.`,
+    `The shelter sends incident <b>${esc(o.incident)}</b> (fire, severity 8, zone ${fireZone(snap).join(",")}, time to live 15 s) to <b>all three cloud nodes at once</b>, with one request ID, so it gets exactly one plan whichever node makes it, and a retry is never planned twice.`,
     el ? `The three nodes <b>bid with their load score</b> (${esc(bids)}). The lowest wins: <b>node ${el.winner}</b> plans this incident. The election took <b>${(el.dur_us / 1000).toFixed(2)} ms</b>.`
        : `The nodes bid with their load score; the lowest plans it.`,
     `Node ${el ? el.winner : "?"} planned it in <b>${o.plan_ms.toFixed(1)} ms</b> and recommends <b>${list.length} resource${list.length === 1 ? "" : "s"}</b>, nearest first: ${list.map(res).join(", ")}. The plan is only a recommendation: <b>each owner still decides</b>.`,
@@ -554,14 +583,14 @@ function renderWave(snap) {
   const tick = () => {
     const elp = Date.now() - t0, n = order.filter(x => x <= elp).length, done = elp >= total;
     const reachedNow = done ? W.reached : Math.min(W.reached, n);
-    $("#st-caption").innerHTML = pre + `<div class="st-stats">`
+    setHTML($("#st-caption"), pre + `<div class="st-stats">`
       + `<div><b>${reachedNow}<small>/${W.others.length}</small></b><span>clients in zone ${esc((w.zone || []).join(","))} reached</span></div>`
       + `<div><b>${done ? W.coverage.toFixed(0) : (100 * reachedNow / Math.max(1, W.others.length)).toFixed(0)}%</b><span>coverage</span></div>`
       + `<div><b>${done ? W.depthMax : Math.min(W.depthMax, 1 + Math.floor(elp / STEP))}</b><span>hops (limit 3)</span></div>`
       + `<div><b>${done ? W.copies : "…"}</b><span>copies sent</span></div>`
       + `<div><b>${done ? W.dups : "…"}</b><span>repeats dropped</span></div>`
       + `<div><b>${done ? W.ms + " ms" : "…"}</b><span>to reach them all (real time)</span></div></div>`
-      + `<div class="muted small">Replayed slowly: about 1 s per hop on screen. Measured from every client's own log, on the 3 client PCs.</div>`;
+      + `<div class="muted small">Replayed slowly: about 1 s per hop on screen. Measured from every client's own log, on the 3 client PCs.</div>`);
     if (done) stopWave();
   };
   tick(); ST.waveTimer = setInterval(tick, 120);
@@ -598,15 +627,15 @@ function renderScale(snap) {
   g += tile(630, 400, "98.2%", "of a zone reached by an update, at 300 and at 600 clients");
   g += `<text x="630" y="540" class="st-small">Lab: mean of 2–3 runs per point, 3 node PCs and</text><text x="630" y="558" class="st-small">3 client PCs, 100–600 simulated clients.</text>`;
   svg.innerHTML = g;
-  $("#st-caption").innerHTML = `<span class="muted">Left: measured in the lab. Discovery stays near 1 ms up to 300 clients and grows past 400 as the node CPU rises (10% at 300, 40% at 600). Right: live from this run.</span>`;
+  setHTML($("#st-caption"), `<span class="muted">Left: measured in the lab. Discovery stays near 1 ms up to 300 clients and grows past 400 as the node CPU rises (10% at 300, 40% at 600). Right: live from this run.</span>`);
 }
 
 /* ---------------------------------------------------------------- Play all */
 // Runs every step in order by itself: shows the step, presses its button (the scene only if it is
 // not ready yet), waits for it to finish, leaves it on screen long enough to be read, then moves on.
 // Any click on a step, ← / → or P stops it.
-const DWELL = { prepare: 7000, pipeline: PSTAGES.length * 3200 + 7000, resolve: 8000, discover: 10000,
-                lend: 9000, gossip: 11000, offline: 9000, claim: 10000, scale: 14000 };
+const DWELL = { prepare: 7000, pipeline: PSTAGES.length * 3200 + 7000, resolve: 8000, discover: 9000,
+                lend: 9000, gossip: 11000, offline: 10000, claim: 10000, scale: 14000 };
 const AUTO = { on: false, timer: null, i: 0, phase: "", started: 0, doneAt: 0 };
 function toggleAuto() { if (AUTO.on) stopAutoAll(); else startAutoAll(); }
 function stopAutoAll() {
