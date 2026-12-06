@@ -21,6 +21,7 @@ Like the rest of the panel it only sends the peer program's own commands (need, 
 incident, query, move, revoke, disconnect) and reads what the programs print and log. Nothing is killed.
 """
 import random
+import re
 import time
 
 import phase2
@@ -385,8 +386,15 @@ class StoryActions:
         both = self._wait(lambda: self._held("shelter") and self._held("fire-station"), 15)
         refused = [e for e in self._events_since(t0) if e["kind"] == "busy"]
         held = {n: max(self._held(n).values(), key=lambda v: v["at"], default=None) for n in ("shelter", "fire-station")}
+        win = [n for n, h in held.items() if h and h["owner"] == "hospital"]
+        loser = refused[0]["to"] if refused else next((n for n in held if n not in win), None)
+        busy_ms = None
+        if refused:
+            m = re.search(r"busy for (\d+) ms", refused[0]["text"])
+            busy_ms = int(m.group(1)) if m else None
         with self.p2().lock:
-            self._st()["claim"] = {"held": held, "refused": [e["text"] for e in refused], "t": now_ms()}
+            self._st()["claim"] = {"held": held, "refused": [e["text"] for e in refused], "winner": win[0] if win else None,
+                                   "loser": loser, "busy_ms": busy_ms, "t": now_ms()}
         if not both:
             return False, "not both served in 15 s: %s" % ", ".join("%s holds %s" % (n, h and h["owner"]) for n, h in held.items())
         win = [n for n, h in held.items() if h and h["owner"] == "hospital"]

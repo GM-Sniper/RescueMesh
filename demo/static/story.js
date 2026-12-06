@@ -130,13 +130,15 @@ const STEPS = [
               ["on reconnect: the note first, then the check", at === 3 && (o.checks || []).some(t => t.includes("IN_RECONCILIATION")), at === 3 ? `${o.notes} note · IN_RECONCILIATION` : "-"]];
     } },
   { id: "claim", group: "Part 2 · the scenarios", short: "8 Conflict", title: "Scenario 8 · Conflicting claim",
-    explain: () => `The shelter and the fire station ask the hospital for its one ambulance <b>at the same moment</b>. The owner serves <b>first come, first served</b>: one gets the lease, the other is told <b>busy</b> and moves on to the next nearest ambulance owner. There are never two leases on one ambulance.`,
-    say: "Point at the red 'busy' answer and the two green links afterwards: one from the hospital, one from another owner.",
+    explain: () => `<b>Two clients want the same resource.</b> The shelter and the fire station both claim the hospital's <b>one ambulance</b> at the same moment. The hospital, the owner, decides alone, <b>first come, first served</b>: one claim gets the lease, the other is told <b>busy</b> (with how long it stays busy). The refused client does not wait: it goes straight to the <b>next nearest ambulance owner</b> and gets one there. Both are served, and there are <b>never two leases on one ambulance</b>.`,
+    say: "Four beats, shown above the map: both claim, one granted, the other told busy, the other served by the next nearest owner. R replays them.",
     button: "Both claim the hospital's ambulance", wait: "both asking at once…",
     checks: snap => {
       const busy = evSince(snap, "claim").filter(e => e.kind === "busy");
       const hosp = lentBy(snap, "hospital"), c = storyOf(snap).claim, fresh = c && c.t >= sinceStep(snap, "claim");
-      return [["one claim refused: busy", busy.length > 0, busy.length ? "refused" : "-"],
+      return [["two clients claimed the one ambulance", !!fresh, fresh ? `${nice(c.winner)} · ${nice(c.loser)}` : "-"],
+              ["one got it", !!fresh && !!c.winner, fresh && c.winner ? nice(c.winner) : "-"],
+              ["the other was told busy", busy.length > 0, busy.length ? nice(c.loser) : "-"],
               ["both were served", !!fresh && Object.values(c.held || {}).every(Boolean), fresh ? Object.entries(c.held || {}).map(([n, h]) => `${nice(n)}: ${h ? nice(h.owner) : "none"}`).join(" · ") : "-"],
               ["never two leases on one ambulance", hosp.length <= 1, `${hosp.length} on the hospital's`]];
     } },
@@ -204,6 +206,7 @@ function autoPlay() {
 }
 function replay() {
   if (STEPS[ST.cur].id === "pipeline" && S.snap && pipeOut(S.snap)) { autoPlay(); return; }
+  ST.claimStart = Date.now();
   ST.waveSig = ""; ST.replayAsked = true; if (S.snap) renderStory(S.snap);
 }
 function toggleNotes() { ST.notes = !ST.notes; $("#st-notes-box").classList.toggle("hidden", !ST.notes); $("#st-notes-btn").classList.toggle("on", ST.notes); }
@@ -235,7 +238,7 @@ function renderStory(snap) {
   go.disabled = !!busy;
   $("#st-crowd-wrap").classList.toggle("hidden", s.id !== "prepare");
   $("#st-owners-wrap").classList.toggle("hidden", s.id !== "prepare");
-  $("#st-replay").classList.toggle("hidden", !(s.id === "gossip" || (s.id === "pipeline" && o)));
+  $("#st-replay").classList.toggle("hidden", !(s.id === "gossip" || s.id === "claim" || (s.id === "pipeline" && o)));
   $("#st-replay").textContent = s.id === "pipeline" ? "↻ Replay the stages" : "↻ Replay";
   setHTML($("#st-state"), busy === s.id ? `<span class="chip run">running</span> ${esc(s.wait)}`
     : busy ? `<span class="chip run">busy</span> running "${esc(busy)}"`
@@ -346,7 +349,8 @@ function renderCity(snap, s) {
     }
   }
   if (fireOn) { const [fx, fy] = cellXY(fz[0], fz[1]); g += `<text x="${fx + G.cw - 12}" y="${fy + 20}" class="st-fire" text-anchor="end">FIRE</text>`; }
-  if (stage < 0 && s.id !== "resolve") {
+  const claim = s.id === "claim" && st.claim && st.claim.t >= sinceStep(snap, "claim") ? st.claim : null;
+  if (stage < 0 && s.id !== "resolve" && !claim) {
     // every lease a named owner has out right now (owner → holder), with its time left
     for (const n of Object.keys(PEOPLE)) for (const [, l] of lentBy(snap, n)) {
       if (!pos[l.to]) continue;
@@ -386,6 +390,8 @@ function renderCity(snap, s) {
     g += tag(b[0], b[1] - 30, m.back ? "moved here and back ✓" : m.after ? `all 3 copies: ${String(m.after).slice(0, 8)} ✓` : "moving…", m.after ? "ok" : "info");
   }
   if (stage >= 0) g += pipelineLayer(snap, pos, o, stage);
+  let cstage = -1;
+  if (claim) { const r = claimLayer(snap, pos, claim); g += r.g; cstage = r.stage; }
   if (s.id === "resolve" && o) {
     const r = st.resolved, done = r && r.t >= sinceStep(snap, "resolve");
     o.responders.forEach((rr, i) => {
@@ -418,8 +424,50 @@ function renderCity(snap, s) {
     : s.id === "pipeline" ? `<span class="muted">Press “Shelter: report a fire”. The stages above then play one by one.</span>`
     : s.id === "prepare" ? `<span class="muted">Grey dots: simulated responders, by zone (${ownPct()}% of them own a resource). Coloured: the four named organisations. Green arcs: leases (owner → holder).</span>`
     : s.id === "discover" ? discoverCaption(snap)
+    : claim ? claimCaption(snap, claim, cstage)
     : s.id === "resolve" && o ? `<span class="muted">${st.resolved && st.resolved.t >= sinceStep(snap, "resolve") ? (st.resolved.mode === "ttl" ? "The incident had already closed itself, 15 s after the report: its leases ran out and every owner has its resource back." : `Incident closed: ${st.resolved.released} lease${st.resolved.released === 1 ? "" : "s"} released, every owner has its resource back.`) : "Green arcs: the incident's leases, still held by the shelter."}</span>`
     : "");
+}
+
+// Scenario 8, in four beats (2.5 s each, then it stays): both claim, one granted, the other told
+// busy, the other served by the next nearest owner. Drawn from what the step recorded, so it stays
+// on screen after the leases themselves end.
+const CBEATS = ["both claim it at once", "the hospital grants one", "the other: busy", "it gets the next nearest"];
+function claimLayer(snap, pos, c) {
+  if (c.t !== ST.claimSeen) { ST.claimSeen = c.t; ST.claimStart = Date.now(); }
+  const stage = Math.min(3, Math.floor((Date.now() - (ST.claimStart || 0)) / 2500));
+  const H = pos.hospital, win = c.winner, lose = c.loser, held = c.held || {};
+  const fb = lose && held[lose] ? held[lose].owner : null;
+  const fbPos = fb == null ? null : PEOPLE[fb] ? pos[fb] : ownerPos(snap, pos, +fb);
+  let g = `<circle cx="${H[0]}" cy="${H[1]}" r="32" class="st-ring"/>` + tag(H[0], H[1] + 62, "1 ambulance", "info");
+  // the two claims: the winner's turns into the lease (green), the loser's into a refusal (red)
+  [[win, 46], [lose, 92]].forEach(([n, lift]) => {
+    if (!n || !pos[n]) return;
+    const p = pos[n], granted = n === win && stage >= 1, refused = n === lose && stage >= 2;
+    g += arc(p, H, lift, granted ? "st-lease" : refused ? "st-call bad" : "st-call info").d;
+    if (granted) g += tag(p[0], p[1] - 36, "granted ✓", "ok");
+    else if (refused) g += tag(p[0], p[1] + 62, `busy${c.busy_ms ? " " + Math.round(c.busy_ms / 1000) + " s" : ""} ✗`, "bad");
+    else g += tag(p[0], p[1] - 36, "claim", "info");
+  });
+  if (stage >= 3 && lose && pos[lose] && fbPos) {
+    if (!PEOPLE[fb]) g += `<circle cx="${fbPos[0]}" cy="${fbPos[1]}" r="10" class="st-owner"/><circle cx="${fbPos[0]}" cy="${fbPos[1]}" r="22" class="st-ring"/>`;
+    g += arc(fbPos, pos[lose], 30, "st-lease").d + tag(fbPos[0], fbPos[1] - 32, `next nearest: ${PEOPLE[fb] ? nice(fb) : "Responder " + fb} ✓`, "ok");
+  }
+  CBEATS.forEach((t, i) => {
+    g += `<text x="${175 + i * 230}" y="${G.top - 12}" class="st-phase ${i < stage ? "ok" : i === stage ? "cur" : ""}" text-anchor="middle">${i + 1}. ${t}${i < stage || (i === 3 && stage === 3) ? " ✓" : ""}</text>`;
+  });
+  return { g, stage };
+}
+function claimCaption(snap, c, stage) {
+  const held = c.held || {}, fb = c.loser && held[c.loser] ? held[c.loser].owner : null;
+  const fbName = fb == null ? "another owner" : nice(fb);
+  const txt = [
+    `<b>${nice(c.winner)}</b> and <b>${nice(c.loser)}</b> both ask the hospital for its one ambulance, at the same moment, each directly.`,
+    `The hospital decides alone (first come, first served): <b>${nice(c.winner)}</b> gets the lease.`,
+    `<b>${nice(c.loser)}</b> is told <b>busy</b>${c.busy_ms ? ` for ${Math.round(c.busy_ms / 1000)} s` : ""}. No second lease is ever made on that ambulance.`,
+    `<b>${nice(c.loser)}</b> moves straight on to the next nearest ambulance owner, <b>${esc(fbName)}</b>, and gets one there. Both are served.`,
+  ][Math.max(0, stage)];
+  return `<div class="st-pcap"><span class="pn">${Math.max(0, stage) + 1}</span><div>${txt}</div></div>`;
 }
 
 function discoverCaption(snap) {
@@ -635,7 +683,7 @@ function renderScale(snap) {
 // not ready yet), waits for it to finish, leaves it on screen long enough to be read, then moves on.
 // Any click on a step, ← / → or P stops it.
 const DWELL = { prepare: 7000, pipeline: PSTAGES.length * 3200 + 7000, resolve: 8000, discover: 9000,
-                lend: 9000, gossip: 11000, offline: 10000, claim: 10000, scale: 14000 };
+                lend: 9000, gossip: 11000, offline: 10000, claim: 12000, scale: 14000 };
 const AUTO = { on: false, timer: null, i: 0, phase: "", started: 0, doneAt: 0 };
 function toggleAuto() { if (AUTO.on) stopAutoAll(); else startAutoAll(); }
 function stopAutoAll() {

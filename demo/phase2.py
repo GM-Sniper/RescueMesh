@@ -364,6 +364,7 @@ class P2State:
             ids = {int(h["owner"]) for p in self.peers.values() for h in p.held.values() if str(h.get("owner", "")).isdigit()}
             ids |= {r["owner"] for r in ((st.get("pipeline_out") or {}).get("responders") or []) if r.get("owner")}
             ids |= {r["rec_owner"] for r in ((st.get("pipeline_out") or {}).get("responders") or []) if r.get("rec_owner")}
+            ids |= {int(h["owner"]) for h in ((st.get("claim") or {}).get("held") or {}).values() if h and str(h.get("owner", "")).isdigit()}
             st["owner_zones"] = {i: list(self.zones[i]) for i in ids if i in self.zones}
             return {"series": ser, "kpi": kpi, "peers": peers, "clients": client_files_cached(), "story": st,
                     "events": list(self.events)[-150:], "recon": list(self.recon)[-20:], "runs": dict(self.runs),
